@@ -26,28 +26,28 @@ try {
         --distpath "$PyiDist" --workpath "$PyiWork" --specpath "$PyiWork" `
         --name "CS2NadeSheetStudio" `
         --runtime-hook "$Hook" `
-        --add-data "studio.html;." `
-        --add-data "VERSION;." `
-        --add-data "overlay.py;." `
-        --add-data "overlay_win.py;." `
-        --add-data "nade_config.py;." `
-        --add-data "updater.py;." `
-        --add-data "nade_sheet_ctl;." `
-        --add-data "run.sh;." `
-        --add-data "README.md;." `
+        --add-data "$Root\studio.html;." `
+        --add-data "$Root\VERSION;." `
+        --add-data "$Root\overlay.py;." `
+        --add-data "$Root\overlay_win.py;." `
+        --add-data "$Root\nade_config.py;." `
+        --add-data "$Root\updater.py;." `
+        --add-data "$Root\nade_sheet_ctl;." `
+        --add-data "$Root\run.sh;." `
+        --add-data "$Root\README.md;." `
         --hidden-import updater `
         --hidden-import PIL._tkinter_finder `
-        nade_sheet_app.py
+        "$Root\nade_sheet_app.py"
 
     python -m PyInstaller --noconfirm --clean --onefile --windowed `
         --distpath "$PyiDist" --workpath "$PyiWork" --specpath "$PyiWork" `
         --name "CS2NadeSheetOverlay" `
         --runtime-hook "$Hook" `
-        --add-data "studio.html;." `
-        --add-data "VERSION;." `
-        --add-data "nade_config.py;." `
+        --add-data "$Root\studio.html;." `
+        --add-data "$Root\VERSION;." `
+        --add-data "$Root\nade_config.py;." `
         --hidden-import PIL._tkinter_finder `
-        overlay_win.py
+        "$Root\overlay_win.py"
 
     # Единый каталог: оба .exe и общие данные рядом (картинки и база общие).
     if (Test-Path $Bundle) { Remove-Item -Recurse -Force $Bundle }
