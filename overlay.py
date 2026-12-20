@@ -1,0 +1,2465 @@
+#!/usr/bin/env python3
+"""CS2 Nade Sheet — прозрачный click-through оверлей-шпаргалка (GTK3 + gtk-layer-shell).
+
+Слой overlay, Wayland, не забирает фокус и не перехватывает мышь/клавиатуру.
+Управление — через Unix-сокет (см. nade_sheet_ctl / run.sh).
+"""
+from __future__ import annotations
+
+import argparse
+import ctypes
+import json
+import math
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import time
+from collections import OrderedDict
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+gi.require_version("Pango", "1.0")
+gi.require_version("PangoCairo", "1.0")
+gi.require_version("GtkLayerShell", "0.1")
+from gi.repository import (  # noqa: E402
+    Gdk, GdkPixbuf, GLib, Gtk, GtkLayerShell, Pango, PangoCairo,
+)
+
+import cairo  # noqa: E402
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+import nade_config as ncfg  # noqa: E402
+
+DATA_PATH = os.environ.get("NADE_SHEET_DATA", os.path.join(BASE_DIR, "data", "lineups.json"))
+IMG_DIR = os.environ.get("NADE_SHEET_IMG", os.path.join(BASE_DIR, "data", "img"))
+FAV_PATH = os.environ.get("NADE_SHEET_FAV", os.path.join(BASE_DIR, "data", "favorites.json"))
+RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+SOCK_PATH = os.path.join(RUNTIME_DIR, "cs2-nade-sheet.sock")
+STATE_PATH = os.path.join(RUNTIME_DIR, "cs2-nade-sheet.state.json")
+
+MARGIN = 16
+PANEL_WIDTH = 720
+PAD_X = 22
+CARD_GAP = 10
+CARD_PAD_X = 16
+CARD_TOP_PAD = 11
+CARD_BOTTOM_PAD = 11
+THUMB_W = 296.0
+THUMB_H = 167.0  # 16:9
+THUMB_GAP = 12.0
+
+# Палитра в тон SwayFX (Pick-me Pink), но с тёмной подложкой для читаемости поверх игры.
+ACCENT = "#ff85a2"
+BG = "#150e17"
+PANEL_BORDER = "#5a3c53"
+TEXT = "#fce8f2"
+MUTED = "#b89aa8"
+DIM = "#8f7488"
+CARD_BG = "#1d141f"
+CARD_BORDER = "#3d2b3a"
+CONSOLE_BG = "#0c0810"
+CONSOLE_BORDER = "#33232f"
+CHIP_BG = "#2b1e29"
+CHIP_BORDER = "#4a3545"
+WARN = "#f9e2af"
+
+TYPE_COLORS = {
+    "smoke": "#9cc4f5",
+    "flash": "#ffd866",
+    "molotov": "#ff9a62",
+    "he": "#ff6b7a",
+}
+TYPE_ORDER = ["smoke", "flash", "molotov", "he"]
+TYPE_LABEL = {"smoke": "ДЫМ", "flash": "ФЛЕШ", "molotov": "МОЛОТОВ", "he": "ХЕ"}
+TYPE_FULL = {"all": "Все", "smoke": "Дым", "flash": "Флеш", "molotov": "Молотов", "he": "ХЕ"}
+SIDE_COLORS = {"t": "#ffb86c", "ct": "#89b4fa", "any": "#cba6f7", "all": ACCENT}
+SIDE_LABEL = {"t": "T", "ct": "CT", "any": "T/CT"}
+
+FONT_TITLE = "Noto Sans Bold 15"
+FONT_SUB = "Noto Sans 9.5"
+FONT_CAPS = "Noto Sans Bold 8.5"
+FONT_CHIP = "Noto Sans Bold 9.5"
+FONT_MAP_CHIP = "Noto Sans Bold 10"
+FONT_PILL = "Noto Sans Bold 8.5"
+FONT_BADGE = "Noto Sans Bold 8.0"
+FONT_CARD_TITLE = "Noto Sans Bold 13"
+FONT_META = "Noto Sans 9.4"
+FONT_DESC = "Noto Sans 9.5"
+FONT_CONSOLE = "JetBrainsMono Nerd Font 9.8"
+FONT_MONO_SMALL = "JetBrainsMono Nerd Font Bold 9.5"
+FONT_PAGE = "JetBrainsMono Nerd Font Bold 12"
+FONT_FOOTER = "Noto Sans 8.5"
+FONT_FOOTER_BTN = "Noto Sans Bold 8.5"
+FONT_TAG = "Noto Sans Bold 7.4"
+FONT_SEARCH = "Noto Sans 9.5"
+FONT_STAR = "Noto Sans Bold 13"
+FONT_STAR_SMALL = "Noto Sans Bold 11"
+SEARCH_W_MAX = 300.0
+
+
+def log(msg: str) -> None:
+    print(f"[nade-sheet] {msg}", file=sys.stderr, flush=True)
+
+
+def rgba(hex_color: str, alpha: float = 1.0):
+    h = hex_color.lstrip("#")
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    return (int(h[0:2], 16) / 255.0, int(h[2:4], 16) / 255.0,
+            int(h[4:6], 16) / 255.0, float(alpha))
+
+
+def set_color(cr, hex_color: str, alpha: float = 1.0) -> None:
+    r, g, b, _ = rgba(hex_color, 1.0)
+    cr.set_source_rgba(r, g, b, alpha)
+
+
+def rounded_rect(cr, x: float, y: float, w: float, h: float, r: float) -> None:
+    r = max(0.0, min(r, w / 2.0, h / 2.0))
+    cr.new_sub_path()
+    cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+    cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+    cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+    cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
+    cr.close_path()
+
+
+def technique_label(v: str) -> str:
+    return {
+        "left": "ЛКМ",
+        "right": "ПКМ",
+        "both": "ЛКМ+ПКМ",
+        "left_jump": "Прыжок + ЛКМ",
+        "right_jump": "Прыжок + ПКМ",
+        "both_jump": "Прыжок + ЛКМ+ПКМ",
+        "jump": "Прыжок",
+    }.get(v or "", v or "")
+
+
+def movement_label(v: str) -> str:
+    return {
+        "stationary": "стоя",
+        "crouched_stationary": "стоя в приседе",
+        "walking": "шагом",
+        "crouched_walking": "шагом в приседе",
+        "running": "бегом",
+    }.get(v or "", v or "")
+
+
+def precision_label(v: str) -> str:
+    return {
+        "loose": "свободно",
+        "precise": "точно",
+        "very_precise": "очень точно",
+    }.get(v or "", v or "")
+
+
+SEARCH_ALIASES = {
+    "smoke": "smoke дым дымовая дымка смок",
+    "flash": "flash флеш флешка вспышка",
+    "molotov": "molotov молотов молотовка коктейль поджог",
+    "he": "he хе граната осколочная фраг",
+    "t": "t terrorist террор террорист атака",
+    "ct": "ct counter спецназ контра защита",
+}
+
+_SEARCH_RE = re.compile(r"[^\w]+", re.UNICODE)
+
+
+def search_norm(text: str) -> str:
+    text = (text or "").replace("ё", "е").replace("Ё", "Е").lower()
+    return " ".join(_SEARCH_RE.sub(" ", text).split())
+
+
+class ImageStore:
+    """LRU-кэш превью-подсказок data/img/<id>.jpg → cairo surface."""
+
+    def __init__(self, img_dir: str, max_items: int = 200):
+        self.img_dir = img_dir
+        self.max_items = max_items
+        self._surf: OrderedDict[str, object] = OrderedDict()
+        self._missing: set[str] = set()
+
+    def path(self, rid: str) -> str:
+        return os.path.join(self.img_dir, f"{rid}.jpg")
+
+    def has(self, rid: str) -> bool:
+        return rid not in self._missing and os.path.exists(self.path(rid))
+
+    def get(self, rid: str):
+        if rid in self._surf:
+            self._surf.move_to_end(rid)
+            return self._surf[rid]
+        if rid in self._missing:
+            return None
+        try:
+            pix = GdkPixbuf.Pixbuf.new_from_file(self.path(rid))
+            surf = Gdk.cairo_surface_create_from_pixbuf(pix, 0, None)
+        except Exception:  # noqa: BLE001
+            self._missing.add(rid)
+            return None
+        self._surf[rid] = surf
+        while len(self._surf) > self.max_items:
+            self._surf.popitem(last=False)
+        return surf
+
+
+class NadeOverlay:
+    def __init__(self, hidden: bool = False, monitor_index: int | None = None,
+                 images: bool = True):
+        self.hidden = hidden
+        self.monitor_index = monitor_index
+        self.visible = not hidden
+        self.images = True
+        self.mouse_mode = False
+        self.fav_only = False
+        self.search_active = False
+        self.query = ""
+        self.favorites: dict[str, set[str]] = {}
+        self._search_cache: dict[str, str] = {}
+        self._by_id: dict[str, dict] = {}
+        self.dirty = True
+        self.chrome = None
+        self.pages = []
+        self.filtered = []
+        self.partials = {}
+        self.srv = None
+        self.watch_id = None
+        self._prefetch_token = 0
+        self._tag_cache: dict[str, object] = {}
+        self._hit_rects: list[dict] = []
+        self._hover_key: str | None = None
+        self._cursor_pointer = None
+        self._cursor_default = None
+        self.help_open = False
+        self._title_text = "CS2 · ШПАРГАЛКА ПО РАСКИДКАМ"
+        self._custom_footer = ""
+        self.font_scale = 1.0
+        self.opacity = 0.88
+        self.cfg = ncfg.load_config()
+        self._apply_config_values()
+        self.imgstore = ImageStore(IMG_DIR)
+
+        self._load_data()
+        self._load_favorites()
+
+        # Восстанавливаем выбранную карту/фильтры (но не видимость).
+        self.map_slug = self.maps[0]["slug"] if self.maps else "mirage"
+        self.gtype = "all"
+        self.side = "all"
+        self.page = 0
+        self._load_state()
+        if not self.cfg["layout"].get("show_images", True):
+            self.images = False
+        if not images:
+            self.images = False
+
+        # Определяем монитор и размер панели.
+        display = Gdk.Display.get_default()
+        if display is None:
+            raise RuntimeError("Нет GDK display (нужен Wayland-сеанс)")
+        monitor = None
+        if self.monitor_index is not None:
+            monitor = display.get_monitor(self.monitor_index)
+        if monitor is None:
+            monitor = display.get_primary_monitor() or display.get_monitor(0)
+        self.monitor = monitor
+        geom = monitor.get_geometry()
+        self._monitor_geom = geom
+        self.panel_w = min(PANEL_WIDTH, max(520, geom.width - 2 * MARGIN))
+        self.panel_h = max(480, geom.height - 2 * MARGIN)
+        self.inner_w = self.panel_w - 2 * PAD_X
+        log(f"monitor={monitor.get_model() or '?'} geom={geom.width}x{geom.height} "
+            f"panel={self.panel_w}x{self.panel_h}")
+
+        self._init_wl_helper()
+        self._build_window()
+
+    # ------------------------------------------------------------------ config
+    def _apply_config_values(self) -> None:
+        """Переносит тему/раскладку/тексты из config.json в глобальные параметры рендера."""
+        global ACCENT, BG, PANEL_BORDER, TEXT, MUTED, DIM, CARD_BG, CARD_BORDER
+        global CONSOLE_BG, CONSOLE_BORDER, CHIP_BG, CHIP_BORDER, WARN
+        global MARGIN, PANEL_WIDTH, CARD_GAP, THUMB_W, THUMB_H
+        cfg = self.cfg
+        th = cfg["theme"]
+        ACCENT = th["accent"]
+        BG = th["bg"]
+        PANEL_BORDER = th["panel_border"]
+        TEXT = th["text"]
+        MUTED = th["muted"]
+        DIM = th["dim"]
+        CARD_BG = th["card_bg"]
+        CARD_BORDER = th["card_border"]
+        CONSOLE_BG = th["console_bg"]
+        CONSOLE_BORDER = th["chip_border"]
+        CHIP_BG = th["chip_bg"]
+        CHIP_BORDER = th["chip_border"]
+        WARN = th["warn"]
+        lay = cfg["layout"]
+        MARGIN = int(lay["margin"])
+        PANEL_WIDTH = int(lay["panel_width"])
+        CARD_GAP = int(lay["card_gap"])
+        THUMB_W = float(lay["thumb_width"])
+        THUMB_H = THUMB_W * 9.0 / 16.0
+        self.font_scale = float(lay["font_scale"])
+        self.opacity = float(lay["opacity"])
+        self._title_text = cfg["texts"]["title"]
+        self._custom_footer = cfg["texts"]["footer_hint"]
+        self._kb_map = {}
+        for a in ncfg.ACTIONS:
+            self._kb_map[a["id"]] = cfg["keybinds"].get(a["id"], a["default"])
+
+    def _kb(self, action_id: str) -> str:
+        """Текущая привязка действия (например, 'Super+F10')."""
+        return self._kb_map.get(action_id, ncfg.DEFAULT_BINDS.get(action_id, ""))
+
+    def _kb_short(self, action_id: str) -> str:
+        return ncfg.short_binding(self._kb(action_id))
+
+    def _reload_config(self, show_images: bool | None = None) -> bool:
+        """Перечитывает data/config.json и применяет тему/бинды/раскладку без перезапуска."""
+        old_w, old_h = self.panel_w, self.panel_h
+        self.cfg = ncfg.load_config()
+        self._apply_config_values()
+        if show_images is not None:
+            self._custom_images_pref = bool(show_images)
+        geom = getattr(self, "_monitor_geom", None)
+        if geom is not None:
+            self.panel_w = min(PANEL_WIDTH, max(520, geom.width - 2 * MARGIN))
+            self.panel_h = max(480, geom.height - 2 * MARGIN)
+            self.inner_w = self.panel_w - 2 * PAD_X
+            try:
+                GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.TOP, MARGIN)
+                GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.RIGHT, MARGIN)
+                self.win.set_size_request(self.panel_w, self.panel_h)
+            except Exception:  # noqa: BLE001
+                pass
+        changed = (old_w, old_h) != (self.panel_w, self.panel_h)
+        if changed:
+            self.partials = {}
+            self._tag_cache = {}
+            self.chrome = None
+            self.dirty = True
+        return changed
+
+    # ------------------------------------------------------------------ data
+    def _load_data(self) -> None:
+        try:
+            with open(DATA_PATH, encoding="utf-8") as f:
+                raw = json.load(f)
+        except Exception as e:  # noqa: BLE001
+            log(f"Не удалось прочитать {DATA_PATH}: {e}")
+            raw = {"meta": {}, "lineups": []}
+        self.meta = raw.get("meta") or {}
+        self.lineups = list(raw.get("lineups") or [])
+        # Пользовательские раскидки из Студии (data/custom_lineups.json).
+        try:
+            custom = ncfg.load_custom_lineups()
+        except Exception as e:  # noqa: BLE001
+            log(f"custom_lineups error: {e!r}")
+            custom = []
+        base_ids = {r.get("id") for r in self.lineups}
+        for r in custom:
+            if r.get("id") in base_ids:
+                r = dict(r)
+                r["id"] = r["id"] + "_c"
+            self.lineups.append(r)
+        for r in self.lineups:
+            desc = r.get("description")
+            if isinstance(desc, str) and desc.strip() in ("$undefined", "undefined", "null"):
+                r["description"] = ""
+        self._by_id = {r["id"]: r for r in self.lineups}
+        self._search_cache = {r["id"]: self._build_search_blob(r) for r in self.lineups}
+        self.total = len(self.lineups)
+        self.with_setpos = sum(1 for r in self.lineups if r.get("hasSetpos"))
+        orders = [m["slug"] for m in (self.meta.get("maps") or [])]
+        order_idx = {s: i for i, s in enumerate(orders)}
+        counts = {}
+        for r in self.lineups:
+            counts[r["map"]] = counts.get(r["map"], 0) + 1
+        names = {m["slug"]: m["name"] for m in (self.meta.get("maps") or [])}
+        custom_names = {"custom": "Свои раскидки"}
+        for r in custom:
+            if r.get("map") not in order_idx and r.get("map") not in names:
+                custom_names.setdefault(r.get("map"), r.get("map", "").title() or "Своя карта")
+        for slug_c, nm in custom_names.items():
+            if slug_c in counts and slug_c not in order_idx:
+                order_idx[slug_c] = 1000
+                names[slug_c] = nm
+        slugs = sorted(counts, key=lambda s: (order_idx.get(s, 999), s))
+        self.maps = [{"slug": s, "name": names.get(s, s.title()), "count": counts[s]}
+                     for s in slugs]
+
+    @staticmethod
+    def _build_search_blob(r: dict) -> str:
+        """Нормализованный текст раскидки для поиска по словам."""
+        typ = r.get("type") or ""
+        side = r.get("side") or ""
+        parts = [
+            r.get("titleFrom") or "", r.get("titleTo") or "",
+            r.get("description") or "", r.get("slug") or "",
+            r.get("author") or "", r.get("source") or "",
+            typ, TYPE_FULL.get(typ, ""), TYPE_LABEL.get(typ, ""),
+            side, SIDE_LABEL.get(side, ""),
+            r.get("technique") or "", technique_label(r.get("technique") or ""),
+            r.get("movement") or "", movement_label(r.get("movement") or ""),
+            r.get("precision") or "", precision_label(r.get("precision") or ""),
+            SEARCH_ALIASES.get(typ, ""), SEARCH_ALIASES.get(side, ""),
+        ]
+        return " ".join(search_norm(str(p)) for p in parts if p)
+
+    def _favs_for_map(self, map_slug: str | None = None) -> set[str]:
+        return self.favorites.get(map_slug or self.map_slug, set())
+
+    def _load_favorites(self) -> None:
+        self.favorites = {}
+        try:
+            with open(FAV_PATH, encoding="utf-8") as f:
+                raw = json.load(f)
+        except Exception:  # noqa: BLE001
+            return
+        if isinstance(raw, dict):
+            for m, ids in raw.items():
+                if isinstance(ids, list):
+                    self.favorites[str(m)] = {str(i) for i in ids
+                                              if isinstance(i, str) and i in self._by_id}
+        elif isinstance(raw, list):
+            for i in raw:
+                r = self._by_id.get(i) if isinstance(i, str) else None
+                if r is not None:
+                    self.favorites.setdefault(r["map"], set()).add(i)
+        self.favorites = {m: ids for m, ids in self.favorites.items() if ids}
+
+    def _save_favorites(self) -> None:
+        data = {m: sorted(ids) for m, ids in sorted(self.favorites.items()) if ids}
+        try:
+            os.makedirs(os.path.dirname(FAV_PATH), exist_ok=True)
+            tmp = FAV_PATH + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+                f.write("\n")
+            os.replace(tmp, FAV_PATH)
+        except Exception as e:  # noqa: BLE001
+            log(f"Не удалось сохранить избранное {FAV_PATH}: {e!r}")
+
+    def _validate_favorites(self) -> None:
+        bad_maps = []
+        for m, ids in list(self.favorites.items()):
+            keep = {i for i in ids if i in self._by_id and self._by_id[i].get("map") == m}
+            if keep:
+                self.favorites[m] = keep
+            else:
+                bad_maps.append(m)
+        for m in bad_maps:
+            self.favorites.pop(m, None)
+
+    def _load_state(self) -> None:
+        try:
+            with open(STATE_PATH, encoding="utf-8") as f:
+                st = json.load(f)
+        except Exception:  # noqa: BLE001
+            return
+        if st.get("map") in {m["slug"] for m in self.maps}:
+            self.map_slug = st["map"]
+        t = st.get("type", "all")
+        if t in ("all",) + tuple(TYPE_ORDER):
+            self.gtype = t
+        s = st.get("side", "all")
+        if s in ("all", "t", "ct"):
+            self.side = s
+        if "images" in st:
+            self.images = bool(st["images"])
+
+    def _save_state(self) -> None:
+        try:
+            with open(STATE_PATH, "w", encoding="utf-8") as f:
+                json.dump({"map": self.map_slug, "type": self.gtype, "side": self.side,
+                           "images": self.images}, f)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _validate_state(self) -> None:
+        self._validate_favorites()
+        slugs = [m["slug"] for m in self.maps]
+        if self.map_slug not in slugs:
+            self.map_slug = slugs[0] if slugs else ""
+        if self.side not in ("all", "t", "ct"):
+            self.side = "all"
+        if self.gtype not in ("all",) + tuple(TYPE_ORDER):
+            self.gtype = "all"
+        if self.gtype != "all" and self._count(self.map_slug, self.side, self.gtype) == 0:
+            self.gtype = "all"
+
+    def _count(self, map_slug: str, side: str, typ: str = "all") -> int:
+        n = 0
+        for r in self.lineups:
+            if r["map"] != map_slug:
+                continue
+            if typ != "all" and r["type"] != typ:
+                continue
+            if side != "all" and r["side"] not in (side, "any"):
+                continue
+            n += 1
+        return n
+
+    def _query_tokens(self) -> list[str]:
+        return [t for t in search_norm(self.query).split() if t]
+
+    def _apply_filter(self) -> list:
+        favs = self._favs_for_map()
+        tokens = self._query_tokens()
+        out = []
+        for r in self.lineups:
+            if r["map"] != self.map_slug:
+                continue
+            if self.gtype != "all" and r["type"] != self.gtype:
+                continue
+            if self.side != "all" and r["side"] not in (self.side, "any"):
+                continue
+            if self.fav_only and r["id"] not in favs:
+                continue
+            if tokens:
+                blob = self._search_cache.get(r["id"], "")
+                if not all(tok in blob for tok in tokens):
+                    continue
+            out.append(r)
+        return out
+
+    # --------------------------------------------------------------- window
+    def _build_window(self) -> None:
+        self.win = Gtk.Window()
+        self.win.set_title("CS2 Nade Sheet")
+        self.win.set_decorated(False)
+        self.win.set_resizable(False)
+        self.win.set_app_paintable(True)
+        self.win.set_skip_taskbar_hint(True)
+        self.win.set_skip_pager_hint(True)
+        try:
+            self.win.set_accept_focus(False)
+            self.win.set_focus_on_map(False)
+        except Exception:  # noqa: BLE001
+            pass
+        screen = self.win.get_screen()
+        visual = screen.get_rgba_visual()
+        if visual is not None and screen.is_composited():
+            self.win.set_visual(visual)
+        self.win.override_background_color(Gtk.StateFlags.NORMAL, Gdk.RGBA(0, 0, 0, 0))
+
+        GtkLayerShell.init_for_window(self.win)
+        GtkLayerShell.set_namespace(self.win, "cs2-nade-sheet")
+        GtkLayerShell.set_layer(self.win, GtkLayerShell.Layer.OVERLAY)
+        GtkLayerShell.set_keyboard_mode(self.win, GtkLayerShell.KeyboardMode.NONE)
+        GtkLayerShell.set_exclusive_zone(self.win, -1)
+        if self.monitor is not None:
+            GtkLayerShell.set_monitor(self.win, self.monitor)
+        for edge in (GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT,
+                     GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.BOTTOM):
+            GtkLayerShell.set_anchor(self.win, edge, False)
+        GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.TOP, True)
+        GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.RIGHT, True)
+        GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.TOP, MARGIN)
+        GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.RIGHT, MARGIN)
+        self.win.set_size_request(self.panel_w, self.panel_h)
+
+        self.win.connect("draw", self._on_draw)
+        self.win.connect("realize", self._on_realize)
+        self.win.connect("delete-event", lambda *_: False)
+
+        # Мышь работает только над кнопками (чипы + кнопки подвала):
+        # input region = объединение их прямоугольников, всё остальное
+        # click-through. Клавиатурный фокус не забирается (keyboard_mode=NONE).
+        self.win.add_events(
+            Gdk.EventMask.BUTTON_PRESS_MASK
+            | Gdk.EventMask.POINTER_MOTION_MASK
+            | Gdk.EventMask.ENTER_NOTIFY_MASK
+            | Gdk.EventMask.LEAVE_NOTIFY_MASK
+            | Gdk.EventMask.SCROLL_MASK
+        )
+        self.win.set_can_focus(True)
+        self.win.add_events(Gdk.EventMask.KEY_PRESS_MASK)
+        self.win.connect("button-press-event", self._on_button_press)
+        self.win.connect("motion-notify-event", self._on_motion)
+        self.win.connect("leave-notify-event", self._on_leave)
+        self.win.connect("scroll-event", self._on_scroll)
+        self.win.connect("key-press-event", self._on_key_press)
+
+    # --- Wayland input region: click-through + кликабельные кнопки -------
+    # Gdk.Window.set_pass_through(True) в GTK 3.24.52 на Wayland выставляет
+    # set_input_region(nil), а nil по протоколу = вся поверхность. Поэтому
+    # создаём wl_region напрямую через libwayland-client
+    # (wl_proxy_marshal_flags): либо пустой (всё click-through), либо
+    # состоящий только из прямоугольников кнопок.
+    def _init_wl_helper(self) -> None:
+        self._wl_ok = False
+        self._wl_logged = False
+        self._wl_warned = False
+        try:
+            c = ctypes
+            self._libgdk = c.CDLL("libgdk-3.so.0")
+            self._libwl = c.CDLL("libwayland-client.so.0")
+            self._libgdk.gdk_wayland_window_get_wl_surface.argtypes = [c.c_void_p]
+            self._libgdk.gdk_wayland_window_get_wl_surface.restype = c.c_void_p
+            self._libgdk.gdk_wayland_display_get_wl_compositor.argtypes = [c.c_void_p]
+            self._libgdk.gdk_wayland_display_get_wl_compositor.restype = c.c_void_p
+            self._libgdk.gdk_wayland_display_get_wl_display.argtypes = [c.c_void_p]
+            self._libgdk.gdk_wayland_display_get_wl_display.restype = c.c_void_p
+            # Вариадик-функция: типы аргументов выставляем при каждом вызове,
+            # argtypes не фиксируем, иначе нельзя передать и указатели, и int.
+            self._libwl.wl_proxy_marshal_flags.restype = c.c_void_p
+            self._libwl.wl_proxy_get_version.argtypes = [c.c_void_p]
+            self._libwl.wl_proxy_get_version.restype = c.c_uint32
+            self._libwl.wl_display_flush.argtypes = [c.c_void_p]
+            self._libwl.wl_display_flush.restype = c.c_int
+            self._wl_region_iface = c.addressof(
+                c.c_char.in_dll(self._libwl, "wl_region_interface"))
+            self._wl_ok = True
+        except Exception as e:  # noqa: BLE001
+            log(f"Wayland helper init error: {e!r}")
+
+    def _set_input_region(self, rects: list | None = None,
+                          commit: bool = False) -> bool:
+        if not self._wl_ok:
+            return False
+        try:
+            c = ctypes
+            gw = self.win.get_window()
+            if gw is None:
+                return False
+            gdisplay = self.win.get_display() or Gdk.Display.get_default()
+            if gdisplay is None:
+                return False
+            gdkwin = hash(gw) & 0xFFFFFFFFFFFFFFFF
+            gd = hash(gdisplay) & 0xFFFFFFFFFFFFFFFF
+            surface = self._libgdk.gdk_wayland_window_get_wl_surface(c.c_void_p(gdkwin))
+            comp = self._libgdk.gdk_wayland_display_get_wl_compositor(c.c_void_p(gd))
+            disp = self._libgdk.gdk_wayland_display_get_wl_display(c.c_void_p(gd))
+            if not surface or not comp:
+                return False
+            mf = self._libwl.wl_proxy_marshal_flags
+            comp_ver = self._libwl.wl_proxy_get_version(c.c_void_p(comp))
+            surf_ver = self._libwl.wl_proxy_get_version(c.c_void_p(surface))
+            # wl_compositor.create_region (opcode 1) -> новый wl_region
+            region = mf(c.c_void_p(comp), c.c_uint32(1),
+                        c.c_void_p(self._wl_region_iface),
+                        c.c_uint32(comp_ver), c.c_uint32(0), c.c_void_p(0))
+            if not region:
+                return False
+            reg_ver = self._libwl.wl_proxy_get_version(c.c_void_p(region))
+            if rects:
+                for rc in rects:
+                    if isinstance(rc, dict):
+                        rc = rc["rect"]
+                    x = max(0, int(math.floor(rc[0])) - 1)
+                    y = max(0, int(math.floor(rc[1])) - 1)
+                    x2 = min(self.panel_w, int(math.ceil(rc[0] + rc[2])) + 1)
+                    y2 = min(self.panel_h, int(math.ceil(rc[1] + rc[3])) + 1)
+                    rw, rh = x2 - x, y2 - y
+                    if rw <= 0 or rh <= 0:
+                        continue
+                    # wl_region.add (opcode 1, signature iiii)
+                    mf(c.c_void_p(region), c.c_uint32(1), c.c_void_p(0),
+                       c.c_uint32(reg_ver), c.c_uint32(0),
+                       c.c_int(x), c.c_int(y), c.c_int(rw), c.c_int(rh))
+            # wl_surface.set_input_region (opcode 5)
+            mf(c.c_void_p(surface), c.c_uint32(5), c.c_void_p(0),
+               c.c_uint32(surf_ver), c.c_uint32(0), c.c_void_p(region))
+            # wl_region.destroy (opcode 0, WL_MARSHAL_FLAG_DESTROY=1)
+            mf(c.c_void_p(region), c.c_uint32(0), c.c_void_p(0),
+               c.c_uint32(reg_ver), c.c_uint32(1))
+            if commit:
+                # wl_surface.commit (opcode 6), без нового буфера
+                mf(c.c_void_p(surface), c.c_uint32(6), c.c_void_p(0),
+                   c.c_uint32(surf_ver), c.c_uint32(0))
+                if disp:
+                    self._libwl.wl_display_flush(c.c_void_p(disp))
+            if not self._wl_logged:
+                log(f"wl input_region: surface={surface:#x} "
+                    f"buttons={len(rects or [])} mouse_mode={self.mouse_mode} "
+                    f"region={region:#x}")
+                self._wl_logged = True
+            return True
+        except Exception as e:  # noqa: BLE001
+            if not self._wl_warned:
+                log(f"input_region error: {e!r}")
+                self._wl_warned = True
+            return False
+
+    def _on_realize(self, *_args) -> None:
+        self._apply_pass_through()
+        GLib.idle_add(self._after_show)
+
+    def _after_show(self) -> bool:
+        self._apply_pass_through()
+        self.win.queue_draw()
+        # GDK может перезаписать input region при первом коммите кадра —
+        # повторяем установку пустого региона после отрисовки.
+        GLib.timeout_add(120, self._reapply_input_region)
+        GLib.timeout_add(400, self._reapply_input_region)
+        return False
+
+    def _input_rects(self) -> list:
+        """Input region: кнопки (обычный режим) или вся панель (режим мыши)."""
+        if self.mouse_mode:
+            return [{"rect": (0.0, 0.0, float(self.panel_w), float(self.panel_h))}]
+        return self._hit_rects
+
+    def _reapply_input_region(self) -> bool:
+        if self.visible:
+            self._set_input_region(self._input_rects(), commit=True)
+        return False
+
+    def _apply_pass_through(self) -> None:
+        """Input region = только кнопки: остальное click-through."""
+        try:
+            gw = self.win.get_window()
+            if gw is not None:
+                gw.set_pass_through(True)
+                log(f"gdk pass_through={gw.get_pass_through()} input_only={gw.is_input_only()}")
+        except Exception as e:  # noqa: BLE001
+            log(f"set_pass_through error: {e!r}")
+        self._set_input_region(self._input_rects(), commit=True)
+
+    # ------------------------------------------------------ mouse / hover
+    @staticmethod
+    def _hit_test(rects: list[dict], x: float, y: float) -> dict | None:
+        for it in rects:
+            rx, ry, rw, rh = it["rect"]
+            if rx <= x <= rx + rw and ry <= y <= ry + rh:
+                return it
+        return None
+
+    def _set_cursor(self, pointer: bool) -> None:
+        try:
+            gw = self.win.get_window()
+            if gw is None:
+                return
+            display = self.win.get_display() or Gdk.Display.get_default()
+            if display is None:
+                return
+            if pointer:
+                if self._cursor_pointer is None:
+                    self._cursor_pointer = Gdk.Cursor.new_from_name(display, "pointer")
+                gw.set_cursor(self._cursor_pointer)
+            else:
+                if self._cursor_default is None:
+                    self._cursor_default = Gdk.Cursor.new_from_name(display, "default")
+                gw.set_cursor(self._cursor_default)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _set_hover(self, key: str | None) -> None:
+        if key == self._hover_key:
+            return
+        self._hover_key = key
+        self._set_cursor(bool(key))
+        if self.visible:
+            self.win.queue_draw()
+
+    def _on_motion(self, _widget, event) -> bool:
+        if self.visible:
+            it = self._hit_test(self._hit_rects, event.x, event.y)
+            self._set_hover(it["key"] if it else None)
+        return False
+
+    def _on_leave(self, _widget, _event) -> bool:
+        self._set_hover(None)
+        return False
+
+    # ----------------------------------------------------- search / keyboard
+    def _set_search_active(self, active: bool) -> None:
+        """Включает/выключает ввод текста поиска (клавиатура только на время поиска)."""
+        if active == self.search_active:
+            return
+        self.search_active = bool(active)
+        try:
+            if active:
+                self.win.set_accept_focus(True)
+                self.win.set_focus_on_map(True)
+                GtkLayerShell.set_keyboard_mode(self.win, GtkLayerShell.KeyboardMode.EXCLUSIVE)
+                try:
+                    self.win.grab_focus()
+                except Exception:  # noqa: BLE001
+                    pass
+            else:
+                GtkLayerShell.set_keyboard_mode(self.win, GtkLayerShell.KeyboardMode.NONE)
+                self.win.set_accept_focus(False)
+                self.win.set_focus_on_map(False)
+        except Exception as e:  # noqa: BLE001
+            log(f"keyboard_mode error: {e!r}")
+        if self.visible:
+            self.win.queue_draw()
+
+    def _apply_query_text(self, query: str) -> None:
+        query = query[:80]
+        if query == self.query:
+            return
+        self.query = query
+        self.page = 0
+        self.invalidate()
+
+    def _on_key_press(self, _widget, event) -> bool:
+        if not self.search_active or not self.visible:
+            return False
+        try:
+            kv = int(event.keyval)
+            name = Gdk.keyval_name(kv) or ""
+            ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
+            if name in ("Escape", "Return", "KP_Enter"):
+                self._set_search_active(False)
+                return True
+            if name in ("BackSpace", "Delete"):
+                if self.query:
+                    self._apply_query_text(self.query[:-1])
+                return True
+            if ctrl and name.lower() == "u":
+                self._apply_query_text("")
+                return True
+            if ctrl or bool(event.state & Gdk.ModifierType.MOD1_MASK):
+                return True
+            ch = event.string or ""
+            if ch:
+                ch = "".join(c for c in ch if c.isprintable() and c not in "\r\n\t")
+                if ch:
+                    self._apply_query_text(self.query + ch)
+                    return True
+                return True
+        except Exception as e:  # noqa: BLE001
+            log(f"key-press error: {e!r}")
+        return True
+
+    def _on_scroll(self, _widget, event) -> bool:
+        if not self.visible:
+            return False
+        cmd = None
+        try:
+            if event.direction == Gdk.ScrollDirection.UP:
+                cmd = "prev_page"
+            elif event.direction == Gdk.ScrollDirection.DOWN:
+                cmd = "next_page"
+            elif event.direction == Gdk.ScrollDirection.SMOOTH:
+                ok, _dx, dy = event.get_scroll_deltas()
+                if ok:
+                    if dy < 0:
+                        cmd = "prev_page"
+                    elif dy > 0:
+                        cmd = "next_page"
+        except Exception:  # noqa: BLE001
+            return False
+        if cmd is None:
+            return False
+        try:
+            self.handle_command({"cmd": cmd})
+        except Exception as e:  # noqa: BLE001
+            log(f"scroll {cmd} error: {e!r}")
+        return True
+
+    def _on_button_press(self, _widget, event) -> bool:
+        if not self.visible or event.button != 1:
+            return False
+        self.ensure_rebuilt()
+        it = self._hit_test(self._hit_rects, event.x, event.y)
+        if it is None:
+            return False
+        cmd, arg = str(it["cmd"]), it.get("arg")
+        log(f"click {cmd}({arg}) at {event.x:.0f},{event.y:.0f}")
+        req: dict = {"cmd": cmd}
+        if arg is not None:
+            req["arg"] = arg
+        try:
+            resp = self.handle_command(req)
+            if not resp.get("ok"):
+                log(f"click {cmd}({arg}) failed: {resp.get('error')}")
+            if cmd in ("hide", "toggle"):
+                self._set_hover(None)
+        except Exception as e:  # noqa: BLE001
+            log(f"click {cmd}({arg}) error: {e!r}")
+        return True
+
+    # ------------------------------------------------------------- helpers
+    def _layout(self, text: str, font: str, width: float | None = None,
+                markup: bool = False, wrap: bool = True):
+        text = str(text)
+        if abs(self.font_scale - 1.0) > 0.001:
+            m = re.match(r"^(.*?)(\d+(?:\.\d+)?)\s*$", font)
+            if m:
+                font = f"{m.group(1)}{max(6.5, float(m.group(2)) * self.font_scale):.2f}"
+        lay = self.win.create_pango_layout("")
+        lay.set_font_description(Pango.FontDescription.from_string(font))
+        if markup:
+            lay.set_markup(text, -1)
+        else:
+            lay.set_text(text, -1)
+        if width is not None:
+            lay.set_width(int(width * Pango.SCALE))
+            lay.set_wrap(Pango.WrapMode.WORD_CHAR if wrap else Pango.WrapMode.NO_WRAP)
+        return lay
+
+    @staticmethod
+    def _pixel_size(lay) -> tuple[int, int]:
+        w, h = lay.get_pixel_size()
+        return int(w), int(h)
+
+    def _draw_layout(self, cr, lay, x: float, y: float, color: str,
+                     alpha: float = 1.0) -> None:
+        set_color(cr, color, alpha)
+        cr.move_to(x, y)
+        PangoCairo.show_layout(cr, lay)
+
+    # ------------------------------------------------------------- socket
+    def _start_server(self) -> None:
+        try:
+            os.unlink(SOCK_PATH)
+        except FileNotFoundError:
+            pass
+        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.srv.bind(SOCK_PATH)
+        try:
+            os.chmod(SOCK_PATH, 0o600)
+        except Exception:  # noqa: BLE001
+            pass
+        self.srv.listen(16)
+        self.srv.setblocking(False)
+        self.watch_id = GLib.io_add_watch(
+            self.srv.fileno(),
+            GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR,
+            self._on_accept,
+        )
+
+    def _on_accept(self, _fd, _condition) -> bool:
+        if self.srv is None:
+            return False
+        try:
+            conn, _ = self.srv.accept()
+        except BlockingIOError:
+            return True
+        except OSError:
+            return False
+        try:
+            conn.settimeout(1.0)
+            data = b""
+            while b"\n" not in data and len(data) < 65536:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+            try:
+                req = json.loads(data.decode("utf-8") or "{}")
+            except Exception as e:  # noqa: BLE001
+                resp = {"ok": False, "error": f"bad json: {e}"}
+            else:
+                resp = self.handle_command(req)
+            conn.sendall((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
+        except Exception as e:  # noqa: BLE001
+            log(f"socket error: {e!r}")
+        finally:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+        return True
+
+    # ------------------------------------------------------------- commands
+    def status(self) -> dict:
+        self.ensure_rebuilt()
+        nm = next((m["name"] for m in self.maps if m["slug"] == self.map_slug), self.map_slug)
+        pages = len(self.pages)
+        cur_page = self.pages[self.page] if pages and 0 <= self.page < pages else []
+        return {
+            "ok": True,
+            "visible": self.visible,
+            "map": self.map_slug,
+            "mapName": nm,
+            "type": self.gtype,
+            "side": self.side,
+            "page": (self.page + 1) if pages else 0,
+            "pages": pages,
+            "total": len(self.filtered),
+            "onPage": len(cur_page),
+            "withSetpos": self.with_setpos,
+            "images": self.images,
+            "mouseMode": self.mouse_mode,
+            "favOnly": self.fav_only,
+            "favCount": len(self._favs_for_map()),
+            "favIds": sorted(self._favs_for_map()),
+            "query": self.query,
+            "searchActive": self.search_active,
+            "helpOpen": self.help_open,
+            "version": ncfg.APP_VERSION,
+            "customCount": sum(1 for r in self.lineups if r.get("custom")),
+            "lineupsTotal": self.total,
+            "maps": [m["slug"] for m in self.maps],
+            "socket": SOCK_PATH,
+        }
+
+    def handle_command(self, req: dict) -> dict:
+        if not isinstance(req, dict):
+            return {"ok": False, "error": "request must be an object"}
+        cmd = str(req.get("cmd") or "").strip()
+        arg = req.get("arg")
+
+        if self.search_active and cmd not in (
+                "status", "ping", "open_search", "close_search",
+                "toggle_search", "set_query", "clear_search", "set_favorite"):
+            self._set_search_active(False)
+        if self.help_open and cmd not in (
+                "status", "ping", "toggle_help", "open_help", "close_help",
+                "open_studio", "reload", "hide", "toggle"):
+            self.help_open = False
+            self.invalidate()
+
+        if cmd in ("status", "ping"):
+            return self.status()
+        if cmd == "reload":
+            old_show = self.cfg["layout"].get("show_images")
+            self._reload_config()
+            if self.cfg["layout"].get("show_images") != old_show:
+                self.images = bool(self.cfg["layout"].get("show_images", True))
+            self._load_data()
+            self._load_favorites()
+            self._validate_favorites()
+            self._validate_state()
+            self.partials = {}
+            self.imgstore = ImageStore(IMG_DIR)
+            self._tag_cache = {}
+            self.chrome = None
+            self.invalidate()
+            self._set_input_region(self._input_rects(), commit=True)
+            return self.status()
+        if cmd == "open_studio":
+            app = os.path.join(BASE_DIR, "nade_sheet_app.py")
+            if not os.path.isfile(app):
+                return {"ok": False, "error": "nade_sheet_app.py не найден"}
+            try:
+                env = os.environ.copy()
+                env["NADE_SHEET_HOME"] = BASE_DIR
+                subprocess.Popen([sys.executable, app], cwd=BASE_DIR, env=env,
+                                 stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
+            except Exception as e:  # noqa: BLE001
+                return {"ok": False, "error": f"не удалось открыть Студию: {e}"}
+            return self.status()
+        if cmd in ("toggle_help", "open_help", "close_help", "set_help"):
+            if cmd == "toggle_help":
+                self.help_open = not self.help_open
+            elif cmd == "open_help":
+                self.help_open = True
+            elif cmd == "close_help":
+                self.help_open = False
+            else:
+                val = str(arg or "").strip().lower()
+                if val in ("on", "1", "true", "yes", "вкл"):
+                    self.help_open = True
+                elif val in ("off", "0", "false", "no", "выкл"):
+                    self.help_open = False
+                else:
+                    return {"ok": False, "error": "set_help expects on|off"}
+            if self.help_open and not self.visible:
+                self.visible = True
+                self.win.show_all()
+                GLib.idle_add(self._after_show)
+            self.invalidate()
+            self._set_input_region(self._input_rects(), commit=True)
+            return self.status()
+        if cmd == "toggle":
+            self.visible = not self.visible
+            if self.visible:
+                self.win.show_all()
+                GLib.idle_add(self._after_show)
+            else:
+                self.help_open = False
+                self._set_search_active(False)
+                self._clear_hover()
+                self.win.hide()
+                self.invalidate()
+            return self.status()
+        if cmd == "show":
+            self.visible = True
+            self.win.show_all()
+            GLib.idle_add(self._after_show)
+            return self.status()
+        if cmd == "hide":
+            self.help_open = False
+            self._set_search_active(False)
+            self.visible = False
+            self._clear_hover()
+            self.win.hide()
+            self.invalidate()
+            return self.status()
+        if cmd == "next_map":
+            self._step_map(+1)
+        elif cmd == "prev_map":
+            self._step_map(-1)
+        elif cmd == "set_map":
+            if arg not in {m["slug"] for m in self.maps}:
+                return {"ok": False, "error": f"unknown map: {arg}"}
+            self.map_slug = str(arg)
+            self._after_map_change()
+        elif cmd == "next_type":
+            self._step_type(+1)
+        elif cmd == "prev_type":
+            self._step_type(-1)
+        elif cmd == "set_type":
+            if arg not in ("all",) + tuple(TYPE_ORDER):
+                return {"ok": False, "error": f"unknown type: {arg}"}
+            self.gtype = str(arg)
+            self.page = 0
+        elif cmd == "next_side":
+            self._step_side(+1)
+        elif cmd == "set_side":
+            if arg not in ("all", "t", "ct"):
+                return {"ok": False, "error": f"unknown side: {arg}"}
+            self.side = str(arg)
+            if self.gtype != "all" and self._count(self.map_slug, self.side, self.gtype) == 0:
+                self.gtype = "all"
+            self.page = 0
+        elif cmd == "next_page":
+            self._step_page(+1)
+        elif cmd == "prev_page":
+            self._step_page(-1)
+        elif cmd == "set_page":
+            try:
+                p = int(arg)
+            except Exception:  # noqa: BLE001
+                return {"ok": False, "error": "set_page expects int"}
+            self.ensure_rebuilt()
+            self.page = max(0, min(len(self.pages) - 1, p - 1))
+        elif cmd in ("open_search", "toggle_search"):
+            self.help_open = False
+            if cmd == "toggle_search" and self.search_active:
+                self._set_search_active(False)
+                self.invalidate()
+                return self.status()
+            if not self.visible:
+                self.visible = True
+                self.win.show_all()
+                GLib.idle_add(self._after_show)
+            self._set_search_active(True)
+            self.invalidate()
+        elif cmd == "close_search":
+            self._set_search_active(False)
+        elif cmd == "set_query":
+            self.query = str(arg or "")[:80]
+            self.page = 0
+        elif cmd == "clear_search":
+            self.query = ""
+            self.page = 0
+        elif cmd == "toggle_fav_only":
+            self.fav_only = not self.fav_only
+            self.page = 0
+        elif cmd == "set_fav_only":
+            val = str(arg or "").strip().lower()
+            if val in ("on", "1", "true", "yes", "вкл"):
+                self.fav_only = True
+            elif val in ("off", "0", "false", "no", "выкл"):
+                self.fav_only = False
+            else:
+                return {"ok": False, "error": "set_fav_only expects on|off"}
+            self.page = 0
+        elif cmd in ("toggle_favorite", "set_favorite"):
+            rid = str(arg or "").strip()
+            r = self._by_id.get(rid)
+            if r is None:
+                return {"ok": False, "error": f"unknown lineup id: {rid}"}
+            favs = self.favorites.setdefault(r["map"], set())
+            if cmd == "set_favorite":
+                rv = req.get("value")
+                if isinstance(rv, str):
+                    rv = rv.strip().lower() in ("on", "1", "true", "yes", "вкл")
+                else:
+                    rv = bool(rv)
+                if rv:
+                    favs.add(rid)
+                else:
+                    favs.discard(rid)
+            elif rid in favs:
+                favs.discard(rid)
+            else:
+                favs.add(rid)
+            if not favs:
+                self.favorites.pop(r["map"], None)
+            self._save_favorites()
+        elif cmd == "toggle_images":
+            self.images = not self.images
+        elif cmd == "set_images":
+            val = str(arg or "").strip().lower()
+            if val in ("on", "1", "true", "yes", "вкл"):
+                self.images = True
+            elif val in ("off", "0", "false", "no", "выкл"):
+                self.images = False
+            else:
+                return {"ok": False, "error": "set_images expects on|off"}
+        elif cmd == "toggle_mouse":
+            self.mouse_mode = not self.mouse_mode
+        elif cmd == "set_mouse":
+            val = str(arg or "").strip().lower()
+            if val in ("on", "1", "true", "yes", "вкл"):
+                self.mouse_mode = True
+            elif val in ("off", "0", "false", "no", "выкл"):
+                self.mouse_mode = False
+            else:
+                return {"ok": False, "error": "set_mouse expects on|off"}
+        else:
+            return {"ok": False, "error": f"unknown command: {cmd}"}
+
+        self._validate_state()
+        self.invalidate()
+        self._save_state()
+        st = self.status()
+        self.win.queue_draw()
+        if cmd in ("toggle_mouse", "set_mouse"):
+            self._set_input_region(self._input_rects(), commit=True)
+        return st
+
+    def _after_map_change(self) -> None:
+        if self.side != "all" and self._count(self.map_slug, self.side, "all") == 0:
+            self.side = "all"
+        if self.gtype != "all" and self._count(self.map_slug, self.side, self.gtype) == 0:
+            self.gtype = "all"
+        self.page = 0
+
+    def _step_map(self, step: int) -> None:
+        if not self.maps:
+            return
+        slugs = [m["slug"] for m in self.maps]
+        try:
+            i = slugs.index(self.map_slug)
+        except ValueError:
+            i = 0
+        self.map_slug = slugs[(i + step) % len(slugs)]
+        self._after_map_change()
+
+    def _step_type(self, step: int) -> None:
+        avail = ["all"] + [t for t in TYPE_ORDER
+                           if self._count(self.map_slug, self.side, t) > 0]
+        if self.gtype not in avail:
+            self.gtype = "all"
+        i = avail.index(self.gtype)
+        self.gtype = avail[(i + step) % len(avail)]
+        self.page = 0
+
+    def _step_side(self, step: int) -> None:
+        sides = ["all", "t", "ct"]
+        i = sides.index(self.side) if self.side in sides else 0
+        self.side = sides[(i + step) % len(sides)]
+        if self.gtype != "all" and self._count(self.map_slug, self.side, self.gtype) == 0:
+            self.gtype = "all"
+        self.page = 0
+
+    def _step_page(self, step: int) -> None:
+        self.ensure_rebuilt()
+        if not self.pages:
+            self.page = 0
+            return
+        self.page = (self.page + step) % len(self.pages)
+
+    # ------------------------------------------------------------ pagination
+    def _build_chrome(self) -> None:
+        x0 = float(PAD_X)
+        inner = float(self.inner_w)
+        chip_h = 26.0
+        gap = 6.0
+        row_gap = 6.0
+
+        divider1 = 72.0
+        map_label_y = divider1 + 10.0
+        y = map_label_y + 18.0
+
+        # --- чипы карт
+        map_chips = []
+        x = x0
+        row_y = y
+        for m in self.maps:
+            active = m["slug"] == self.map_slug
+            sub = "#3a1f2a" if active else "#bfa3b7"
+            name = GLib.markup_escape_text(m["name"])
+            markup = f'{name} <span foreground="{sub}" size="smaller">{m["count"]}</span>'
+            lay = self._layout(markup, FONT_MAP_CHIP, markup=True)
+            tw, _th = self._pixel_size(lay)
+            cw = tw + 20.0
+            if x + cw > x0 + inner + 0.5:
+                x = x0
+                row_y += chip_h + row_gap
+            map_chips.append({
+                "slug": m["slug"], "key": f"map:{m['slug']}", "name": m["name"],
+                "rect": (x, row_y, cw, chip_h), "layout": lay,
+                "active": active,
+            })
+            x += cw + gap
+        y = row_y + chip_h + 10.0
+
+        map_label = self._layout("КАРТА", FONT_CAPS)
+        map_hint = self._layout(f"{self._kb_short('next_map')} / "
+                                f"{self._kb_short('prev_map')}", "Noto Sans 8.0")
+        hint_w, _ = self._pixel_size(map_hint)
+
+        # --- строка типов: подпись слева, чипы после неё
+        type_label = self._layout("ТИП", FONT_CAPS)
+        tl_w, tl_h = self._pixel_size(type_label)
+        type_chip_h = 25.0
+        type_row_y = y
+        row_inner_h = chip_h
+        x = x0 + tl_w + 10.0
+        type_chips = []
+        for key in ["all"] + TYPE_ORDER:
+            cnt = self._count(self.map_slug, self.side, key)
+            active = key == self.gtype
+            sub = "#3a1f2a" if active else "#bfa3b7"
+            label = TYPE_FULL[key]
+            markup = f'{label} <span foreground="{sub}" size="smaller">{cnt}</span>'
+            lay = self._layout(markup, FONT_CHIP, markup=True)
+            tw, _th = self._pixel_size(lay)
+            cw = tw + 20.0
+            type_chips.append({
+                "key": f"type:{key}", "type_key": key, "label": label,
+                "rect": (x, type_row_y, cw, type_chip_h), "layout": lay,
+                "active": active, "count": cnt,
+            })
+            x += cw + gap
+        y = type_row_y + type_chip_h + 8.0
+
+        # --- строка стороны
+        side_label = self._layout("СТОРОНА", FONT_CAPS)
+        sl_w, sl_h = self._pixel_size(side_label)
+        side_chip_h = 24.0
+        side_row_y = y
+        x = x0 + sl_w + 10.0
+        side_chips = []
+        sides = [("all", "Все", self._count(self.map_slug, "all", "all")),
+                 ("t", "T", self._count(self.map_slug, "t", "all")),
+                 ("ct", "CT", self._count(self.map_slug, "ct", "all"))]
+        for key, label, cnt in sides:
+            active = key == self.side
+            sub = "#3a1f2a" if active else "#bfa3b7"
+            markup = f'{label} <span foreground="{sub}" size="smaller">{cnt}</span>'
+            lay = self._layout(markup, FONT_CHIP, markup=True)
+            tw, _th = self._pixel_size(lay)
+            cw = tw + 20.0
+            side_chips.append({
+                "key": f"side:{key}", "side_key": key, "label": label,
+                "rect": (x, side_row_y, cw, side_chip_h), "layout": lay,
+                "active": active, "count": cnt,
+            })
+            x += cw + gap
+        # --- фильтр «только избранное» (в той же строке, что и сторона)
+        fav_cnt = len(self._favs_for_map())
+        fav_label = f"★ Избранное {fav_cnt}"
+        fav_lay = self._layout(fav_label, FONT_CHIP)
+        fav_tw, _fav_th = self._pixel_size(fav_lay)
+        fav_chip = {
+            "key": "fav_filter",
+            "rect": (x + 4.0, side_row_y, fav_tw + 20.0, side_chip_h),
+            "layout": fav_lay, "active": self.fav_only, "count": fav_cnt,
+        }
+        y = side_row_y + side_chip_h + 9.0
+
+        divider2 = y
+        cards_top = divider2 + 10.0
+        cards_bottom = self.panel_h - 38.0
+
+        # --- кнопки управления мышью в подвале
+        fbtn_h = 24.0
+        fbtn_y = self.panel_h - 34.0
+        fbtn_gap = 6.0
+        fbtn_specs = [
+            ("prev_page", None, "‹ Стр."),
+            ("next_page", None, "Стр. ›"),
+            ("toggle_images", None, "Фото: вкл" if self.images else "Фото: выкл"),
+            ("toggle_mouse", None, "Мышь: вкл" if self.mouse_mode else "Мышь: выкл"),
+            ("reload", None, "Обновить"),
+            ("hide", None, "Скрыть"),
+        ]
+        fbtn_tips = {
+            "prev_page": ("Предыдущая страница",
+                          f"ЛКМ — листать назад · {self._kb('prev_page')} · колесо мыши вверх"),
+            "next_page": ("Следующая страница",
+                          f"ЛКМ — листать вперёд · {self._kb('next_page')} · колесо мыши вниз"),
+            "toggle_images": ("Фото-подсказки: вкл" if self.images else "Фото-подсказки: выкл",
+                              "ЛКМ — скрыть/показать фото «куда падает / откуда кидать» · "
+                              + self._kb("toggle_images")),
+            "toggle_mouse": ("Режим мыши: вкл" if self.mouse_mode else "Режим мыши: выкл",
+                             f"ЛКМ или {self._kb('toggle_mouse')} — переключить: вкл — вся панель "
+                             "ловит мышь и колесо, выкл — клики вне кнопок проходят в игру"),
+            "reload": ("Обновить базу",
+                       "ЛКМ — перечитать data/lineups.json и картинки · " + self._kb("reload")),
+            "hide": ("Скрыть панель",
+                     f"ЛКМ — спрятать оверлей · {self._kb('toggle')} — показать/скрыть"),
+        }
+        fbtn_lays = []
+        for fcmd, farg, flabel in fbtn_specs:
+            flay = self._layout(flabel, FONT_FOOTER_BTN)
+            ftw, _fth = self._pixel_size(flay)
+            fbtn_lays.append((fcmd, farg, flabel, flay, ftw + 18.0))
+        total_btn_w = sum(x[4] for x in fbtn_lays) + fbtn_gap * (len(fbtn_lays) - 1)
+        fx = x0 + inner - total_btn_w
+        footer_buttons = []
+        for fcmd, farg, flabel, flay, fbw in fbtn_lays:
+            ftitle, fhint = fbtn_tips.get(fcmd, (flabel, ""))
+            footer_buttons.append({
+                "key": f"btn:{fcmd}", "rect": (fx, fbtn_y, fbw, fbtn_h),
+                "layout": flay, "cmd": fcmd, "arg": farg, "label": flabel,
+                "tip_title": ftitle, "tip_hint": fhint,
+            })
+            fx += fbw + fbtn_gap
+
+        # --- поле поиска в шапке (справа от подзаголовка)
+        sub_txt = (f"{self.total} раскидок · {self.with_setpos} с setpos · "
+                   f"{len(self.maps)} карт · csnades.gg")
+        sub_lay = self._layout(sub_txt, FONT_SUB)
+        sub_w, _sub_h = self._pixel_size(sub_lay)
+        search_w = max(200.0, min(SEARCH_W_MAX, inner - sub_w - 26.0))
+        search_rect = (x0 + inner - search_w, 38.5, search_w, 27.0)
+        search_clear = None
+        if self.query:
+            search_clear = (search_rect[0] + search_w - 25.0, 42.0, 21.0, 20.0)
+        if self.query:
+            search_lay = self._layout(self.query, FONT_SEARCH)
+        else:
+            search_lay = self._layout(
+                f"Поиск по словам… ({self._kb('toggle_search')})",
+                FONT_SEARCH)
+
+        help_btn = {
+            "key": "help_btn",
+            "rect": (x0 + inner - 25.0, 14.5, 25.0, 22.0),
+            "layout": self._layout("?", "Noto Sans Bold 13"),
+        }
+        help_close = {
+            "key": "help_close",
+            "rect": (x0 + inner - 82.0, cards_top + 6.0, 78.0, 24.0),
+            "layout": self._layout("× Закрыть", FONT_FOOTER_BTN),
+        }
+        help_studio = {
+            "key": "help_studio",
+            "rect": (x0, cards_bottom - 28.0, 150.0, 24.0),
+            "layout": self._layout("Открыть Студию", FONT_FOOTER_BTN),
+        }
+
+        self.chrome = {
+            "divider1": divider1,
+            "map_label": {"layout": map_label, "pos": (x0, map_label_y)},
+            "map_hint": {"layout": map_hint, "pos": (x0 + inner - hint_w, map_label_y + 1.0)},
+            "map_chips": map_chips,
+            "type_label": {"layout": type_label,
+                           "pos": (x0, type_row_y + (row_inner_h - tl_h) / 2.0)},
+            "type_chips": type_chips,
+            "side_label": {"layout": side_label,
+                           "pos": (x0, side_row_y + (side_chip_h - sl_h) / 2.0)},
+            "side_chips": side_chips,
+            "side_hint": {"pos": (x0 + inner, side_row_y)},
+            "fav_filter_chip": fav_chip,
+            "search_rect": search_rect,
+            "search_clear": search_clear,
+            "search_layout": search_lay,
+            "sub_layout": sub_lay,
+            "divider2": divider2,
+            "cards_top": cards_top,
+            "cards_bottom": cards_bottom,
+            "footer_buttons": footer_buttons,
+            "help_btn": help_btn,
+            "help_close": help_close,
+            "help_studio": help_studio,
+        }
+
+    def _rebuild_hit_rects(self) -> None:
+        """Прямоугольники кликабельных элементов + подсказки (tooltips)."""
+        if self.chrome is None:
+            self._hit_rects = []
+            return
+        ch = self.chrome
+        items: list[dict] = []
+        for c in ch.get("map_chips", []):
+            items.append({
+                "key": c["key"], "rect": c["rect"],
+                "cmd": "set_map", "arg": c["slug"],
+                "tip_title": f"Карта: {c.get('name', c['slug'])}",
+                "tip_hint": f"ЛКМ — выбрать карту · {self._kb('next_map')} / "
+                            f"{self._kb_short('prev_map')} — листать карты",
+            })
+        for c in ch.get("type_chips", []):
+            items.append({
+                "key": c["key"], "rect": c["rect"],
+                "cmd": "set_type", "arg": c["type_key"],
+                "tip_title": f"Тип: {c.get('label', c['type_key'])}",
+                "tip_hint": f"ЛКМ — фильтр по типу · {self._kb('next_type')} — следующий тип "
+                            f"({self._kb('prev_type')} — назад)",
+            })
+        for c in ch.get("side_chips", []):
+            items.append({
+                "key": c["key"], "rect": c["rect"],
+                "cmd": "set_side", "arg": c["side_key"],
+                "tip_title": f"Сторона: {c.get('label', c['side_key'])}",
+                "tip_hint": f"ЛКМ — фильтр по стороне · {self._kb('next_side')} — переключить",
+            })
+        fc = ch.get("fav_filter_chip")
+        if fc is not None:
+            items.append({
+                "key": "fav_filter", "rect": fc["rect"],
+                "cmd": "toggle_fav_only", "arg": None,
+                "tip_title": ("Только избранные" if not self.fav_only
+                              else "Показать все раскидки"),
+                "tip_hint": f"ЛКМ или {self._kb('toggle_fav_only')} — фильтр по избранным ★ "
+                            "на этой карте",
+            })
+        sc = ch.get("search_clear")
+        if sc is not None:
+            items.append({
+                "key": "search_clear", "rect": sc,
+                "cmd": "clear_search", "arg": None,
+                "tip_title": "Очистить поиск",
+                "tip_hint": "ЛКМ — стереть запрос · Ctrl+U в поле ввода",
+            })
+        sr = ch.get("search_rect")
+        if sr is not None:
+            items.append({
+                "key": "search_box", "rect": sr,
+                "cmd": "open_search", "arg": None,
+                "tip_title": "Поиск по словам",
+                "tip_hint": f"ЛКМ или {self._kb('toggle_search')} — ввести слова "
+                            "(название, место, описание, тип); Enter/Esc — вернуться в игру",
+            })
+        hb = ch.get("help_btn")
+        if hb is not None:
+            items.append({
+                "key": "help_btn", "rect": hb["rect"],
+                "cmd": "toggle_help", "arg": None,
+                "tip_title": ("Скрыть помощь" if self.help_open
+                              else "Все горячие клавиши"),
+                "tip_hint": "ЛКМ — показать/скрыть список всех биндов и подсказок · "
+                            + self._kb("toggle_help"),
+            })
+        if self.help_open:
+            hc = ch.get("help_close")
+            if hc is not None:
+                items.append({
+                    "key": "help_close", "rect": hc["rect"],
+                    "cmd": "close_help", "arg": None,
+                    "tip_title": "Закрыть помощь",
+                    "tip_hint": "ЛКМ — вернуться к карточкам · «?» тоже закрывает",
+                })
+            hs = ch.get("help_studio")
+            if hs is not None:
+                items.append({
+                    "key": "help_studio", "rect": hs["rect"],
+                    "cmd": "open_studio", "arg": None,
+                    "tip_title": "Открыть Студию (конструктор)",
+                    "tip_hint": "ЛКМ — открыть приложение: бинды, тема, свои раскидки, "
+                                "обновления · " + self._kb("open_studio"),
+                })
+        # Звёздочки избранного на карточках текущей страницы.
+        if not self.help_open and self.pages and 0 <= self.page < len(self.pages):
+            for part in self.pages[self.page]:
+                rect = part.get("fav_rect")
+                if rect is None:
+                    continue
+                r = part["entry"]
+                rid = r["id"]
+                active = rid in self._favs_for_map(r.get("map"))
+                items.append({
+                    "key": f"fav:{rid}", "rect": rect,
+                    "cmd": "toggle_favorite", "arg": rid,
+                    "tip_title": ("★ В избранном" if active
+                                  else "☆ Добавить в избранное"),
+                    "tip_hint": ("ЛКМ — убрать из избранного этой карты"
+                                 if active else
+                                 "ЛКМ — сохранить в избранное этой карты")
+                                + " · фильтр ★ в строке СТОРОНА",
+                })
+        for b in ch.get("footer_buttons", []):
+            items.append({
+                "key": b["key"], "rect": b["rect"],
+                "cmd": b["cmd"], "arg": b["arg"],
+                "tip_title": b.get("tip_title", b.get("label", "")),
+                "tip_hint": b.get("tip_hint", ""),
+            })
+        self._hit_rects = items
+
+    def _layout_clamped(self, text: str, font: str, width: float, max_h: float):
+        """Pango-раскладка с обрезкой и многоточием, чтобы влезть в max_h."""
+        if max_h < 10.0 or not text:
+            return None
+        lay = self._layout(text, font, width=width)
+        _w, th = self._pixel_size(lay)
+        if th <= max_h:
+            return lay
+        lo, hi = 1, len(text) - 1
+        best = None
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            cand = self._layout(text[:mid].rstrip() + "…", font, width=width)
+            _cw, ch = self._pixel_size(cand)
+            if ch <= max_h:
+                best = cand
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        if best is None:
+            cand = self._layout("▸ …", font, width=width)
+            if self._pixel_size(cand)[1] <= max_h:
+                best = cand
+        return best
+
+    def _build_card(self, r: dict, idx: int) -> dict:
+        content_w = self.inner_w - 2 * CARD_PAD_X
+        parts: dict = {"entry": r, "index": None, "title": None, "meta": None,
+                       "console": None, "desc": None, "badge": None,
+                       "thumb": None, "col": None}
+        h = CARD_TOP_PAD + 21.0
+
+        typ = r.get("type") or "smoke"
+        tc = TYPE_COLORS.get(typ, ACCENT)
+        type_lay = self._layout(TYPE_LABEL.get(typ, typ.upper()), FONT_PILL)
+        tw, _ = self._pixel_size(type_lay)
+        parts["type_pill"] = {"layout": type_lay, "w": tw + 18.0, "h": 21.0,
+                              "bg": tc, "border": tc, "text": tc}
+
+        sc = SIDE_COLORS.get(r.get("side") or "any", SIDE_COLORS["any"])
+        side_txt = SIDE_LABEL.get(r.get("side") or "any", "T/CT")
+        side_lay = self._layout(side_txt, FONT_PILL)
+        sw, _ = self._pixel_size(side_lay)
+        parts["side_pill"] = {"layout": side_lay, "w": sw + 16.0, "h": 21.0,
+                              "bg": sc, "border": sc, "text": sc}
+
+        if r.get("community"):
+            badge_lay = self._layout("COMMUNITY · БЕЗ SETPOS · НЕ ПРОВЕРЕНО В ИГРЕ",
+                                     FONT_BADGE)
+            bw, _ = self._pixel_size(badge_lay)
+            parts["badge"] = {"layout": badge_lay, "w": bw + 16.0, "h": 21.0,
+                              "bg": WARN, "border": WARN, "text": WARN}
+        elif r.get("custom"):
+            badge_lay = self._layout(
+                "СВОЯ РАСКИДКА" + ("" if r.get("hasSetpos") else " · БЕЗ SETPOS"),
+                FONT_BADGE)
+            bw, _ = self._pixel_size(badge_lay)
+            parts["badge"] = {"layout": badge_lay, "w": bw + 16.0, "h": 21.0,
+                              "bg": ACCENT, "border": ACCENT, "text": ACCENT}
+
+        idx_lay = self._layout(f"#{idx}", FONT_MONO_SMALL)
+        iw, ih = self._pixel_size(idx_lay)
+        parts["index"] = {"layout": idx_lay, "w": iw, "h": ih}
+
+        # Заголовок "Откуда → Куда"
+        src = (r.get("titleFrom") or "").strip().rstrip(".")
+        dst = (r.get("titleTo") or "").strip().rstrip(".")
+        if src and dst:
+            title = f"{src}  →  {dst}"
+        else:
+            title = dst or src or "Раскидка"
+        t_lay = self._layout(title, FONT_CARD_TITLE, width=content_w)
+        parts["title"] = t_lay
+        _tw, th = self._pixel_size(t_lay)
+        h += 6.0 + th
+
+        use_img = self.images and self.imgstore.has(r["id"])
+        col_w = content_w - THUMB_W - THUMB_GAP if use_img else content_w
+
+        # Строка параметров
+        bits = []
+        if r.get("technique"):
+            bits.append(technique_label(r["technique"]))
+        if r.get("movement"):
+            bits.append(movement_label(r["movement"]))
+        if r.get("precision"):
+            bits.append(f"точность: {precision_label(r['precision'])}")
+        air = r.get("airTime")
+        if isinstance(air, (int, float)) and air > 0:
+            bits.append(f"воздух {air:g} с")
+        if r.get("youtube"):
+            bits.append(f"видео: youtu.be/{r['youtube']}")
+        meta = "  ·  ".join(b for b in bits if b)
+        m_lay = None
+        mh = 0
+        if meta:
+            m_lay = self._layout(meta, FONT_META, width=col_w)
+            _mw, mh = self._pixel_size(m_lay)
+
+        # Консоль
+        console = (r.get("console") or "").strip()
+        c_lay = None
+        ch = 0
+        if not (console and console.startswith("setpos")):
+            console = ""
+        if console:
+            c_lay = self._layout(console, FONT_CONSOLE, width=col_w - (16.0 if use_img else 20.0))
+            _cw, ch = self._pixel_size(c_lay)
+
+        # Описание
+        desc = (r.get("description") or "").strip()
+        if desc and len(desc) > 320 and not use_img:
+            desc = desc[:317].rstrip() + "…"
+
+        if use_img:
+            # Картинка-подсказка слева, текст в колонке справа.
+            col_items = []
+            yy = 0.0
+            if m_lay is not None:
+                col_items.append({"kind": "meta", "layout": m_lay, "y": yy, "h": float(mh)})
+                yy += mh + 4.0
+            if c_lay is not None:
+                box_h = ch + 12.0
+                col_items.append({"kind": "console", "layout": c_lay, "y": yy,
+                                  "h": box_h, "box_h": box_h})
+                yy += box_h + 5.0
+            if desc:
+                avail = THUMB_H - yy
+                d_lay = self._layout_clamped("▸ " + desc, FONT_DESC, col_w, avail)
+                if d_lay is not None:
+                    _dw, dh = self._pixel_size(d_lay)
+                    col_items.append({"kind": "desc", "layout": d_lay, "y": yy,
+                                      "h": float(dh)})
+                    yy += dh
+            parts["thumb"] = {
+                "rid": r["id"], "w": THUMB_W, "h": THUMB_H,
+                "community": bool(r.get("community")),
+            }
+            parts["col"] = {"x": THUMB_W + THUMB_GAP, "w": col_w, "items": col_items}
+            h += 7.0 + max(THUMB_H, yy)
+        else:
+            if m_lay is not None:
+                parts["meta"] = m_lay
+                h += 3.0 + mh
+            if c_lay is not None:
+                parts["console"] = c_lay
+                parts["console_h"] = ch + 14.0
+                h += 7.0 + parts["console_h"]
+            if desc:
+                d_lay = self._layout("▸ " + desc, FONT_DESC, width=content_w)
+                parts["desc"] = d_lay
+                _dw, dh = self._pixel_size(d_lay)
+                h += 6.0 + dh
+
+        h += CARD_BOTTOM_PAD
+        parts["height"] = h
+        return parts
+
+    def ensure_rebuilt(self) -> None:
+        if not self.dirty and self.chrome is not None:
+            return
+        self._validate_state()
+        if self.chrome is None:
+            self._build_chrome()
+        self.filtered = self._apply_filter()
+        self.partials = {r["id"]: self._build_card(r, i)
+                         for i, r in enumerate(self.filtered, 1)}
+        avail = self.chrome["cards_bottom"] - self.chrome["cards_top"]
+        pages = []
+        cur = []
+        cur_h = 0.0
+        for r in self.filtered:
+            part = self.partials[r["id"]]
+            need = part["height"] if not cur else part["height"] + CARD_GAP
+            if cur and cur_h + need > avail:
+                pages.append(cur)
+                cur = []
+                cur_h = 0.0
+                need = part["height"]
+            cur.append(part)
+            cur_h += need
+        if cur or not pages:
+            pages.append(cur)
+        self.pages = pages
+        if self.page >= len(self.pages):
+            self.page = max(0, len(self.pages) - 1)
+        # Координаты звёздочек избранного на карточках текущей страницы.
+        cur_page = self.pages[self.page] if self.pages else []
+        y_card = self.chrome["cards_top"]
+        star_x = (PAD_X + CARD_PAD_X + (self.inner_w - 2 * CARD_PAD_X) - 26.0)
+        for part in cur_page:
+            part["fav_rect"] = (float(star_x), y_card + CARD_TOP_PAD, 26.0, 21.0)
+            y_card += part["height"] + CARD_GAP
+        self._rebuild_hit_rects()
+        self.dirty = False
+        # В фоне подгружаем картинки текущей и следующей страницы.
+        self._prefetch_token += 1
+        token = self._prefetch_token
+        ids = []
+        for pi in (self.page, self.page + 1):
+            if 0 <= pi < len(self.pages):
+                ids.extend(p["entry"]["id"] for p in self.pages[pi] if p.get("thumb"))
+        if ids and self.images:
+            GLib.idle_add(self._prefetch_images, token, ids)
+
+    def _prefetch_images(self, token: int, ids: list[str]) -> bool:
+        if token != self._prefetch_token or not self.images:
+            return False
+        for rid in ids:
+            if token != self._prefetch_token:
+                return False
+            self.imgstore.get(rid)
+        if self.visible:
+            self.win.queue_draw()
+        return False
+
+    def invalidate(self) -> None:
+        self.dirty = True
+        self.chrome = None
+        self._clear_hover()
+        self.win.queue_draw()
+
+    def _clear_hover(self) -> None:
+        if self._hover_key is not None:
+            self._hover_key = None
+            self._set_cursor(False)
+
+    # ---------------------------------------------------------------- draw
+    def _on_draw(self, _widget, cr):
+        self.ensure_rebuilt()
+        # Полностью прозрачная подложка окна.
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(0, 0, 0, 0)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+
+        w, h = float(self.panel_w), float(self.panel_h)
+        rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 16.0)
+        set_color(cr, BG, self.opacity)
+        cr.fill_preserve()
+        set_color(cr, PANEL_BORDER, 0.9)
+        cr.set_line_width(1.0)
+        cr.stroke()
+
+        chrome = self.chrome
+        x0 = float(PAD_X)
+        inner = float(self.inner_w)
+
+        # ---- заголовок
+        rounded_rect(cr, x0, 18.0, 4.0, 42.0, 2.0)
+        set_color(cr, ACCENT, 1.0)
+        cr.fill()
+        title = self._layout(self._title_text, FONT_TITLE)
+        self._draw_layout(cr, title, x0 + 14.0, 17.0, TEXT)
+        self._draw_layout(cr, chrome["sub_layout"], x0 + 14.0, 45.0, MUTED)
+
+        npages = len(self.pages)
+        pg_txt = f"{self.page + 1} / {npages}" if npages else "0 / 0"
+        pg_lay = self._layout(pg_txt, FONT_PAGE)
+        pw, _ph = self._pixel_size(pg_lay)
+        self._draw_layout(cr, pg_lay, x0 + inner - pw - 34.0, 18.0, ACCENT)
+        self._draw_help_button(cr)
+        self._draw_search_box(cr)
+
+        # разделитель 1
+        self._hline(cr, x0, x0 + inner, chrome["divider1"], PANEL_BORDER, 0.55)
+
+        # ---- строка карты
+        self._draw_layout(cr, chrome["map_label"]["layout"], *chrome["map_label"]["pos"], MUTED)
+        self._draw_layout(cr, chrome["map_hint"]["layout"], *chrome["map_hint"]["pos"], DIM)
+        for chip in chrome["map_chips"]:
+            self._draw_chip(cr, chip, ACCENT, CHIP_BG, CHIP_BORDER)
+
+        # ---- строка типов
+        self._draw_layout(cr, chrome["type_label"]["layout"], *chrome["type_label"]["pos"], MUTED)
+        for chip in chrome["type_chips"]:
+            key = chip["type_key"]
+            accent = ACCENT if key == "all" else TYPE_COLORS[key]
+            inactive_txt = TEXT if key == "all" else TYPE_COLORS[key]
+            self._draw_chip(cr, chip, accent, CHIP_BG, CHIP_BORDER,
+                            inactive_txt=inactive_txt, inactive_border=accent)
+
+        # ---- строка стороны
+        self._draw_layout(cr, chrome["side_label"]["layout"], *chrome["side_label"]["pos"], MUTED)
+        for chip in chrome["side_chips"]:
+            key = chip["side_key"]
+            accent = SIDE_COLORS[key]
+            inactive_txt = accent if key != "all" else TEXT
+            self._draw_chip(cr, chip, accent, CHIP_BG, CHIP_BORDER,
+                            inactive_txt=inactive_txt, inactive_border=accent)
+        fav_chip = chrome.get("fav_filter_chip")
+        if fav_chip is not None:
+            self._draw_chip(cr, fav_chip, WARN, CHIP_BG, CHIP_BORDER,
+                            inactive_txt=WARN, inactive_border=WARN)
+
+        found = f"Найдено: {len(self.filtered)}"
+        flay = self._layout(found, FONT_SUB)
+        fw, fh = self._pixel_size(flay)
+        side_row_y = chrome["side_chips"][0]["rect"][1] if chrome["side_chips"] else 0
+        self._draw_layout(cr, flay, x0 + inner - fw,
+                          side_row_y + (24.0 - fh) / 2.0, MUTED)
+
+        # разделитель 2
+        self._hline(cr, x0, x0 + inner, chrome["divider2"], PANEL_BORDER, 0.55)
+
+        # ---- карточки
+        if self.help_open:
+            self._draw_help_panel(cr)
+            page_parts = []
+        else:
+            page_parts = self.pages[self.page] if npages and self.page < npages else []
+        y = chrome["cards_top"]
+        for part in page_parts:
+            self._draw_card(cr, part, x0, y, inner)
+            y += part["height"] + CARD_GAP
+        if not page_parts and not self.help_open:
+            if self._query_tokens() and self.fav_only:
+                msg = "Среди избранных ничего не найдено"
+                hint_txt = (f"{self._kb('toggle_search')} — изменить запрос · "
+                            f"★ — выключить фильтр избранного")
+            elif self._query_tokens():
+                q_show = self.query.strip()
+                if len(q_show) > 28:
+                    q_show = q_show[:27] + "…"
+                msg = f"Ничего не найдено по «{q_show}»"
+                hint_txt = (f"{self._kb('toggle_search')} — изменить запрос · "
+                            f"× — очистить поиск")
+            elif self.fav_only:
+                msg = "На этой карте пока нет избранных"
+                hint_txt = "Нажми ☆ на карточке, чтобы добавить раскидку в избранное"
+            else:
+                msg = "Для выбранных фильтров раскидок нет"
+                hint_txt = (f"Смени тип ({self._kb('next_type')}) "
+                            f"или сторону ({self._kb('next_side')})")
+            empty = self._layout(msg, "Noto Sans Bold 12")
+            ew, eh = self._pixel_size(empty)
+            self._draw_layout(cr, empty, x0 + (inner - ew) / 2.0,
+                              chrome["cards_top"] + 80.0, MUTED)
+            hint = self._layout(hint_txt, FONT_SUB)
+            hw, hh = self._pixel_size(hint)
+            self._draw_layout(cr, hint, x0 + (inner - hw) / 2.0,
+                              chrome["cards_top"] + 80.0 + eh + 10.0, DIM)
+
+        # ---- подвал: подсказка слева, кнопки управления мышью справа
+        if self._custom_footer:
+            hint = self._custom_footer
+        elif self.search_active:
+            hint = "Enter — ок · Esc — выйти"
+        elif self.query:
+            hint = f"× — очистить · {self._kb_short('toggle_search')} — изменить"
+        elif self.mouse_mode:
+            hint = (f"Мышь вкл: колесо — стр. · "
+                    f"{self._kb_short('toggle_mouse')} — выкл")
+        else:
+            hint = (f"ЛКМ — кнопки · {self._kb_short('toggle_mouse')} мышь · "
+                    f"{self._kb_short('toggle_search')} поиск")
+        fbtns = chrome.get("footer_buttons") or []
+        hlay = self._layout(hint, FONT_FOOTER)
+        _hw, hh = self._pixel_size(hlay)
+        if fbtns:
+            avail_hint_w = max(60.0, fbtns[0]["rect"][0] - x0 - 10.0)
+            if _hw > avail_hint_w:
+                clamped = self._layout_clamped(hint, FONT_FOOTER, avail_hint_w, 20.0)
+                if clamped is not None:
+                    hlay = clamped
+                    _hw, hh = self._pixel_size(hlay)
+            fy = fbtns[0]["rect"][1]
+            fbh = fbtns[0]["rect"][3]
+            cr.save()
+            cr.rectangle(x0, fy, avail_hint_w, fbh)
+            cr.clip()
+            self._draw_layout(cr, hlay, x0, fy + (fbh - hh) / 2.0, DIM)
+            cr.restore()
+            for b in fbtns:
+                self._draw_footer_button(cr, b)
+        else:
+            self._draw_layout(cr, hlay, x0, h - 27.0, DIM)
+        # Всплывающая подсказка по наведённой кнопке/чипу.
+        self._draw_tooltip(cr)
+        # Input region: только кнопки (или вся панель в режиме мыши);
+        # попадает в тот же коммит wl_surface, что и кадр.
+        self._set_input_region(self._input_rects(), commit=False)
+        return True
+
+    def _hline(self, cr, x1: float, x2: float, y: float, color: str, alpha: float) -> None:
+        set_color(cr, color, alpha)
+        cr.set_line_width(1.0)
+        cr.move_to(x1, y + 0.5)
+        cr.line_to(x2, y + 0.5)
+        cr.stroke()
+
+    def _draw_chip(self, cr, chip: dict, accent: str, bg: str, border: str,
+                   inactive_txt: str | None = None,
+                   inactive_border: str | None = None) -> None:
+        x, y, w, h = chip["rect"]
+        r = h / 2.0
+        hovered = bool(chip.get("key") and chip.get("key") == self._hover_key)
+        if chip["active"]:
+            rounded_rect(cr, x, y, w, h, r)
+            set_color(cr, accent, 1.0)
+            cr.fill()
+            tcolor = "#1c111a"
+            if hovered:
+                rounded_rect(cr, x - 2.0, y - 2.0, w + 4.0, h + 4.0, r + 2.0)
+                set_color(cr, "#fff0f6", 0.9)
+                cr.set_line_width(1.2)
+                cr.stroke()
+        else:
+            rounded_rect(cr, x, y, w, h, r)
+            set_color(cr, "#3a2838" if hovered else bg, 0.98 if hovered else 0.95)
+            cr.fill_preserve()
+            set_color(cr, inactive_border or border, 0.95 if hovered else 0.55)
+            cr.set_line_width(1.2 if hovered else 1.0)
+            cr.stroke()
+            tcolor = "#ffffff" if hovered else (inactive_txt or TEXT)
+        lay = chip["layout"]
+        tw, th = self._pixel_size(lay)
+        self._draw_layout(cr, lay, x + (w - tw) / 2.0, y + (h - th) / 2.0, tcolor)
+
+    def _draw_footer_button(self, cr, btn: dict) -> None:
+        x, y, w, h = btn["rect"]
+        hovered = btn.get("key") == self._hover_key
+        rounded_rect(cr, x, y, w, h, 7.0)
+        if hovered:
+            set_color(cr, ACCENT, 1.0)
+            cr.fill()
+            tcolor = "#1c111a"
+        else:
+            set_color(cr, CHIP_BG, 0.96)
+            cr.fill_preserve()
+            set_color(cr, CHIP_BORDER, 0.7)
+            cr.set_line_width(1.0)
+            cr.stroke()
+            tcolor = TEXT
+        lay = btn["layout"]
+        tw, th = self._pixel_size(lay)
+        self._draw_layout(cr, lay, x + (w - tw) / 2.0, y + (h - th) / 2.0, tcolor)
+        if btn.get("cmd") == "toggle_mouse" and self.mouse_mode and not hovered:
+            rounded_rect(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 7.0)
+            set_color(cr, ACCENT, 0.9)
+            cr.set_line_width(1.2)
+            cr.stroke()
+
+    def _draw_tooltip(self, cr) -> None:
+        if not self._hover_key:
+            return
+        item = next((it for it in self._hit_rects if it["key"] == self._hover_key), None)
+        if item is None or not item.get("tip_title"):
+            return
+        x, y, w, h = item["rect"]
+        title_lay = self._layout(item["tip_title"], "Noto Sans Bold 10")
+        tw, th = self._pixel_size(title_lay)
+        hint = item.get("tip_hint") or ""
+        hint_lay = None
+        hw = hh = 0
+        if hint:
+            hint_lay = self._layout(hint, "Noto Sans 8.8", width=330.0)
+            hw, hh = self._pixel_size(hint_lay)
+        bw = max(tw, hw, 120.0) + 22.0
+        bh = th + ((4.0 + hh) if hh else 0.0) + 14.0
+        bx = min(max(x + w / 2.0 - bw / 2.0, 10.0), self.panel_w - bw - 10.0)
+        if y + h / 2.0 > self.panel_h / 2.0:
+            by = y - bh - 8.0
+            if by < 8.0:
+                by = y + h + 8.0
+        else:
+            by = y + h + 8.0
+            if by + bh > self.panel_h - 8.0:
+                by = y - bh - 8.0
+        rounded_rect(cr, bx, by, bw, bh, 8.0)
+        set_color(cr, "#100a13", 0.97)
+        cr.fill_preserve()
+        set_color(cr, ACCENT, 0.85)
+        cr.set_line_width(1.1)
+        cr.stroke()
+        self._draw_layout(cr, title_lay, bx + 11.0, by + 7.0, TEXT)
+        if hint_lay is not None:
+            self._draw_layout(cr, hint_lay, bx + 11.0, by + 7.0 + th + 4.0, MUTED)
+
+    def _draw_pill(self, cr, x: float, y: float, pill: dict) -> None:
+        w, h = pill["w"], pill["h"]
+        rounded_rect(cr, x, y, w, h, 7.0)
+        set_color(cr, pill["bg"], 0.16)
+        cr.fill_preserve()
+        set_color(cr, pill["border"], 0.55)
+        cr.set_line_width(1.0)
+        cr.stroke()
+        lay = pill["layout"]
+        tw, th = self._pixel_size(lay)
+        self._draw_layout(cr, lay, x + (w - tw) / 2.0, y + (h - th) / 2.0, pill["text"])
+
+    def _draw_help_button(self, cr) -> None:
+        hb = self.chrome.get("help_btn") if self.chrome else None
+        if hb is None:
+            return
+        x, y, w, h = hb["rect"]
+        hovered = self._hover_key == "help_btn"
+        active = self.help_open
+        rounded_rect(cr, x, y, w, h, h / 2.0)
+        if active:
+            set_color(cr, ACCENT, 1.0)
+            cr.fill()
+            tcolor = "#1c111a"
+        else:
+            set_color(cr, "#3a2838" if hovered else CHIP_BG, 0.98)
+            cr.fill_preserve()
+            set_color(cr, ACCENT if hovered else CHIP_BORDER, 0.95 if hovered else 0.8)
+            cr.set_line_width(1.1)
+            cr.stroke()
+            tcolor = TEXT if hovered else ACCENT
+        lay = hb["layout"]
+        tw, th = self._pixel_size(lay)
+        self._draw_layout(cr, lay, x + (w - tw) / 2.0, y + (h - th) / 2.0, tcolor)
+
+    def _draw_help_panel(self, cr) -> None:
+        """Панель «?»: все горячие клавиши и подсказки по управлению."""
+        chrome = self.chrome
+        x0 = float(PAD_X)
+        inner = float(self.inner_w)
+        top = chrome["cards_top"]
+        bottom = chrome["cards_bottom"]
+        avail = max(240.0, bottom - top)
+        compact = avail < 520.0
+        row_h = 25.0 if compact else 34.0
+        head_lay = self._layout("Все горячие клавиши", "Noto Sans Bold 13")
+        self._draw_layout(cr, head_lay, x0 + 2.0, top + 7.0, ACCENT)
+        sub = ("Бинды меняются в Студии: «Открыть Студию» ниже или "
+               + self._kb("open_studio"))
+        self._draw_layout(cr, self._layout(sub, "Noto Sans 8.5"), x0 + 2.0,
+                          top + 26.0 if not compact else top + 24.0, MUTED)
+        hc = chrome.get("help_close")
+        if hc is not None:
+            self._draw_footer_button(cr, {
+                "key": hc["key"], "rect": hc["rect"], "layout": hc["layout"],
+                "cmd": "close_help", "arg": None, "label": "Закрыть",
+            })
+        cols = 2
+        col_w = (inner - 14.0) / cols
+        list_y = top + (38.0 if compact else 50.0)
+        n = len(ncfg.ACTIONS)
+        per_col = (n + cols - 1) // cols
+        bind_font = "JetBrainsMono Nerd Font Bold 8.6"
+        label_font = "Noto Sans 8.4" if compact else "Noto Sans Bold 9.0"
+        hint_font = "Noto Sans 7.8"
+        for i, a in enumerate(ncfg.ACTIONS):
+            col = i // per_col
+            row = i % per_col
+            rx = x0 + col * (col_w + 14.0)
+            ry = list_y + row * row_h
+            bind_txt = self._kb(a["id"])
+            # бинд: акцентная плашка слева
+            blay = self._layout(bind_txt, bind_font)
+            bw, bh = self._pixel_size(blay)
+            bw = min(bw, col_w * 0.46 - 8.0)
+            rounded_rect(cr, rx, ry + 2.0, bw + 10.0, 18.0, 5.0)
+            set_color(cr, CHIP_BG, 0.95)
+            cr.fill_preserve()
+            set_color(cr, CHIP_BORDER, 0.8)
+            cr.set_line_width(1.0)
+            cr.stroke()
+            cr.save()
+            cr.rectangle(rx + 2.0, ry + 2.0, bw + 6.0, 18.0)
+            cr.clip()
+            self._draw_layout(cr, blay, rx + 5.0, ry + 4.0, ACCENT)
+            cr.restore()
+            # название действия
+            tx = rx + bw + 16.0
+            tw_avail = col_w - (bw + 16.0)
+            llay = self._layout(a["label"], label_font, width=tw_avail)
+            self._draw_layout(cr, llay, tx, ry + 3.0, TEXT)
+            if not compact:
+                hlay = self._layout(a.get("hint") or "", hint_font, width=tw_avail)
+                self._draw_layout(cr, hlay, tx, ry + 18.0, DIM)
+        # нижний блок: мышь/кнопки
+        list_end = list_y + per_col * row_h + 6.0
+        lines = [
+            "Мышь: клик по чипам, звёздам ☆/★, полю поиска, кнопкам подвала; наведи — появится подсказка.",
+            f"Режим мыши ({self._kb_short('toggle_mouse')}): вся панель ловит мышь и колесо; выкл — клики вне кнопок идут в игру.",
+            f"Поиск ({self._kb_short('toggle_search')}): слова через пробел; Enter/Esc — вернуться в игру. "
+            f"Избранное — {self._kb_short('toggle_fav_only')} или ★ на карточке.",
+        ]
+        ly = list_end + 4.0
+        self._hline(cr, x0, x0 + inner, ly, PANEL_BORDER, 0.5)
+        ly += 7.0
+        for ln in lines:
+            lay = self._layout(ln, "Noto Sans 8.2", width=inner)
+            _lw, lh = self._pixel_size(lay)
+            if ly + lh > bottom - 32.0:
+                break
+            self._draw_layout(cr, lay, x0 + 2.0, ly, MUTED)
+            ly += lh + 3.0
+        hs = chrome.get("help_studio")
+        if hs is not None:
+            self._draw_footer_button(cr, {
+                "key": hs["key"], "rect": hs["rect"], "layout": hs["layout"],
+                "cmd": "open_studio", "arg": None, "label": "Открыть Студию",
+            })
+            note = "Конструктор: бинды · тема · свои раскидки · обновления"
+            nlay = self._layout(note, "Noto Sans 8.4")
+            nw, nh = self._pixel_size(nlay)
+            self._draw_layout(cr, nlay, x0 + inner - nw,
+                              hs["rect"][1] + (hs["rect"][3] - nh) / 2.0, DIM)
+
+    def _draw_search_box(self, cr) -> None:
+        chrome = self.chrome
+        sr = chrome.get("search_rect")
+        if sr is None:
+            return
+        x, y, w, h = sr
+        hovered = self._hover_key == "search_box"
+        active = self.search_active
+        rounded_rect(cr, x, y, w, h, 8.0)
+        set_color(cr, CONSOLE_BG, 0.92)
+        cr.fill_preserve()
+        set_color(cr, ACCENT if active else (PANEL_BORDER if hovered else CHIP_BORDER),
+                  0.95 if active else (0.9 if hovered else 0.75))
+        cr.set_line_width(1.4 if active else 1.0)
+        cr.stroke()
+        has_query = bool(self.query)
+        lay = chrome["search_layout"]
+        sx = x + 10.0
+        avail_w = w - 18.0 - (24.0 if has_query else 0.0)
+        cr.save()
+        cr.rectangle(x + 3.0, y + 2.0, max(1.0, avail_w + 2.0), h - 4.0)
+        cr.clip()
+        self._draw_layout(cr, lay, sx, y + (h - self._pixel_size(lay)[1]) / 2.0,
+                          TEXT if has_query else DIM)
+        if active:
+            tw, _th = self._pixel_size(lay) if has_query else (0, 0)
+            cx = sx + min(float(tw) + 1.5, max(1.0, avail_w - 6.0))
+            set_color(cr, ACCENT, 1.0)
+            cr.set_line_width(1.4)
+            cr.move_to(cx, y + 6.0)
+            cr.line_to(cx, y + h - 6.0)
+            cr.stroke()
+        cr.restore()
+        sc = chrome.get("search_clear")
+        if sc is not None:
+            bx, by, bw, bh = sc
+            chov = self._hover_key == "search_clear"
+            rounded_rect(cr, bx, by, bw, bh, 5.0)
+            set_color(cr, "#3a2838" if chov else CHIP_BG, 0.95)
+            cr.fill()
+            set_color(cr, TEXT if chov else MUTED, 0.95)
+            cr.set_line_width(1.5)
+            cx0, cy0 = bx + bw / 2.0, by + bh / 2.0
+            cr.move_to(cx0 - 4.0, cy0 - 4.0)
+            cr.line_to(cx0 + 4.0, cy0 + 4.0)
+            cr.move_to(cx0 + 4.0, cy0 - 4.0)
+            cr.line_to(cx0 - 4.0, cy0 + 4.0)
+            cr.stroke()
+
+    def _draw_fav_button(self, cr, rid: str, rect) -> None:
+        x, y, w, h = rect
+        active = rid in self._favs_for_map()
+        hovered = self._hover_key == f"fav:{rid}"
+        key = "star_on" if active else "star_off"
+        lay = self._tag_cache.get(key)
+        if lay is None:
+            lay = self._layout("★" if active else "☆", FONT_STAR)
+            self._tag_cache[key] = lay
+        rounded_rect(cr, x, y, w, h, 6.0)
+        if active:
+            set_color(cr, WARN, 0.26 if hovered else 0.15)
+            cr.fill_preserve()
+            set_color(cr, WARN, 0.95 if hovered else 0.75)
+            cr.set_line_width(1.2)
+            cr.stroke()
+        elif hovered:
+            set_color(cr, CHIP_BG, 0.98)
+            cr.fill_preserve()
+            set_color(cr, WARN, 0.8)
+            cr.set_line_width(1.1)
+            cr.stroke()
+        tw, th = self._pixel_size(lay)
+        color = WARN if active else (TEXT if hovered else MUTED)
+        self._draw_layout(cr, lay, x + (w - tw) / 2.0, y + (h - th) / 2.0, color)
+
+    def _draw_card(self, cr, part: dict, x: float, y: float, w: float) -> None:
+        r = part["entry"]
+        h = part["height"]
+        typ = r.get("type") or "smoke"
+        tc = TYPE_COLORS.get(typ, ACCENT)
+
+        rounded_rect(cr, x, y, w, h, 10.0)
+        set_color(cr, CARD_BG, 0.94)
+        cr.fill_preserve()
+        set_color(cr, CARD_BORDER, 0.95)
+        cr.set_line_width(1.0)
+        cr.stroke()
+        # цветная полоска типа гранаты
+        rounded_rect(cr, x + 0.0, y + 10.0, 3.0, h - 20.0, 1.5)
+        set_color(cr, tc, 0.95)
+        cr.fill()
+
+        cx = x + CARD_PAD_X
+        cy = y + CARD_TOP_PAD
+        cw = w - 2 * CARD_PAD_X
+
+        # верхняя строка: пилюли + индекс
+        px = cx
+        self._draw_pill(cr, px, cy, part["type_pill"])
+        px += part["type_pill"]["w"] + 6.0
+        self._draw_pill(cr, px, cy, part["side_pill"])
+        px += part["side_pill"]["w"] + 6.0
+        if part.get("badge"):
+            self._draw_pill(cr, px, cy, part["badge"])
+        idx = part["index"]
+        fav_rect = part.get("fav_rect")
+        if fav_rect is not None:
+            self._draw_layout(cr, idx["layout"], fav_rect[0] - 4.0 - idx["w"],
+                              cy + (21.0 - idx["h"]) / 2.0, DIM)
+            self._draw_fav_button(cr, part["entry"]["id"], fav_rect)
+        else:
+            self._draw_layout(cr, idx["layout"], cx + cw - idx["w"],
+                              cy + (21.0 - idx["h"]) / 2.0, DIM)
+        cy += 21.0
+
+        if part.get("title") is not None:
+            cy += 6.0
+            self._draw_layout(cr, part["title"], cx, cy, TEXT)
+            _tw, th = self._pixel_size(part["title"])
+            cy += th
+        if part.get("thumb") is not None:
+            cy += 7.0
+            self._draw_thumb(cr, part["thumb"], cx, cy)
+            col = part["col"]
+            col_x = cx + col["x"]
+            for item in col["items"]:
+                iy = cy + item["y"]
+                if item["kind"] == "meta":
+                    self._draw_layout(cr, item["layout"], col_x, iy, MUTED)
+                elif item["kind"] == "console":
+                    rounded_rect(cr, col_x, iy, col["w"], item["h"], 6.0)
+                    set_color(cr, CONSOLE_BG, 0.86)
+                    cr.fill_preserve()
+                    set_color(cr, CONSOLE_BORDER, 0.9)
+                    cr.set_line_width(1.0)
+                    cr.stroke()
+                    self._draw_layout(cr, item["layout"], col_x + 8.0, iy + 6.0,
+                                      "#ffe6f3")
+                elif item["kind"] == "desc":
+                    self._draw_layout(cr, item["layout"], col_x, iy, "#c9b1c3")
+            return
+        if part.get("meta") is not None:
+            cy += 3.0
+            self._draw_layout(cr, part["meta"], cx, cy, MUTED)
+            _mw, mh = self._pixel_size(part["meta"])
+            cy += mh
+        if part.get("console") is not None:
+            cy += 7.0
+            bh = part["console_h"]
+            rounded_rect(cr, cx, cy, cw, bh, 6.0)
+            set_color(cr, CONSOLE_BG, 0.86)
+            cr.fill_preserve()
+            set_color(cr, CONSOLE_BORDER, 0.9)
+            cr.set_line_width(1.0)
+            cr.stroke()
+            self._draw_layout(cr, part["console"], cx + 10.0, cy + 7.0, "#ffe6f3")
+            cy += bh
+        if part.get("desc") is not None:
+            cy += 6.0
+            self._draw_layout(cr, part["desc"], cx, cy, "#c9b1c3")
+
+    def _draw_thumb(self, cr, thumb: dict, x: float, y: float) -> None:
+        w, h = thumb["w"], thumb["h"]
+        surf = self.imgstore.get(thumb["rid"])
+        rounded_rect(cr, x, y, w, h, 7.0)
+        cr.save()
+        cr.clip()
+        if surf is not None:
+            sw, sh = float(surf.get_width()), float(surf.get_height())
+            cr.translate(x, y)
+            cr.scale(w / sw, h / sh)
+            cr.set_source_surface(surf, 0.0, 0.0)
+            cr.get_source().set_filter(cairo.FILTER_GOOD)
+            cr.paint()
+        else:
+            set_color(cr, CONSOLE_BG, 0.92)
+            cr.paint()
+        cr.restore()
+        rounded_rect(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 7.0)
+        set_color(cr, PANEL_BORDER, 0.85)
+        cr.set_line_width(1.0)
+        cr.stroke()
+        if thumb.get("community"):
+            self._draw_tag(cr, "ПРЕВЬЮ ВИДЕО · COMMUNITY", x + 5.0, y + 5.0)
+        else:
+            self._draw_tag(cr, "КУДА ПАДАЕТ", x + 5.0, y + 5.0)
+            self._draw_tag(cr, "ОТКУДА КИДАТЬ", x + w / 2.0 + 5.0, y + 5.0)
+
+    def _draw_tag(self, cr, text: str, x: float, y: float) -> None:
+        lay = self._tag_cache.get(text)
+        if lay is None:
+            lay = self._layout(text, FONT_TAG)
+            self._tag_cache[text] = lay
+        tw, th = self._pixel_size(lay)
+        rounded_rect(cr, x, y, tw + 10.0, th + 4.0, 4.0)
+        set_color(cr, "#0c0810", 0.74)
+        cr.fill()
+        self._draw_layout(cr, lay, x + 5.0, y + 2.0, "#ffe6f3")
+
+    # -------------------------------------------------------------- signals
+    def _quit(self, *_args) -> bool:
+        self._cleanup()
+        Gtk.main_quit()
+        return False
+
+    def _reload(self, *_args) -> bool:
+        try:
+            self.handle_command({"cmd": "reload"})
+        except Exception as e:  # noqa: BLE001
+            log(f"reload error: {e!r}")
+        return True
+
+    def _toggle_signal(self, *_args) -> bool:
+        try:
+            self.handle_command({"cmd": "toggle"})
+        except Exception as e:  # noqa: BLE001
+            log(f"toggle signal error: {e!r}")
+        return True
+
+    def _cleanup(self) -> None:
+        try:
+            if self.srv is not None:
+                if self.watch_id is not None:
+                    GLib.source_remove(self.watch_id)
+                    self.watch_id = None
+                self.srv.close()
+                self.srv = None
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            os.unlink(SOCK_PATH)
+        except FileNotFoundError:
+            pass
+        except Exception:  # noqa: BLE001
+            pass
+
+    def run(self) -> int:
+        # Проверяем, что сокет не занят другим экземпляром.
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        probe.settimeout(0.3)
+        try:
+            probe.connect(SOCK_PATH)
+            probe.close()
+            log("Другой экземпляр оверлея уже слушает сокет — выходим.")
+            return 2
+        except Exception:  # noqa: BLE001
+            probe.close()
+
+        self._start_server()
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, self._quit)
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, self._quit)
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGHUP, self._reload)
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self._toggle_signal)
+
+        self.ensure_rebuilt()
+        if self.visible:
+            self.win.show_all()
+            GLib.idle_add(self._after_show)
+        log(f"socket={SOCK_PATH} data={DATA_PATH} lineups={self.total}")
+        Gtk.main()
+        return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="CS2 Nade Sheet overlay")
+    ap.add_argument("--hidden", action="store_true", help="запустить скрытым")
+    ap.add_argument("--monitor", type=int, default=None, help="индекс монитора GDK")
+    ap.add_argument("--no-images", action="store_true",
+                    help="запустить без фото-подсказок")
+    args = ap.parse_args()
+    ov = NadeOverlay(hidden=args.hidden, monitor_index=args.monitor,
+                     images=not args.no_images)
+    return ov.run()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

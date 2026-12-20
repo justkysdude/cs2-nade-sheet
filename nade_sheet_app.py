@@ -1,0 +1,758 @@
+#!/usr/bin/env python3
+"""CS2 Nade Sheet Studio — отдельное приложение-конструктор (Linux / Windows).
+
+Запускает локальный веб-интерфейс на 127.0.0.1 (stdlib, без внешних зависимостей)
+и открывает его в системном браузере. Внутри: бинды, оформление, свои раскидки,
+обновления кода/приложения, управление оверлеем.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import mimetypes
+import os
+import re
+import secrets
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import urllib.parse
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+BASE_DIR = Path(os.environ.get("NADE_SHEET_HOME") or Path(__file__).resolve().parent).resolve()
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+os.environ.setdefault("NADE_SHEET_HOME", str(BASE_DIR))
+
+import nade_config as ncfg  # noqa: E402
+import updater  # noqa: E402
+
+# В Windows .exe без консоли stdout может быть None или в cp1251/cp1252 —
+# принудительно UTF-8, чтобы русские сообщения не роняли запуск Studio.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        if _stream is not None and hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001
+        pass
+
+TEMPLATE_PATH = BASIS_TEMPLATE = None
+for cand in (BASE_DIR / "studio.html", Path(__file__).resolve().parent / "studio.html"):
+    if cand.is_file():
+        TEMPLATE_PATH = cand
+        break
+
+CONSOLE_RE = re.compile(
+    r"^setpos\s+[-0-9.]+\s+[-0-9.]+\s+[-0-9.]+"
+    r"(\s*;\s*setang\s+[-0-9.]+\s+[-0-9.]+\s+[-0-9.]+)?\s*$", re.I)
+MAX_IMAGE_BYTES = 15 * 1024 * 1024
+
+
+class JobState:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.data: dict = {"running": False, "kind": "", "progress": 0,
+                           "total": 0, "message": "", "log": [], "result": None}
+        self.restart_requested = False
+
+    def snapshot(self) -> dict:
+        with self.lock:
+            return json.loads(json.dumps(self.data, ensure_ascii=False))
+
+    def start(self, kind: str, func) -> bool:
+        with self.lock:
+            if self.data.get("running"):
+                return False
+            self.data = {"running": True, "kind": kind, "progress": 0, "total": 0,
+                         "message": "запуск…", "log": [], "result": None,
+                         "startedAt": time.strftime("%Y-%m-%dT%H:%M:%S")}
+
+        def runner():
+            try:
+                res = func()
+            except Exception as e:  # noqa: BLE001
+                res = {"ok": False, "error": f"{e}", "trace": traceback.format_exc()[-2000:]}
+            with self.lock:
+                self.data["running"] = False
+                self.data["result"] = res
+                self.data["message"] = ("готово" if res.get("ok") else
+                                        ("ошибка: " + str(res.get("error") or "")))
+                self.data["log"].append(self.data["message"])
+        threading.Thread(target=runner, daemon=True, name=f"nade-job-{kind}").start()
+        return True
+
+    def set(self, **kw) -> None:
+        with self.lock:
+            self.data.update(kw)
+
+    def log(self, line: str) -> None:
+        with self.lock:
+            self.data["log"].append(str(line)[:500])
+            self.data["log"] = self.data["log"][-80:]
+
+    def progress(self, done: int, total: int) -> None:
+        with self.lock:
+            self.data["progress"] = int(done)
+            self.data["total"] = int(total or 0)
+
+
+JOB = JobState()
+
+
+def _maps_for_studio() -> list[dict]:
+    out = []
+    try:
+        raw = json.loads(ncfg.DATA_PATH.read_text(encoding="utf-8"))
+        for m in (raw.get("meta") or {}).get("maps") or []:
+            out.append({"slug": m.get("slug"), "name": m.get("name") or m.get("slug")})
+    except Exception:  # noqa: BLE001
+        pass
+    known = {m["slug"] for m in out}
+    for r in ncfg.load_custom_lineups():
+        if r.get("map") and r.get("map") not in known:
+            out.append({"slug": r["map"], "name": r["map"].title()})
+            known.add(r["map"])
+    return out
+
+
+def _backups() -> list[dict]:
+    out = []
+    try:
+        target = Path(BASE_DIR)
+        for p in sorted(target.parent.glob(target.name + ".backup-*"), reverse=True)[:10]:
+            if p.is_dir():
+                try:
+                    v = (p / "VERSION").read_text(encoding="utf-8").strip()
+                except OSError:
+                    v = ""
+                out.append({"path": str(p), "name": p.name, "version": v,
+                            "mtime": time.strftime("%Y-%m-%d %H:%M:%S",
+                                                   time.localtime(p.stat().st_mtime))})
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def api_state() -> dict:
+    cfg = ncfg.load_config()
+    actions = []
+    for a in ncfg.ACTIONS:
+        item = dict(a)
+        item["binding"] = cfg["keybinds"].get(a["id"], a["default"])
+        actions.append(item)
+    overlay = ncfg.overlay_request({"cmd": "status"}, timeout=1.0)
+    if not overlay.get("ok"):
+        overlay = {"ok": False, "visible": False, "error": overlay.get("error") or "не запущен"}
+    customs = ncfg.load_custom_lineups()
+    for r in customs:
+        r["hasImage"] = ncfg.custom_image_path(r["id"]).is_file()
+    return {
+        "ok": True,
+        "version": ncfg.APP_VERSION,
+        "platform": updater.platform_key(),
+        "isWindows": os.name == "nt",
+        "frozen": bool(getattr(sys, "frozen", False)),
+        "configPath": str(ncfg.CONFIG_PATH),
+        "config": cfg,
+        "actions": actions,
+        "maps": _maps_for_studio(),
+        "customs": customs,
+        "overlay": overlay,
+        "updateState": updater.read_update_state(),
+        "backups": _backups(),
+        "job": JOB.snapshot(),
+    }
+
+
+def api_save_binds(payload: dict) -> tuple[int, dict]:
+    cfg = ncfg.load_config()
+    incoming = payload.get("keybinds")
+    if not isinstance(incoming, dict):
+        return 400, {"ok": False, "error": "ожидается объект keybinds"}
+    merged = dict(cfg["keybinds"])
+    for aid, val in incoming.items():
+        if aid in ncfg.ACTION_BY_ID:
+            merged[aid] = val
+    norm, errors = ncfg.validate_keybinds(merged)
+    if errors:
+        return 400, {"ok": False, "errors": errors, "error": "; ".join(errors)}
+    cfg["keybinds"] = norm
+    cfg = ncfg.save_config(cfg)
+    notes = []
+    if os.name != "nt" and os.environ.get("NADE_SHEET_SKIP_SWAY") != "1":
+        try:
+            w = ncfg.write_sway_conf(cfg)
+            notes.append(f"Записан {w['path']}" + (f" (резервная копия: {w['backup']})" if w.get("backup") else ""))
+        except Exception as e:  # noqa: BLE001
+            return 500, {"ok": False, "error": f"конфиг сохранён, но не удалось записать sway-конфиг: {e}"}
+        ok_r, msg_r = ncfg.reload_sway()
+        notes.append("Sway: " + (("перечитан — " + msg_r) if ok_r else ("не перечитан — " + msg_r)))
+    ov = ncfg.overlay_request({"cmd": "reload"}, timeout=2.0)
+    if ov.get("ok"):
+        notes.append("Оверлей перечитал конфиг")
+    else:
+        notes.append("Оверлей сейчас не запущен — бинды применятся при запуске")
+    return 200, {"ok": True, "notes": notes, "state": api_state()}
+
+
+def api_save_appearance(payload: dict) -> tuple[int, dict]:
+    cfg = ncfg.load_config()
+    for section in ("theme", "layout", "texts"):
+        part = payload.get(section)
+        if isinstance(part, dict):
+            cfg[section].update(part)
+    cfg = ncfg.save_config(cfg)
+    ov = ncfg.overlay_request({"cmd": "reload"}, timeout=2.0)
+    note = ("Оверлей перечитал оформление" if ov.get("ok")
+            else "Оверлей сейчас не запущен — оформление применится при запуске")
+    return 200, {"ok": True, "notes": [note], "state": api_state()}
+
+
+def api_reset(payload: dict) -> tuple[int, dict]:
+    section = str(payload.get("section") or "all")
+    cfg = ncfg.load_config()
+    if section in ("binds", "all"):
+        cfg["keybinds"] = dict(ncfg.DEFAULT_BINDS)
+    if section in ("appearance", "all"):
+        cfg["theme"] = dict(ncfg.DEFAULT_THEME)
+        cfg["layout"] = dict(ncfg.DEFAULT_LAYOUT)
+        cfg["texts"] = dict(ncfg.DEFAULT_TEXTS)
+    cfg = ncfg.save_config(cfg)
+    notes = []
+    if section in ("binds", "all") and os.name != "nt" and os.environ.get("NADE_SHEET_SKIP_SWAY") != "1":
+        try:
+            ncfg.write_sway_conf(cfg)
+            ok_r, msg_r = ncfg.reload_sway()
+            notes.append("Sway: " + ("перечитан" if ok_r else msg_r))
+        except Exception as e:  # noqa: BLE001
+            notes.append(f"sway-конфиг не обновлён: {e}")
+    ov = ncfg.overlay_request({"cmd": "reload"}, timeout=2.0)
+    notes.append("Оверлей перечитал настройки" if ov.get("ok") else "Оверлей не запущен")
+    return 200, {"ok": True, "notes": notes, "state": api_state()}
+
+
+def _decode_image_data(data_url: str) -> tuple[bytes, str]:
+    s = str(data_url or "")
+    mime = "image/png"
+    if s.startswith("data:"):
+        m = re.match(r"^data:([^;,]+)?(;base64)?,(.*)$", s, re.S)
+        if not m:
+            raise ValueError("некорректные данные изображения")
+        mime = m.group(1) or "image/png"
+        if not m.group(2):
+            raise ValueError("изображение должно быть base64")
+        raw = base64.b64decode(m.group(3), validate=False)
+    else:
+        raw = base64.b64decode(s, validate=False)
+    if len(raw) > MAX_IMAGE_BYTES:
+        raise ValueError("картинка больше 15 МБ")
+    ext = mimetypes.guess_extension(mime) or ".png"
+    return raw, ext
+
+
+def api_save_custom(payload: dict) -> tuple[int, dict]:
+    d = dict(payload or {})
+    d.pop("imageData", None)
+    d.pop("hasImage", None)
+    map_slug = re.sub(r"[^a-z0-9_]+", "_", str(d.get("map") or "").strip().lower()).strip("_")
+    if not re.fullmatch(r"[a-z0-9_]{2,32}", map_slug):
+        return 400, {"ok": False, "error": "карта: латиница/цифры/подчёркивание, 2–32 символа"}
+    if not str(d.get("titleTo") or "").strip():
+        return 400, {"ok": False, "error": "укажи «Куда кидать» (titleTo)"}
+    if not str(d.get("titleFrom") or "").strip():
+        return 400, {"ok": False, "error": "укажи «Откуда кидать» (titleFrom)"}
+    con = str(d.get("console") or "").strip()
+    if con and not CONSOLE_RE.match(con):
+        return 400, {"ok": False, "error": "консоль: формат setpos X Y Z; setang P Y R (числа через точку)"}
+    d["map"] = map_slug
+    air = d.get("airTime")
+    if air not in (None, ""):
+        try:
+            d["airTime"] = max(0.0, min(30.0, float(air)))
+        except (TypeError, ValueError):
+            d["airTime"] = 0
+    else:
+        d["airTime"] = 0
+    rid = str(d.get("id") or "").strip()
+    if rid and not re.fullmatch(r"custom_[A-Za-z0-9_-]+", rid):
+        d["id"] = ""
+    notes = []
+    warnings = []
+    level = "smoke"
+    side = "any"
+    src = str(d.get("titleFrom") or "").strip()
+    dst = str(d.get("titleTo") or "").strip()
+    d.setdefault("technique", "left")
+    d.setdefault("movement", "stationary")
+    d.setdefault("precision", "precise")
+    d.setdefault("author", "")
+    d.setdefault("description", "")
+    d.setdefault("console", "")
+    d.setdefault("youtube", "")
+    d.setdefault("sourceUrl", "")
+    d["source"] = "custom"
+    d["custom"] = True
+    d["community"] = False
+    try:
+        saved = ncfg.upsert_custom_lineup(d)
+    except Exception as e:  # noqa: BLE001
+        return 400, {"ok": False, "error": f"не удалось сохранить раскидку: {e}"}
+    rid = saved["id"]
+    if payload.get("imageData"):
+        try:
+            raw, ext = _decode_image_data(payload["imageData"])
+            tmp_dir = Path(os.environ.get("TEMP") or os.environ.get("TMP") or "/tmp") / "nade-sheet-uploads"
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            tmp = tmp_dir / f"{rid}_{secrets.token_hex(4)}{ext}"
+            tmp.write_bytes(raw)
+            ncfg.import_custom_image(str(tmp), rid)
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            saved["imageName"] = str(payload.get("imageName") or "upload" + ext)[:200]
+            ncfg.upsert_custom_lineup(saved)
+            notes.append("Картинка-подсказка сохранена")
+        except Exception as e:  # noqa: BLE001
+            warnings.append(f"раскидка сохранена, но картинка не загрузилась: {e}")
+    ov = ncfg.overlay_request({"cmd": "reload"}, timeout=2.0)
+    notes.append("Оверлей обновлён и показывает раскидку" if ov.get("ok")
+                 else "Оверлей не запущен — раскидка появится при запуске")
+    st = api_state()
+    return 200, {"ok": True, "id": rid, "notes": notes, "warnings": warnings,
+                 "state": st}
+
+
+def api_delete_custom(payload: dict) -> tuple[int, dict]:
+    rid = str(payload.get("id") or "").strip()
+    if not re.fullmatch(r"custom_[A-Za-z0-9_-]+", rid):
+        return 400, {"ok": False, "error": "некорректный id"}
+    ok = ncfg.delete_custom_lineup(rid)
+    if not ok:
+        return 404, {"ok": False, "error": "раскидка не найдена"}
+    # чистим избранное от удалённого id
+    try:
+        raw = json.loads(ncfg.FAV_PATH.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            changed = False
+            for m, ids in list(raw.items()):
+                if isinstance(ids, list) and rid in ids:
+                    raw[m] = [i for i in ids if i != rid]
+                    changed = True
+                if isinstance(raw.get(m), list) and not raw[m]:
+                    raw.pop(m, None)
+            if changed:
+                ncfg.FAV_PATH.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+    ov = ncfg.overlay_request({"cmd": "reload"}, timeout=2.0)
+    return 200, {"ok": True, "notes": ["Удалено" + (" · оверлей обновлён" if ov.get("ok") else "")],
+                 "state": api_state()}
+
+
+def _overlay_launch_args(cmd: str) -> list[str] | None:
+    """Команда запуска оверлея, если он ещё не запущен (Linux/Windows, exe/скрипт)."""
+    if os.name == "nt":
+        if getattr(sys, "frozen", False):
+            for name in ("CS2NadeSheetOverlay.exe", "OverlayWindows.exe"):
+                cand = BASE_DIR / name
+                if cand.is_file():
+                    return [str(cand)]
+            return None
+        script = BASE_DIR / "overlay_win.py"
+        if script.is_file():
+            pyw = Path(sys.executable).with_name("pythonw.exe")
+            exe = str(pyw if pyw.is_file() else sys.executable)
+            return [exe, str(script)]
+        return None
+    run_sh = BASE_DIR / "run.sh"
+    if run_sh.is_file():
+        # toggle при выключенном оверлее запускает его видимым (как show),
+        # чтобы кнопка «Показать / скрыть» в Студии работала ожидаемо.
+        return [str(run_sh), "start", "--hidden"] if cmd == "hide" else [str(run_sh), "start"]
+    return None
+
+
+def api_overlay(payload: dict) -> tuple[int, dict]:
+    cmd = str(payload.get("cmd") or "status").strip()
+    allowed = {"status", "toggle", "show", "hide", "reload", "toggle_help", "open_help",
+               "close_help", "open_studio", "next_map", "prev_map", "next_type",
+               "next_page", "prev_page", "next_side", "toggle_mouse", "toggle_images",
+               "toggle_search", "toggle_fav_only"}
+    if cmd not in allowed:
+        return 400, {"ok": False, "error": "неизвестная команда оверлея"}
+    resp = ncfg.overlay_request({"cmd": cmd}, timeout=2.0)
+    if not resp.get("ok") and cmd in ("toggle", "show"):
+        args = _overlay_launch_args(cmd)
+        if args:
+            kwargs = dict(cwd=str(BASE_DIR), stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL)
+            if os.name == "nt":
+                kwargs["creationflags"] = (
+                    getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                    | getattr(subprocess, "DETACHED_PROCESS", 0))
+            else:
+                kwargs["start_new_session"] = True
+            subprocess.Popen(args, **kwargs)
+            for _ in range(20):
+                time.sleep(0.25)
+                resp = ncfg.overlay_request({"cmd": "status"}, timeout=1.0)
+                if resp.get("ok"):
+                    break
+            if resp.get("ok") and cmd == "show":
+                resp = ncfg.overlay_request({"cmd": "show"}, timeout=1.5)
+            if not resp.get("ok"):
+                resp = ncfg.overlay_request({"cmd": cmd}, timeout=1.5)
+    if resp.get("ok"):
+        resp = api_state()
+    return (200 if resp.get("ok") else 500), resp
+
+
+def api_updater_save(payload: dict) -> tuple[int, dict]:
+    cfg = ncfg.load_config()
+    up = cfg["updater"]
+    if "manifest_url" in payload:
+        up["manifest_url"] = str(payload.get("manifest_url") or "").strip()
+    if "channel" in payload:
+        up["channel"] = str(payload.get("channel") or "stable").strip() or "stable"
+    if "auto_check" in payload:
+        up["auto_check"] = bool(payload.get("auto_check"))
+    if "public_key" in payload:
+        up["public_key"] = str(payload.get("public_key") or "").strip()
+    cfg = ncfg.save_config(cfg)
+    return 200, {"ok": True, "notes": ["Настройки обновлений сохранены"], "state": api_state()}
+
+
+def api_updater_check() -> tuple[int, dict]:
+    cfg = ncfg.load_config()
+    up = cfg["updater"]
+    if not up.get("manifest_url"):
+        return 400, {"ok": False, "error": "сначала укажи URL манифеста обновлений"}
+    chk = updater.check_for_update(up["manifest_url"], channel=up.get("channel") or "stable",
+                                   public_key=up.get("public_key") or "")
+    return (200 if chk.get("ok") else 400), {"ok": bool(chk.get("ok")), "check": chk,
+                                              "error": chk.get("error") or ""}
+
+
+def _restart_studio_cmd(port: int) -> list[str]:
+    if getattr(sys, "frozen", False):
+        # В собранном .exe sys.executable — сам exe; путь к __file__ (в _MEIPASS)
+        # передавать нельзя, иначе argparse увидит лишний аргумент.
+        return [sys.executable, "--no-browser", "--port", str(port)]
+    return [sys.executable, str(Path(__file__).resolve()), "--no-browser", "--port", str(port)]
+
+
+def _overlay_restart_after_update() -> str:
+    if os.name == "nt":
+        return ""
+    run_sh = BASE_DIR / "run.sh"
+    if not run_sh.is_file():
+        return ""
+    try:
+        r = subprocess.run([str(run_sh), "apply-restart"], cwd=str(BASE_DIR),
+                           capture_output=True, text=True, timeout=20)
+        return (r.stdout or r.stderr or "").strip()[:500]
+    except Exception as e:  # noqa: BLE001
+        return f"overlay restart error: {e}"
+
+
+FROZEN_UPDATE_ERROR = (
+    "Это portable .exe-сборка: автоустановка обновлений отключена, чтобы не "
+    "смешивать новый код с прежним exe. Скачай новый релизный архив и замени "
+    "папку CS2NadeSheet целиком, сохранив свои data\\config.json, "
+    "favorites.json и custom_lineups.json."
+)
+
+
+def start_install_job(port: int, payload: dict) -> tuple[int, dict]:
+    if getattr(sys, "frozen", False):
+        return 409, {"ok": False, "error": FROZEN_UPDATE_ERROR}
+    cfg = ncfg.load_config()
+    up = cfg["updater"]
+    if not up.get("manifest_url"):
+        return 400, {"ok": False, "error": "не задан URL манифеста обновлений"}
+    no_restart = bool(payload.get("no_restart"))
+
+    def job():
+        JOB.set(message="проверка манифеста…")
+        JOB.log("Проверка обновлений…")
+        res = updater.perform_update(
+            up["manifest_url"], channel=up.get("channel") or "stable",
+            public_key=up.get("public_key") or "",
+            target_dir=ncfg.BASE_DIR,
+            restart_cmd=(None if no_restart else _restart_studio_cmd(port)),
+            wait_pid=None if no_restart else os.getpid(),
+            progress=lambda done, total: JOB.progress(done, total),
+        )
+        JOB.set(progress=(res.get("check", {}).get("size") or 0),
+                total=(res.get("check", {}).get("size") or 0))
+        if res.get("updated"):
+            JOB.log(f"Файлы обновлены: {res.get('fromVersion')} → {res.get('toVersion')}")
+            if not no_restart and os.name != "nt":
+                msg = _overlay_restart_after_update()
+                if msg:
+                    JOB.log("Оверлей: " + msg)
+            if not no_restart:
+                JOB.restart_requested = True
+                JOB.log("Перезапуск Студии…")
+        elif res.get("ok"):
+            JOB.log("Установлена актуальная версия")
+        else:
+            JOB.log("Ошибка: " + str(res.get("error")))
+        return res
+
+    if not JOB.start("install", job):
+        return 409, {"ok": False, "error": "другая операция обновления уже выполняется"}
+    return 200, {"ok": True, "started": True}
+
+
+def start_rollback_job(port: int, payload: dict) -> tuple[int, dict]:
+    if getattr(sys, "frozen", False):
+        return 409, {"ok": False, "error": FROZEN_UPDATE_ERROR}
+    backup = str(payload.get("backup") or "").strip()
+    if not backup or not Path(backup).is_dir():
+        return 400, {"ok": False, "error": "резервная копия не найдена"}
+    no_restart = bool(payload.get("no_restart"))
+
+    def job():
+        JOB.set(message="откат…")
+        JOB.log(f"Откат из {backup}")
+        res = updater.rollback_update(backup, ncfg.BASE_DIR,
+                                      restart_cmd=(None if no_restart else _restart_studio_cmd(port)))
+        if res.get("ok"):
+            JOB.log(f"Восстановлена версия {res.get('toVersion')}")
+            if not no_restart and os.name != "nt":
+                msg = _overlay_restart_after_update()
+                if msg:
+                    JOB.log("Оверлей: " + msg)
+            if not no_restart:
+                JOB.restart_requested = True
+                JOB.log("Перезапуск Студии…")
+        else:
+            JOB.log("Ошибка отката")
+        return res
+
+    if not JOB.start("rollback", job):
+        return 409, {"ok": False, "error": "другая операция обновления уже выполняется"}
+    return 200, {"ok": True, "started": True}
+
+
+HTML_CSP = ("default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+            "img-src 'self' data: blob:; connect-src 'self'; font-src 'self' data:")
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "NadeSheetStudio/" + ncfg.APP_VERSION
+    token = ""
+
+    def log_message(self, fmt, *args):  # noqa: A003
+        if os.environ.get("NADE_SHEET_STUDIO_VERBOSE") == "1":
+            sys.stderr.write("[studio] " + (fmt % args) + "\n")
+
+    def _host_ok(self) -> bool:
+        host = (self.headers.get("Host") or "").split(":")[0].strip("[]").lower()
+        return host in ("127.0.0.1", "localhost", "::1")
+
+    def _token_ok(self) -> bool:
+        tok = self.headers.get("X-Nade-Token") or ""
+        if not tok:
+            q = urllib.parse.urlparse(self.path).query
+            tok = urllib.parse.parse_qs(q).get("token", [""])[0]
+        return secrets.compare_digest(tok, self.token)
+
+    def _send(self, code: int, body: bytes, ctype: str, extra: dict | None = None) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", HTML_CSP)
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _json(self, code: int, obj: dict) -> None:
+        self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"),
+                   "application/json; charset=utf-8")
+
+    def _read_json(self) -> dict:
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = 0
+        if n <= 0 or n > 30 * 1024 * 1024:
+            return {}
+        raw = self.rfile.read(n)
+        try:
+            obj = json.loads(raw.decode("utf-8") or "{}")
+            return obj if isinstance(obj, dict) else {}
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def do_GET(self):  # noqa: N802
+        if not self._host_ok():
+            return self._json(403, {"ok": False, "error": "forbidden host"})
+        path = urllib.parse.urlparse(self.path).path
+        if path in ("/", "/index.html"):
+            html = self._render_html()
+            return self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
+        if path == "/favicon.ico":
+            return self._send(204, b"", "image/x-icon")
+        if path == "/api/ping":
+            return self._json(200, {"ok": True, "version": ncfg.APP_VERSION})
+        if path.startswith("/api/"):
+            if not self._token_ok():
+                return self._json(403, {"ok": False, "error": "нужен токен сессии"})
+            try:
+                if path == "/api/state":
+                    return self._json(200, api_state())
+                if path == "/api/updater/job":
+                    return self._json(200, {"ok": True, "job": JOB.snapshot()})
+                if path == "/api/custom/image":
+                    q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                    rid = (q.get("id") or [""])[0]
+                    if not re.fullmatch(r"custom_[A-Za-z0-9_-]+", rid):
+                        return self._json(400, {"ok": False, "error": "bad id"})
+                    img = ncfg.custom_image_path(rid)
+                    if not img.is_file():
+                        return self._json(404, {"ok": False, "error": "no image"})
+                    ctype = mimetypes.guess_type(str(img))[0] or "image/jpeg"
+                    return self._send(200, img.read_bytes(), ctype)
+            except Exception as e:  # noqa: BLE001
+                return self._json(500, {"ok": False, "error": str(e)})
+        return self._json(404, {"ok": False, "error": "not found"})
+
+    def do_POST(self):  # noqa: N802
+        if not self._host_ok():
+            return self._json(403, {"ok": False, "error": "forbidden host"})
+        if not self._token_ok():
+            return self._json(403, {"ok": False, "error": "нужен токен сессии"})
+        path = urllib.parse.urlparse(self.path).path
+        payload = self._read_json()
+        try:
+            if path == "/api/binds":
+                code, obj = api_save_binds(payload)
+            elif path == "/api/appearance":
+                code, obj = api_save_appearance(payload)
+            elif path == "/api/reset":
+                code, obj = api_reset(payload)
+            elif path == "/api/custom/save":
+                code, obj = api_save_custom(payload)
+            elif path == "/api/custom/delete":
+                code, obj = api_delete_custom(payload)
+            elif path == "/api/overlay":
+                code, obj = api_overlay(payload)
+            elif path == "/api/updater/save":
+                code, obj = api_updater_save(payload)
+            elif path == "/api/updater/check":
+                code, obj = api_updater_check()
+            elif path == "/api/updater/install":
+                code, obj = start_install_job(self.server.server_port, payload)
+            elif path == "/api/updater/rollback":
+                code, obj = start_rollback_job(self.server.server_port, payload)
+            elif path == "/api/quit":
+                code, obj = 200, {"ok": True}
+                self._json(code, obj)
+                self.server._nade_stop = True
+                return
+            else:
+                code, obj = 404, {"ok": False, "error": "not found"}
+        except Exception as e:  # noqa: BLE001
+            code, obj = 500, {"ok": False, "error": str(e), "trace": traceback.format_exc()[-1500:]}
+        return self._json(code, obj)
+
+    def _render_html(self) -> str:
+        if TEMPLATE_PATH is None:
+            return ("<!doctype html><meta charset=utf-8><h1>CS2 Nade Sheet Studio</h1>"
+                    "<p>Не найден studio.html рядом с приложением.</p>")
+        try:
+            tpl = TEMPLATE_PATH.read_text(encoding="utf-8")
+        except OSError as e:
+            return f"<!doctype html><meta charset=utf-8><p>Ошибка чтения studio.html: {e}</p>"
+        return (tpl.replace("{{TOKEN}}", self.token)
+                   .replace("{{VERSION}}", ncfg.APP_VERSION))
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="CS2 Nade Sheet Studio — конструктор оверлея")
+    ap.add_argument("--port", type=int, default=int(os.environ.get("NADE_SHEET_STUDIO_PORT") or 8765),
+                    help="порт локального сервера (по умолчанию 8765)")
+    ap.add_argument("--no-browser", action="store_true", help="не открывать браузер")
+    ap.add_argument("--headless", action="store_true", help="то же, что --no-browser")
+    ap.add_argument("--token", default="", help="свой токен сессии (для тестов)")
+    ap.add_argument("--print-token", action="store_true", help="напечатать токен и выйти")
+    args = ap.parse_args(argv)
+    token = args.token or secrets.token_urlsafe(24)
+    if args.print_token:
+        print(token)
+        return 0
+    Handler.token = token
+    httpd = None
+    last_err = None
+    for port in [args.port] + [p for p in range(args.port + 1, args.port + 20) if p > 0]:
+        try:
+            httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+            break
+        except OSError as e:
+            last_err = e
+            if args.port == 0:
+                break
+    if httpd is None:
+        print(f"Не удалось занять порт: {last_err}", file=sys.stderr)
+        return 1
+    httpd.daemon_threads = True
+    httpd._nade_stop = False
+    url = f"http://127.0.0.1:{httpd.server_port}/?token={token}"
+    print(f"[studio] CS2 Nade Sheet Studio {ncfg.APP_VERSION} ({updater.platform_key()})", flush=True)
+    print(f"STUDIO_URL={url}", flush=True)
+    print(f"[studio] токен сессии: {token}", flush=True)
+    if not (args.no_browser or args.headless):
+        def _open():
+            time.sleep(0.35)
+            try:
+                webbrowser.open(url)
+            except Exception:  # noqa: BLE001
+                pass
+        threading.Thread(target=_open, daemon=True).start()
+
+    def _sig(*_a):
+        httpd._nade_stop = True
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            signal.signal(sig, _sig)
+        except Exception:  # noqa: BLE001
+            pass
+
+    server_thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.25},
+                                     daemon=True, name="nade-studio-http")
+    server_thread.start()
+    try:
+        while server_thread.is_alive():
+            if getattr(httpd, "_nade_stop", False):
+                break
+            if JOB.restart_requested:
+                time.sleep(0.9)  # дать ответу polling дойти до браузера
+                break
+            time.sleep(0.2)
+    except KeyboardInterrupt:
+        pass
+    httpd.shutdown()
+    httpd.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

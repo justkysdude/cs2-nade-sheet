@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Сборки и локальные артефакты
+dist/
+build/
+*.spec
+*.log
+
+# Секреты и ключи подписи (НИКОГДА не коммитить!)
+keys/
+*.pem
+*.key
+.env
+.env.*
+
+# Пользовательские данные (создаются приложением)
+data/config.json
+data/favorites.json
+data/custom_lineups.json
+data/update_state.json
+data/updater/
+data/img/custom_*
+
+# Бэкапы, которые делает updater/Studio рядом с каталогом приложения
+*.backup-*/
+*.bak
+*.upd-tmp
+nade-sheet.conf.bak
+
+# ОС и редакторы
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp

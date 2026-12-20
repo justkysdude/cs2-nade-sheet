@@ -1,0 +1,1020 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CS2 Nade Sheet Studio</title>
+<style>
+:root{
+  --bg:#120c14; --bg2:#1a111d; --card:#1f1522; --card2:#271a2b;
+  --border:#3d2b3a; --border2:#573e51; --text:#fce8f2; --muted:#b89aa8;
+  --dim:#8f7488; --accent:#ff85a2; --accent2:#ffb3c6; --warn:#f9e2af;
+  --ok:#a6e3a1; --err:#ff6b7a; --blue:#89b4fa; --radius:14px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;min-height:100%}
+body{
+  font-family:"Noto Sans","Segoe UI",system-ui,-apple-system,sans-serif;
+  background:
+    radial-gradient(1200px 600px at 85% -10%, rgba(255,133,162,.18), transparent 55%),
+    radial-gradient(900px 500px at -10% 20%, rgba(137,180,250,.10), transparent 55%),
+    var(--bg);
+  color:var(--text); font-size:14px; line-height:1.45;
+}
+a{color:var(--accent2)}
+header.top{
+  position:sticky; top:0; z-index:20; backdrop-filter:blur(14px);
+  background:rgba(18,12,20,.86); border-bottom:1px solid var(--border);
+}
+.top-inner{max-width:1280px;margin:0 auto;padding:14px 22px 0;display:flex;flex-wrap:wrap;gap:14px;align-items:center}
+.brand{display:flex;align-items:center;gap:11px;font-weight:800;font-size:18px;letter-spacing:.2px}
+.logo{width:34px;height:34px;border-radius:11px;display:grid;place-items:center;
+  background:linear-gradient(135deg,var(--accent),#c56cff);color:#1a0f18;font-size:19px;box-shadow:0 6px 18px rgba(255,133,162,.3)}
+.ver{font-size:11px;font-weight:700;color:var(--muted);background:var(--card);border:1px solid var(--border);padding:2px 8px;border-radius:99px}
+.spacer{flex:1}
+.pill{display:inline-flex;align-items:center;gap:7px;padding:6px 11px;border-radius:99px;border:1px solid var(--border);
+  background:var(--card);font-size:12px;color:var(--muted)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--dim)}
+.dot.on{background:var(--ok);box-shadow:0 0 8px rgba(166,227,161,.7)}
+.dot.off{background:var(--dim)}
+nav.tabs{max-width:1280px;margin:12px auto 0;padding:0 22px;display:flex;gap:6px;overflow-x:auto}
+.tab{padding:10px 16px;border-radius:12px 12px 0 0;border:1px solid transparent;border-bottom:none;cursor:pointer;
+  color:var(--muted);font-weight:700;font-size:13px;white-space:nowrap;user-select:none;background:transparent}
+.tab:hover{color:var(--text);background:rgba(255,255,255,.03)}
+.tab.active{color:var(--text);background:var(--bg2);border-color:var(--border);position:relative}
+.tab.active:after{content:"";position:absolute;left:14px;right:14px;bottom:-1px;height:2px;background:var(--accent);border-radius:2px}
+main{max-width:1280px;margin:0 auto;padding:22px}
+.panel{display:none;animation:fade .16s ease}
+.panel.active{display:block}
+@keyframes fade{from{opacity:.35;transform:translateY(3px)}to{opacity:1;transform:none}}
+.grid2{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(280px,1fr);gap:18px;align-items:start}
+@media(max-width:980px){.grid2{grid-template-columns:1fr}}
+.card{background:linear-gradient(180deg,rgba(39,26,43,.78),rgba(27,17,30,.82));border:1px solid var(--border);
+  border-radius:var(--radius);padding:18px 18px;box-shadow:0 10px 30px rgba(0,0,0,.22)}
+.card + .card{margin-top:16px}
+h2{font-size:17px;margin:0 0 4px}
+h3{font-size:14px;margin:18px 0 8px;color:var(--accent2);letter-spacing:.2px}
+.sub{color:var(--muted);font-size:12.5px;margin:0 0 12px}
+.muted{color:var(--muted)} .dim{color:var(--dim)} .small{font-size:12px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.row.between{justify-content:space-between}
+button{font:inherit;cursor:pointer;border-radius:10px;border:1px solid var(--border2);background:var(--card2);
+  color:var(--text);padding:8px 14px;font-weight:700;font-size:13px;transition:.12s}
+button:hover{border-color:var(--accent);background:#33223a}
+button:active{transform:translateY(1px)}
+button.primary{background:linear-gradient(135deg,var(--accent),#ff6f96);color:#200f19;border-color:transparent;box-shadow:0 6px 18px rgba(255,133,162,.24)}
+button.primary:hover{filter:brightness(1.07)}
+button.ghost{background:transparent}
+button.danger{border-color:#6b3340;color:#ffb3c0;background:#2a151c}
+button.danger:hover{border-color:var(--err);background:#3a1a23}
+button.small{padding:5px 10px;font-size:12px;border-radius:8px}
+button:disabled{opacity:.5;cursor:default}
+input[type=text],input[type=number],input[type=url],textarea,select{
+  width:100%;font:inherit;color:var(--text);background:#120c15;border:1px solid var(--border);
+  border-radius:9px;padding:8px 10px;outline:none;transition:border-color .12s, box-shadow .12s}
+input:focus,textarea:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(255,133,162,.14)}
+textarea{resize:vertical;min-height:72px}
+label.f{display:block;font-size:12px;color:var(--muted);font-weight:700;margin:0 0 5px}
+.field{margin-bottom:13px}
+.frow{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.frow3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px}
+@media(max-width:640px){.frow,.frow3{grid-template-columns:1fr}}
+.notice{border-radius:10px;padding:10px 12px;margin:10px 0 0;font-size:12.5px;border:1px solid var(--border);background:#1a121d;white-space:pre-wrap}
+.notice.ok{border-color:#3d6b47;background:#132218;color:#c8f2c4}
+.notice.err{border-color:#7a3340;background:#2a1319;color:#ffc0c9}
+.notice.warn{border-color:#6e5a31;background:#241d10;color:#f9e2af}
+.bind-group{margin-bottom:18px}
+.bind-group h3{margin-top:0}
+.bind-row{display:grid;grid-template-columns:minmax(0,1fr) 230px auto;gap:12px;align-items:center;
+  padding:10px 12px;border:1px solid var(--border);border-radius:11px;background:rgba(18,12,21,.55);margin-bottom:7px}
+.bind-row.rec{outline:2px solid var(--accent);background:rgba(255,133,162,.07)}
+.bind-row .lbl{font-weight:700;font-size:13px}
+.bind-row .hint{color:var(--dim);font-size:11.5px;margin-top:2px}
+.bind-row input{font-family:"JetBrains Mono","Fira Code","Cascadia Mono",ui-monospace,monospace;font-size:12.5px;text-align:center}
+@media(max-width:760px){.bind-row{grid-template-columns:1fr}}
+.badge{display:inline-block;font-size:11px;font-weight:800;padding:2px 8px;border-radius:99px;border:1px solid var(--border2);background:var(--card2);color:var(--accent2)}
+.badge.warn{border-color:#6e5a31;color:var(--warn);background:#241d10}
+.badge.ok{border-color:#3d6b47;color:var(--ok);background:#132218}
+.custom-card{border:1px solid var(--border);border-radius:12px;padding:12px 14px;background:rgba(18,12,21,.55);margin-bottom:9px}
+.custom-card .ttl{font-weight:800;font-size:13.5px}
+.custom-card .meta{color:var(--muted);font-size:12px;margin-top:2px}
+.custom-card .cons{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:11.5px;color:#ffe6f3;background:#0c0810;border:1px solid var(--border);border-radius:7px;padding:5px 8px;margin-top:6px;overflow:auto;white-space:pre-wrap}
+.color-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:9px}
+.color-item{display:flex;align-items:center;gap:9px;border:1px solid var(--border);border-radius:10px;padding:7px 9px;background:rgba(18,12,21,.5)}
+.color-item input[type=color]{width:38px;height:30px;padding:0;border:1px solid var(--border2);border-radius:8px;background:none;cursor:pointer}
+.color-item .mono{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:11.5px;color:var(--muted)}
+.slider-row{display:grid;grid-template-columns:220px 1fr 64px;gap:12px;align-items:center;margin-bottom:9px}
+.slider-row input[type=range]{width:100%;accent-color:var(--accent)}
+.slider-row .val{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:12px;color:var(--accent2);text-align:right}
+@media(max-width:640px){.slider-row{grid-template-columns:1fr}}
+.swatch-preview{border:1px solid var(--border);border-radius:12px;padding:14px;min-height:150px;margin-top:10px;position:relative;overflow:hidden}
+.preview-title{font-weight:800;font-size:14px;margin-bottom:5px}
+.preview-sub{font-size:11px;opacity:.75}
+.preview-chips{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap}
+.preview-chip{padding:4px 11px;border-radius:99px;font-size:11px;font-weight:800;border:1px solid}
+.pre{background:#0c0810;border:1px solid var(--border);border-radius:10px;padding:11px 12px;font-family:"JetBrains Mono",ui-monospace,monospace;font-size:11.5px;white-space:pre-wrap;overflow:auto;max-height:260px;color:#e7d4e3}
+.help-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px}
+kbd{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:11.5px;background:#120c15;border:1px solid var(--border2);border-bottom-width:2px;border-radius:6px;padding:1px 6px;color:var(--accent2)}
+.progress{height:9px;border-radius:99px;background:#120c15;border:1px solid var(--border);overflow:hidden;margin:9px 0}
+.progress > div{height:100%;width:0;background:linear-gradient(90deg,var(--accent),#c56cff);transition:width .2s}
+.toast-wrap{position:fixed;right:18px;bottom:18px;z-index:50;display:flex;flex-direction:column;gap:8px;max-width:420px}
+.toast{padding:10px 13px;border-radius:11px;border:1px solid var(--border2);background:#221628;box-shadow:0 8px 28px rgba(0,0,0,.4);font-size:12.5px;white-space:pre-wrap}
+.toast.err{border-color:#7a3340;background:#2c131a;color:#ffc0c9}
+.toast.ok{border-color:#3d6b47;background:#132218;color:#c8f2c4}
+.divider{height:1px;background:var(--border);margin:16px 0}
+.check{display:flex;gap:8px;align-items:center;font-size:13px;cursor:pointer}
+.check input{accent-color:var(--accent);width:16px;height:16px}
+details summary{cursor:pointer;color:var(--accent2);font-weight:700;font-size:12.5px;margin:9px 0}
+.small-btn-row{display:flex;gap:6px;flex-wrap:wrap}
+footer.foot{max-width:1280px;margin:0 auto;padding:0 22px 26px;color:var(--dim);font-size:11.5px}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="top-inner">
+    <div class="brand"><div class="logo">✦</div><div>CS2 Nade Sheet <span class="badge">Studio</span></div></div>
+    <span class="ver" id="verBadge">v{{VERSION}}</span>
+    <div class="spacer"></div>
+    <span class="pill" id="overlayPill"><span class="dot" id="overlayDot"></span><span id="overlayText">оверлей: проверяю…</span></span>
+    <button class="small ghost" id="btnOverlayToggle" title="Показать / скрыть оверлей">Показать / скрыть</button>
+    <button class="small ghost" id="btnRefresh" title="Перечитать состояние">↻</button>
+  </div>
+  <nav class="tabs" id="tabs">
+    <div class="tab active" data-tab="binds">⌨ Бинды</div>
+    <div class="tab" data-tab="look">🎨 Оформление</div>
+    <div class="tab" data-tab="custom">✦ Свои раскидки</div>
+    <div class="tab" data-tab="updates">☁ Обновления</div>
+    <div class="tab" data-tab="help">? Помощь</div>
+  </nav>
+</header>
+<main>
+  <!-- ================= БИНДЫ ================= -->
+  <section class="panel active" id="panel-binds">
+    <div class="grid2">
+      <div>
+        <div class="card">
+          <div class="row between">
+            <div><h2>Горячие клавиши</h2>
+              <p class="sub">Кликни в поле и нажми комбинацию (кнопка «Записать») или впиши вручную, например <code>Super+Shift+F1</code>. Проверка дублей и формата — при сохранении. На Linux бинды записываются в Sway-конфиг и применяются сразу; на Windows — сохраняются в конфиг приложения.</p></div>
+          </div>
+          <div id="bindErrors"></div>
+          <div id="bindsList"></div>
+          <div class="row" style="margin-top:14px">
+            <button class="primary" id="btnSaveBinds">Сохранить бинды</button>
+            <button id="btnResetBinds">Сбросить по умолчанию</button>
+          </div>
+          <div id="bindNotice"></div>
+        </div>
+      </div>
+      <div>
+        <div class="card">
+          <h2>Как это работает</h2>
+          <p class="sub">Все действия оверлея — в одном месте.</p>
+          <ul class="small muted" style="padding-left:18px;margin:0">
+            <li>Нажми <b>«Записать»</b> и нужную комбинацию — поле заполнится само.</li>
+            <li><code>Super</code> = клавиша Windows / Meta / Mod4.</li>
+            <li>Бинд <b>показать/скрыть</b> должен оставаться рабочим — иначе оверлей не открыть клавиатурой (мышью ? тоже открывает помощь).</li>
+            <li><b>?</b> в правом верхнем углу оверлея показывает все текущие бинды.</li>
+            <li>После сохранения Sway перечитывает конфиг, а оверлей — настройки, без перезапуска игры.</li>
+          </ul>
+          <div class="divider"></div>
+          <div class="small muted">Файл конфигурации:</div>
+          <div class="pre" id="cfgPath"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= ОФОРМЛЕНИЕ ================= -->
+  <section class="panel" id="panel-look">
+    <div class="grid2">
+      <div>
+        <div class="card">
+          <h2>Цвета</h2>
+          <p class="sub">Палитра панели и карточек. Меняется на лету.</p>
+          <div class="color-grid" id="themeGrid"></div>
+        </div>
+        <div class="card">
+          <h2>Раскладка и шрифты</h2>
+          <p class="sub">Размер панели, отступ от края, прозрачность, масштаб текста, ширина фото-подсказок и прочее.</p>
+          <div id="layoutGrid"></div>
+        </div>
+        <div class="card">
+          <h2>Тексты</h2>
+          <div class="field"><label class="f">Заголовок панели</label><input type="text" id="textTitle" maxlength="120"></div>
+          <div class="field"><label class="f">Своя строка-подсказка в подвале (пусто — автоматическая)</label><input type="text" id="textFooter" maxlength="120" placeholder="например: F1 — скрыть · F11 — поиск"></div>
+        </div>
+        <div class="card">
+          <div class="row">
+            <button class="primary" id="btnSaveLook">Сохранить оформление</button>
+            <button id="btnResetLook">Сбросить оформление</button>
+          </div>
+          <div id="lookNotice"></div>
+        </div>
+      </div>
+      <div>
+        <div class="card">
+          <h2>Предпросмотр</h2>
+          <p class="sub">Упрощённый вид панели с текущими цветами.</p>
+          <div class="swatch-preview" id="lookPreview">
+            <div class="preview-title" id="pvTitle"></div>
+            <div class="preview-sub" id="pvSub"></div>
+            <div class="preview-chips">
+              <span class="preview-chip" id="pvChip1">Дым</span>
+              <span class="preview-chip" id="pvChip2">Флеш</span>
+              <span class="preview-chip" id="pvChip3">Молотов</span>
+              <span class="preview-chip" id="pvChip4">★ Избранное</span>
+            </div>
+            <div class="pre" style="margin-top:12px;font-size:10.5px">setpos -1234.5 678.9 100.0; setang 12.3 -45.6 0.0</div>
+          </div>
+          <div class="divider"></div>
+          <p class="small muted" style="margin:0">Прозрачность влияет на фон панели. Картинки-подсказки можно выключить или включить в подвале оверлея и здесь галочкой «Фото-подсказки».</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= СВОИ РАСКИДКИ ================= -->
+  <section class="panel" id="panel-custom">
+    <div class="grid2">
+      <div>
+        <div class="card">
+          <h2 id="customFormTitle">Добавить свою раскидку</h2>
+          <p class="sub">Раскидка появится в оверлее на выбранной карте и сохранится в <code>data/custom_lineups.json</code>. Картинка-подсказка — по желанию (JPG/PNG/WebP, до 15 МБ); она показывается слева от текста, как у официальных раскидок.</p>
+          <input type="hidden" id="cId">
+          <div class="frow3">
+            <div class="field"><label class="f">Карта *</label><input type="text" id="cMap" list="mapsDatalist" placeholder="mirage" autocomplete="off"><datalist id="mapsDatalist"></datalist></div>
+            <div class="field"><label class="f">Тип гранаты *</label><select id="cType"><option value="smoke">Дым</option><option value="flash">Флеш</option><option value="molotov">Молотов</option><option value="he">ХЕ</option></select></div>
+            <div class="field"><label class="f">Сторона</label><select id="cSide"><option value="any">T/CT (любая)</option><option value="t">T</option><option value="ct">CT</option></select></div>
+          </div>
+          <div class="frow">
+            <div class="field"><label class="f">Откуда кидать *</label><input type="text" id="cFrom" maxlength="120" placeholder="например: T-спавн, у ящика"></div>
+            <div class="field"><label class="f">Куда кидать *</label><input type="text" id="cTo" maxlength="120" placeholder="например: Рэмп, за угол"></div>
+          </div>
+          <div class="frow3">
+            <div class="field"><label class="f">Техника броска</label><select id="cTech">
+              <option value="left">ЛКМ</option><option value="right">ПКМ</option><option value="both">ЛКМ+ПКМ</option>
+              <option value="left_jump">Прыжок + ЛКМ</option><option value="right_jump">Прыжок + ПКМ</option>
+              <option value="both_jump">Прыжок + ЛКМ+ПКМ</option><option value="jump">Прыжок</option></select></div>
+            <div class="field"><label class="f">Движение</label><select id="cMove">
+              <option value="stationary">стоя</option><option value="crouched_stationary">стоя в приседе</option>
+              <option value="walking">шагом</option><option value="crouched_walking">шагом в приседе</option>
+              <option value="running">бегом</option></select></div>
+            <div class="field"><label class="f">Точность</label><select id="cPrec">
+              <option value="precise">точно</option><option value="loose">свободно</option><option value="very_precise">очень точно</option></select></div>
+          </div>
+          <div class="field"><label class="f">Консольная команда (необязательно): <code>setpos X Y Z; setang Pitch Yaw Roll</code></label>
+            <textarea id="cConsole" placeholder="setpos -1234.5 678.9 100.0; setang 12.3 -45.6 0.0"></textarea>
+            <div class="small dim" style="margin-top:4px">В соревновательном режиме setpos недоступен — это ориентир координат; в оверлее карточка покажет команду, если она задана.</div></div>
+          <div class="field"><label class="f">Описание / как кидать</label><textarea id="cDesc" placeholder="Встань в угол у ящика, прицелься в стык плит над аркой, ЛКМ без задержки…"></textarea></div>
+          <div class="frow3">
+            <div class="field"><label class="f">Автор</label><input type="text" id="cAuthor" maxlength="120" placeholder="твой ник"></div>
+            <div class="field"><label class="f">YouTube ID (необязательно)</label><input type="text" id="cYoutube" maxlength="40" placeholder="dQw4w9WgXcQ"></div>
+            <div class="field"><label class="f">Время в воздухе, с</label><input type="number" id="cAir" min="0" max="30" step="0.1" placeholder="0"></div>
+          </div>
+          <div class="frow">
+            <div class="field"><label class="f">Ссылка на источник / видео</label><input type="text" id="cSource" maxlength="500" placeholder="https://…"></div>
+            <div class="field"><label class="f">Картинка-подсказка</label><input type="file" id="cImage" accept="image/jpeg,image/png,image/webp,image/gif" style="padding:6px">
+              <div class="small dim" id="cImageName" style="margin-top:4px">файл не выбран</div></div>
+          </div>
+          <div id="cImagePreviewWrap" style="display:none;margin-bottom:12px"><img id="cImagePreview" alt="превью" style="max-width:100%;max-height:220px;border-radius:10px;border:1px solid var(--border)"></div>
+          <div class="row">
+            <button class="primary" id="btnSaveCustom">Сохранить раскидку</button>
+            <button id="btnCustomNew">Новая (очистить форму)</button>
+          </div>
+          <div id="customNotice"></div>
+        </div>
+      </div>
+      <div>
+        <div class="card">
+          <div class="row between"><h2>Мои раскидки</h2><span class="badge" id="customCount">0</span></div>
+          <p class="sub">Редактирование и удаление. Изменения сразу попадают в оверлей.</p>
+          <div id="customList"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= ОБНОВЛЕНИЯ ================= -->
+  <section class="panel" id="panel-updates">
+    <div class="grid2">
+      <div>
+        <div class="card">
+          <h2>Удалённые обновления</h2>
+          <p class="sub">Приложение и код обновляются из zip-архива по манифесту. Скачивается архив для текущей ОС (Linux/Windows), проверяется SHA-256 и (если задан публичный ключ) подпись Ed25519, затем файлы заменяются с резервной копией. Пользовательские данные — избранное, свои раскидки, настройки — сохраняются.</p>
+          <div class="field"><label class="f">URL манифеста (HTTPS) или <code>владелец/репозиторий</code> GitHub</label>
+            <input type="text" id="upUrl" placeholder="https://example.com/cs2-nade-sheet/update-manifest.json"></div>
+          <div class="frow3">
+            <div class="field"><label class="f">Канал</label><select id="upChannel"><option value="stable">stable</option><option value="beta">beta</option></select></div>
+            <div class="field"><label class="f">Публичный ключ Ed25519 (hex/base64)</label><input type="text" id="upPubKey" placeholder="необязательно, но рекомендуется"></div>
+            <div class="field" style="display:flex;align-items:flex-end;padding-bottom:8px"><label class="check"><input type="checkbox" id="upAuto"> проверять при запуске</label></div>
+          </div>
+          <div class="row">
+            <button class="primary" id="btnSaveUpdater">Сохранить настройки</button>
+            <button id="btnCheckUpdate">Проверить обновления</button>
+          </div>
+          <div id="frozenNotice" class="notice" style="display:none">Это portable .exe-сборка. Автоустановка обновлений отключена: скачай новый релизный архив и замени папку <code>CS2NadeSheet</code>, сохранив свои <code>data\\config.json</code>, <code>favorites.json</code> и <code>custom_lineups.json</code>.</div>
+          <div id="updateNotice"></div>
+          <div id="updateResult" style="display:none;margin-top:12px">
+            <div class="divider"></div>
+            <div id="updateResultText" class="small"></div>
+            <div class="row" style="margin-top:10px">
+              <label class="check"><input type="checkbox" id="upAutoRestart" checked> перезапустить Студию и оверлей после установки</label>
+            </div>
+            <div class="row" style="margin-top:10px"><button class="primary" id="btnInstallUpdate">Установить обновление</button></div>
+          </div>
+          <div id="jobBox" style="display:none;margin-top:14px">
+            <div class="row between"><b id="jobTitle">Операция…</b><span class="small muted" id="jobStatus"></span></div>
+            <div class="progress"><div id="jobBar"></div></div>
+            <div class="pre" id="jobLog"></div>
+            <div id="jobNotice"></div>
+          </div>
+        </div>
+      </div>
+      <div>
+        <div class="card">
+          <h2>Установка</h2>
+          <div class="small muted">Версия:</div><div class="pre" id="upCurrent" style="margin-bottom:10px"></div>
+          <div class="small muted">Платформа:</div><div class="pre" id="upPlatform" style="margin-bottom:10px"></div>
+          <div class="small muted">Последнее обновление:</div><div class="pre" id="upState" style="margin-bottom:10px"></div>
+          <h3>Резервные копии</h3>
+          <p class="sub">Создаются перед каждой установкой. Откат вернёт код и базовые данные, сохранив избранное и твои раскидки.</p>
+          <div id="backupsList"></div>
+        </div>
+        <div class="card">
+          <h2>Как публиковать обновления</h2>
+          <p class="sub">На машине разработчика:</p>
+          <div class="pre">python3 tools/make_release.py \
+  --version 2.1.0 \
+  --notes "Что нового" \
+  --base-url https://example.com/releases \
+  --out-dir dist/release
+
+# в dist/release появятся:
+#   cs2-nade-sheet-linux-x86_64-2.1.0.zip
+#   cs2-nade-sheet-windows-x86_64-2.1.0.zip
+#   update-manifest.json  (+ подпись, если задан --private-key)</div>
+          <details><summary>Манифест: формат и подпись</summary>
+            <div class="pre">{
+  "version": "2.1.0",
+  "channel": "stable",
+  "notes": "Что нового",
+  "platforms": {
+    "linux-x86_64": {
+      "url": "cs2-nade-sheet-linux-x86_64-2.1.0.zip",
+      "sha256": "…64 hex…",
+      "size": 123456,
+      "signature": "…ed25519 base64/hex…"
+    },
+    "windows-x86_64": { "…": "…" }
+  }
+}
+Подпись = Ed25519("версия|платформа|sha256")</div>
+          </details>
+          <p class="small dim" style="margin-bottom:0">Положи содержимое <code>dist/release</code> на любой HTTPS-хостинг или GitHub Releases и укажи в поле URL манифеста. Windows/Linux-клиенты обновятся одной кнопкой.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= ПОМОЩЬ ================= -->
+  <section class="panel" id="panel-help">
+    <div class="card">
+      <h2>Справка Studio</h2>
+      <p class="sub">Studio — отдельное приложение-конструктор для Linux и Windows. Оно не вмешивается в игру: оверлей остаётся click-through и не забирает мышь/клавиатуру, пока ты сам не откроешь поиск.</p>
+      <div class="help-grid">
+        <div class="card" style="margin:0">
+          <h3>Оверлей</h3>
+          <p class="small muted">Кнопка <b>?</b> в правом верхнем углу панели показывает все горячие клавиши, подсказки по мыши и кнопку открытия Студии. Наведи курсор на любой чип, звёздочку или кнопку — появится подсказка.</p>
+          <ul class="small muted" style="padding-left:18px;margin:8px 0 0">
+            <li><b>Избранное:</b> ☆/★ на карточке, чип «★ Избранное» в строке СТОРОНА. Хранится отдельно для каждой карты.</li>
+            <li><b>Поиск:</b> поле в шапке; слова через пробел, русские и латинские. Enter/Esc возвращают клавиатуру игре.</li>
+            <li><b>Режим мыши:</b> включает/выключает захват мыши всей панелью (колесо листает страницы).</li>
+          </ul>
+        </div>
+        <div class="card" style="margin:0">
+          <h3>Свои раскидки</h3>
+          <p class="small muted">Заполни карту, «Откуда» и «Куда», добавь описание и при желании картинку. Своя раскидка получает бейдж <span class="badge">СВОЯ РАСКИДКА</span>, участвует в поиске и избранном. Её можно удалить или отредактировать в любой момент.</p>
+        </div>
+        <div class="card" style="margin:0">
+          <h3>Бинды и Sway</h3>
+          <p class="small muted">На Linux Studio перегенерирует <code>~/.config/sway/nade-sheet.conf</code> (резервная копия <code>.bak</code>) и отправляет <code>swaymsg reload</code>; оверлей перечитывает настройки по сокету. На Windows бинды хранятся в <code>data/config.json</code>; оверлей для Windows читает их при запуске/перезагрузке.</p>
+        </div>
+        <div class="card" style="margin:0">
+          <h3>Управление оверлеем</h3>
+          <div class="small-btn-row" style="margin-top:8px">
+            <button class="small" data-ov="show">Показать</button>
+            <button class="small" data-ov="hide">Скрыть</button>
+            <button class="small" data-ov="toggle_help">Помощь ?</button>
+            <button class="small" data-ov="reload">Перечитать базу</button>
+          </div>
+          <div id="helpOvNotice" class="notice" style="display:none"></div>
+        </div>
+      </div>
+      <div class="divider"></div>
+      <p class="small dim">Локальный сервер слушает только 127.0.0.1 и требует сессионный токен. Данные: <code id="helpConfigPath"></code>. Закрыть Studio можно просто закрыв вкладку/терминал или <code>Ctrl+C</code> в терминале.</p>
+    </div>
+  </section>
+</main>
+<footer class="foot">CS2 Nade Sheet Studio · v{{VERSION}} · Linux / Windows · оверлей не изменяет файлы игры</footer>
+<div class="toast-wrap" id="toasts"></div>
+
+<script>
+"use strict";
+const TOKEN = "{{TOKEN}}";
+let STATE = null;
+let checkResult = null;
+let jobTimer = null;
+let recording = null;
+let pendingImage = null;
+let lastJobRunning = false;
+let jobPollFails = 0;
+
+const THEME_LABELS = {
+  accent: ["Акцент", "кнопки, активные чипы, «?»"],
+  bg: ["Фон панели", "подложка"],
+  panel_border: ["Рамка панели", ""],
+  text: ["Основной текст", ""],
+  muted: ["Вторичный текст", "подписи"],
+  dim: ["Третий текст", "подсказки"],
+  card_bg: ["Фон карточки", ""],
+  card_border: ["Рамка карточки", ""],
+  console_bg: ["Фон консоли", "setpos"],
+  chip_bg: ["Фон чипов", ""],
+  chip_border: ["Рамка чипов", ""],
+  warn: ["Звёзды / предупреждения", "избранное, community"],
+};
+const LAYOUT_FIELDS = [
+  ["panel_width", "Ширина панели, px", 520, 1200, 10, "int"],
+  ["margin", "Отступ от края экрана, px", 0, 120, 2, "int"],
+  ["opacity", "Прозрачность фона", 0.35, 1, 0.01, "float"],
+  ["font_scale", "Масштаб шрифтов", 0.75, 1.5, 0.05, "float"],
+  ["card_gap", "Зазор между карточками, px", 4, 24, 1, "int"],
+  ["thumb_width", "Ширина фото-подсказки, px", 180, 460, 4, "int"],
+];
+const GROUPS_ORDER = ["Основное", "Навигация", "Поиск и избранное", "Оформление и сервис"];
+
+function $(id){ return document.getElementById(id); }
+function esc(s){
+  return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+function toast(msg, kind){
+  const el = document.createElement("div");
+  el.className = "toast " + (kind || "");
+  el.textContent = msg;
+  $("toasts").appendChild(el);
+  setTimeout(() => { el.style.opacity = "0"; el.style.transition = "opacity .35s"; setTimeout(() => el.remove(), 400); }, 4200);
+}
+function showNotice(id, lines, kind){
+  const el = $(id);
+  if (!lines || !lines.length){ el.innerHTML = ""; return; }
+  el.innerHTML = `<div class="notice ${kind || ""}">${lines.map(esc).join("\n")}</div>`;
+}
+async function api(path, method, body){
+  const opts = {method: method || "GET", headers: {"X-Nade-Token": TOKEN}};
+  if (body !== undefined){
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const r = await fetch(path, opts);
+  let data;
+  try { data = await r.json(); } catch(e){ throw new Error("Сервер вернул некорректный ответ (" + r.status + ")"); }
+  if (!r.ok || data.ok === false){ throw new Error(data.error || (data.errors ? data.errors.join("\n") : ("Ошибка " + r.status))); }
+  return data;
+}
+
+async function loadState(silent){
+  try {
+    const st = await api("/api/state");
+    STATE = st;
+    renderAll();
+    if (!silent) toast("Состояние обновлено", "ok");
+  } catch(e){
+    $("overlayText").textContent = "нет связи со Studio";
+    toast("Не удалось получить состояние: " + e.message, "err");
+  }
+}
+
+function renderAll(){
+  if (!STATE) return;
+  $("verBadge").textContent = "v" + STATE.version;
+  $("cfgPath").textContent = STATE.configPath || "";
+  $("helpConfigPath").textContent = STATE.configPath || "";
+  renderOverlayState();
+  renderBinds();
+  renderLook();
+  renderCustoms();
+  renderUpdates();
+}
+
+function renderOverlayState(){
+  const ov = STATE.overlay || {};
+  const dot = $("overlayDot"), txt = $("overlayText");
+  if (ov.ok){
+    dot.className = "dot " + (ov.visible ? "on" : "off");
+    const where = ov.map ? (ov.mapName || ov.map) : "";
+    txt.textContent = "оверлей: " + (ov.visible ? "виден" : "скрыт") + (where ? " · " + where : "") + (ov.helpOpen ? " · помощь" : "");
+  } else {
+    dot.className = "dot off";
+    txt.textContent = "оверлей не запущен";
+  }
+}
+
+/* ---------------- БИНДЫ ---------------- */
+function renderBinds(){
+  const wrap = $("bindsList");
+  const groups = {};
+  for (const a of STATE.actions){
+    (groups[a.group] = groups[a.group] || []).push(a);
+  }
+  let html = "";
+  const order = GROUPS_ORDER.filter(g => groups[g]).concat(Object.keys(groups).filter(g => !GROUPS_ORDER.includes(g)));
+  for (const g of order){
+    html += `<div class="bind-group"><h3>${esc(g)}</h3>`;
+    for (const a of groups[g]){
+      html += `<div class="bind-row" data-id="${esc(a.id)}">
+        <div><div class="lbl">${esc(a.label)}</div><div class="hint">${esc(a.hint || "")}</div></div>
+        <input type="text" class="bind-input" data-id="${esc(a.id)}" value="${esc(a.binding)}" spellcheck="false" autocomplete="off">
+        <button class="small rec-btn" data-id="${esc(a.id)}" title="Нажми и введи комбинацию">Записать</button>
+      </div>`;
+    }
+    html += "</div>";
+  }
+  wrap.innerHTML = html;
+  wrap.querySelectorAll(".rec-btn").forEach(btn => btn.addEventListener("click", () => toggleRecord(btn.dataset.id, btn)));
+  wrap.querySelectorAll(".bind-input").forEach(inp => inp.addEventListener("keydown", e => {
+    if (e.key === "Enter"){ e.preventDefault(); inp.blur(); }
+  }));
+  $("bindErrors").innerHTML = "";
+  $("bindNotice").innerHTML = "";
+}
+function stopRecord(){
+  if (!recording) return;
+  const {id, btn} = recording;
+  recording = null;
+  const row = document.querySelector(`.bind-row[data-id="${id}"]`);
+  if (row) row.classList.remove("rec");
+  if (btn){ btn.textContent = "Записать"; btn.classList.remove("primary"); }
+  document.removeEventListener("keydown", onRecordKey, true);
+}
+function toggleRecord(id, btn){
+  if (recording && recording.id === id){ stopRecord(); return; }
+  stopRecord();
+  recording = {id, btn};
+  const row = document.querySelector(`.bind-row[data-id="${id}"]`);
+  if (row) row.classList.add("rec");
+  btn.textContent = "Нажми… (отмена)";
+  btn.classList.add("primary");
+  document.addEventListener("keydown", onRecordKey, true);
+}
+function onRecordKey(e){
+  if (!recording) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const isMod = ["Control","Shift","Alt","Meta","Super","OS","AltGraph"].includes(e.key);
+  if (isMod) return;
+  if (e.key === "Escape" && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey){ stopRecord(); return; }
+  const mods = [];
+  if (e.metaKey) mods.push("Super");
+  if (e.ctrlKey) mods.push("Ctrl");
+  if (e.altKey) mods.push("Alt");
+  if (e.shiftKey) mods.push("Shift");
+  let key = "";
+  const c = e.code || "";
+  if (/^F([1-9]|1[0-9]|2[0-4])$/.test(c)) key = c;
+  else if (/^Key[A-Z]$/.test(c)) key = c.slice(3);
+  else if (/^Digit[0-9]$/.test(c)) key = c.slice(5);
+  else if (/^Numpad[0-9]$/.test(c)) key = "KP_" + c.slice(6);
+  else if (c === "Space") key = "Space";
+  else if (c === "Tab") key = "Tab";
+  else if (c === "Enter") key = "Return";
+  else if (c === "Backspace") key = "BackSpace";
+  else if (c === "Escape") key = "Escape";
+  else if (c === "Minus") key = "minus";
+  else if (c === "Equal") key = "equal";
+  else if (c === "Comma") key = "comma";
+  else if (c === "Period") key = "period";
+  else if (c === "Slash") key = "slash";
+  else if (c === "Backslash") key = "backslash";
+  else if (c.startsWith("Arrow")) key = c.slice(5);
+  else if (e.key.length === 1) key = e.key.toUpperCase();
+  if (!key || ["Super","Meta","Control","Ctrl","Alt","Shift","OS"].includes(key)) return;
+  const id = recording.id;
+  const inp = document.querySelector(`.bind-input[data-id="${id}"]`);
+  if (inp){ inp.value = mods.concat([key]).join("+"); inp.focus(); }
+  stopRecord();
+}
+async function saveBinds(){
+  const kb = {};
+  document.querySelectorAll(".bind-input").forEach(inp => { kb[inp.dataset.id] = inp.value.trim(); });
+  try {
+    const res = await api("/api/binds", "POST", {keybinds: kb});
+    STATE = res.state;
+    renderAll();
+    showNotice("bindNotice", ["Бинды сохранены."].concat(res.notes || []), "ok");
+    toast("Бинды сохранены", "ok");
+  } catch(e){
+    showNotice("bindErrors", e.message.split("\n"), "err");
+    toast("Не удалось сохранить бинды", "err");
+  }
+}
+$("btnSaveBinds").addEventListener("click", saveBinds);
+$("btnResetBinds").addEventListener("click", async () => {
+  if (!confirm("Сбросить все бинды на значения по умолчанию?")) return;
+  try {
+    const res = await api("/api/reset", "POST", {section: "binds"});
+    STATE = res.state; renderAll();
+    showNotice("bindNotice", ["Бинды сброшены."].concat(res.notes || []), "ok");
+  } catch(e){ showNotice("bindErrors", [e.message], "err"); }
+});
+
+/* ---------------- ОФОРМЛЕНИЕ ---------------- */
+function renderLook(){
+  const th = STATE.config.theme, lay = STATE.config.layout, tx = STATE.config.texts;
+  $("themeGrid").innerHTML = Object.keys(THEME_LABELS).map(k => {
+    const [label, hint] = THEME_LABELS[k];
+    return `<label class="color-item" title="${esc(hint)}">
+      <input type="color" data-theme="${esc(k)}" value="${esc(th[k] || "#000000")}">
+      <div><div style="font-weight:700;font-size:12.5px">${esc(label)}</div><div class="mono" data-theme-val="${esc(k)}">${esc(th[k] || "")}</div></div>
+    </label>`;
+  }).join("");
+  $("themeGrid").querySelectorAll("input[type=color]").forEach(inp => inp.addEventListener("input", () => {
+    const k = inp.dataset.theme;
+    const lbl = document.querySelector(`[data-theme-val="${k}"]`);
+    if (lbl) lbl.textContent = inp.value;
+    updatePreview();
+  }));
+  $("layoutGrid").innerHTML = LAYOUT_FIELDS.map(([k, label, min, max, step, kind]) =>
+    `<div class="slider-row" data-layout-row="${k}">
+      <label class="f" style="margin:0">${esc(label)}</label>
+      <input type="range" data-layout="${k}" min="${min}" max="${max}" step="${step}" value="${lay[k]}">
+      <div class="val" data-layout-val="${k}">${lay[k]}</div>
+    </div>`).join("") +
+    `<label class="check" style="margin-top:8px"><input type="checkbox" id="layShowImages" ${lay.show_images ? "checked" : ""}> Фото-подсказки (превью «куда падает / откуда кидать»)</label>`;
+  $("layoutGrid").querySelectorAll("input[type=range]").forEach(inp => inp.addEventListener("input", () => {
+    const k = inp.dataset.layout;
+    const lbl = document.querySelector(`[data-layout-val="${k}"]`);
+    if (lbl) lbl.textContent = inp.value;
+    updatePreview();
+  }));
+  $("textTitle").value = tx.title || "";
+  $("textFooter").value = tx.footer_hint || "";
+  ["textTitle", "textFooter"].forEach(id => $(id).addEventListener("input", updatePreview));
+  $("lookNotice").innerHTML = "";
+  updatePreview();
+}
+function collectLook(){
+  const theme = {};
+  document.querySelectorAll("#themeGrid input[type=color]").forEach(inp => { theme[inp.dataset.theme] = inp.value; });
+  const layout = {show_images: $("layShowImages").checked};
+  document.querySelectorAll("#layoutGrid input[type=range]").forEach(inp => {
+    const def = LAYOUT_FIELDS.find(f => f[0] === inp.dataset.layout);
+    layout[inp.dataset.layout] = def[5] === "int" ? parseInt(inp.value, 10) : parseFloat(inp.value);
+  });
+  const texts = {title: $("textTitle").value.trim(), footer_hint: $("textFooter").value.trim()};
+  return {theme, layout, texts};
+}
+function updatePreview(){
+  const {theme, layout, texts} = collectLook();
+  const pv = $("lookPreview");
+  pv.style.background = theme.bg;
+  pv.style.borderColor = theme.panel_border;
+  pv.style.opacity = String(Math.max(0.55, layout.opacity));
+  pv.style.color = theme.text;
+  $("pvTitle").textContent = texts.title || "CS2 · ШПАРГАЛКА ПО РАСКИДКАМ";
+  $("pvTitle").style.color = theme.text;
+  $("pvSub").textContent = "1267 раскидок · 13 карт · csnades.gg";
+  $("pvSub").style.color = theme.muted;
+  const chips = [["pvChip1", "#9cc4f5"], ["pvChip2", "#ffd866"], ["pvChip3", "#ff9a62"]];
+  chips.forEach(([id, col]) => {
+    const el = $(id);
+    el.style.borderColor = col; el.style.color = col; el.style.background = theme.chip_bg;
+  });
+  $("pvChip4").style.borderColor = theme.warn;
+  $("pvChip4").style.color = theme.warn;
+  $("pvChip4").style.background = theme.chip_bg;
+}
+async function saveLook(){
+  try {
+    const res = await api("/api/appearance", "POST", collectLook());
+    STATE = res.state; renderAll();
+    showNotice("lookNotice", ["Оформление сохранено."].concat(res.notes || []), "ok");
+    toast("Оформление применено", "ok");
+  } catch(e){ showNotice("lookNotice", [e.message], "err"); }
+}
+$("btnSaveLook").addEventListener("click", saveLook);
+$("btnResetLook").addEventListener("click", async () => {
+  if (!confirm("Сбросить цвета, раскладку и тексты по умолчанию?")) return;
+  try {
+    const res = await api("/api/reset", "POST", {section: "appearance"});
+    STATE = res.state; renderAll();
+    showNotice("lookNotice", ["Оформление сброшено."].concat(res.notes || []), "ok");
+  } catch(e){ showNotice("lookNotice", [e.message], "err"); }
+});
+
+/* ---------------- СВОИ РАСКИДКИ ---------------- */
+const TYPE_RU = {smoke:"Дым", flash:"Флеш", molotov:"Молотов", he:"ХЕ"};
+const SIDE_RU = {any:"T/CT", t:"T", ct:"CT"};
+function renderCustoms(){
+  const dl = $("mapsDatalist");
+  dl.innerHTML = STATE.maps.map(m => `<option value="${esc(m.slug)}">${esc(m.name || m.slug)}</option>`).join("");
+  const list = STATE.customs || [];
+  $("customCount").textContent = list.length;
+  if (!list.length){
+    $("customList").innerHTML = `<div class="notice">Пока нет своих раскидок. Заполни форму слева — и она появится здесь и в оверлее.</div>`;
+    return;
+  }
+  $("customList").innerHTML = list.map(r => {
+    const map = STATE.maps.find(m => m.slug === r.map);
+    const mapName = map ? map.name : r.map;
+    return `<div class="custom-card">
+      <div class="row between" style="align-items:flex-start">
+        <div style="min-width:0">
+          <div class="ttl">${esc(r.titleFrom)} → ${esc(r.titleTo)}</div>
+          <div class="meta">${esc(mapName)} · ${esc(TYPE_RU[r.type] || r.type)} · ${esc(SIDE_RU[r.side] || r.side)}
+            ${r.hasSetpos ? ' · <span class="badge ok">setpos</span>' : ' · <span class="badge">без setpos</span>'}
+            ${r.hasImage ? ' · <span class="badge">есть картинка</span>' : ''}</div>
+        </div>
+        <div class="small-btn-row">
+          <button class="small" data-edit="${esc(r.id)}">Изменить</button>
+          <button class="small danger" data-del="${esc(r.id)}">Удалить</button>
+        </div>
+      </div>
+      ${r.description ? `<div class="meta" style="margin-top:7px;color:var(--muted)">${esc(r.description.slice(0, 260))}${r.description.length > 260 ? "…" : ""}</div>` : ""}
+      ${r.console ? `<div class="cons">${esc(r.console)}</div>` : ""}
+      ${r.hasImage ? `<details><summary>Картинка-подсказка</summary><img alt="подсказка" style="max-width:100%;border-radius:9px;border:1px solid var(--border)" src="/api/custom/image?id=${encodeURIComponent(r.id)}&token=${encodeURIComponent(TOKEN)}"></details>` : ""}
+    </div>`;
+  }).join("");
+  $("customList").querySelectorAll("[data-edit]").forEach(b => b.addEventListener("click", () => editCustom(b.dataset.edit)));
+  $("customList").querySelectorAll("[data-del]").forEach(b => b.addEventListener("click", () => deleteCustom(b.dataset.del)));
+}
+function resetCustomForm(){
+  ["cId","cMap","cFrom","cTo","cConsole","cDesc","cAuthor","cYoutube","cSource","cAir"].forEach(id => $(id).value = "");
+  $("cType").value = "smoke"; $("cSide").value = "any"; $("cTech").value = "left";
+  $("cMove").value = "stationary"; $("cPrec").value = "precise";
+  $("cImage").value = "";
+  $("cImageName").textContent = "файл не выбран";
+  $("cImagePreviewWrap").style.display = "none";
+  pendingImage = null;
+  $("customFormTitle").textContent = "Добавить свою раскидку";
+  $("customNotice").innerHTML = "";
+}
+function editCustom(id){
+  const r = (STATE.customs || []).find(x => x.id === id);
+  if (!r) return;
+  $("cId").value = r.id; $("cMap").value = r.map || "mirage";
+  $("cType").value = r.type || "smoke"; $("cSide").value = r.side || "any";
+  $("cFrom").value = r.titleFrom || ""; $("cTo").value = r.titleTo || "";
+  $("cTech").value = r.technique || "left"; $("cMove").value = r.movement || "stationary";
+  $("cPrec").value = r.precision || "precise";
+  $("cConsole").value = r.console || ""; $("cDesc").value = r.description || "";
+  $("cAuthor").value = r.author || ""; $("cYoutube").value = r.youtube || "";
+  $("cSource").value = r.sourceUrl || ""; $("cAir").value = r.airTime || "";
+  $("cImage").value = ""; pendingImage = null;
+  $("cImageName").textContent = r.hasImage ? "картинка уже есть — выбери файл, только чтобы заменить" : "файл не выбран";
+  $("cImagePreviewWrap").style.display = "none";
+  $("customFormTitle").textContent = "Редактировать раскидку";
+  $("customNotice").innerHTML = "";
+  window.scrollTo({top: 0, behavior: "smooth"});
+}
+$("cImage").addEventListener("change", () => {
+  const f = $("cImage").files && $("cImage").files[0];
+  pendingImage = null;
+  if (!f){ $("cImageName").textContent = "файл не выбран"; $("cImagePreviewWrap").style.display = "none"; return; }
+  if (f.size > 15 * 1024 * 1024){ toast("Картинка больше 15 МБ", "err"); $("cImage").value = ""; return; }
+  const rd = new FileReader();
+  rd.onload = () => {
+    pendingImage = {data: String(rd.result), name: f.name};
+    $("cImageName").textContent = f.name + " · " + Math.round(f.size / 1024) + " КБ";
+    $("cImagePreview").src = String(rd.result);
+    $("cImagePreviewWrap").style.display = "block";
+  };
+  rd.readAsDataURL(f);
+});
+async function saveCustom(){
+  const payload = {
+    id: $("cId").value.trim(),
+    map: $("cMap").value.trim().toLowerCase(),
+    type: $("cType").value, side: $("cSide").value,
+    titleFrom: $("cFrom").value.trim(), titleTo: $("cTo").value.trim(),
+    technique: $("cTech").value, movement: $("cMove").value, precision: $("cPrec").value,
+    console: $("cConsole").value.trim(), description: $("cDesc").value.trim(),
+    author: $("cAuthor").value.trim(), youtube: $("cYoutube").value.trim(),
+    sourceUrl: $("cSource").value.trim(), airTime: $("cAir").value.trim(),
+  };
+  if (pendingImage){ payload.imageData = pendingImage.data; payload.imageName = pendingImage.name; }
+  const btn = $("btnSaveCustom");
+  btn.disabled = true; btn.textContent = "Сохраняю…";
+  try {
+    const res = await api("/api/custom/save", "POST", payload);
+    STATE = res.state; renderAll();
+    const lines = ["Раскидка сохранена."].concat(res.notes || []).concat((res.warnings || []).map(w => "⚠ " + w));
+    resetCustomForm();
+    if (res.id){
+      const r = (STATE.customs || []).find(x => x.id === res.id);
+      if (r) editCustom(res.id);
+      resetCustomForm();
+    }
+    showNotice("customNotice", lines, res.warnings && res.warnings.length ? "warn" : "ok");
+    toast("Раскидка сохранена", "ok");
+  } catch(e){
+    showNotice("customNotice", e.message.split("\n"), "err");
+    toast("Не удалось сохранить раскидку", "err");
+  } finally {
+    btn.disabled = false; btn.textContent = "Сохранить раскидку";
+  }
+}
+$("btnSaveCustom").addEventListener("click", saveCustom);
+$("btnCustomNew").addEventListener("click", resetCustomForm);
+async function deleteCustom(id){
+  if (!confirm("Удалить эту раскидку и её картинку?")) return;
+  try {
+    const res = await api("/api/custom/delete", "POST", {id});
+    STATE = res.state; renderAll();
+    showNotice("customNotice", res.notes || ["Удалено"], "ok");
+    toast("Удалено", "ok");
+  } catch(e){ showNotice("customNotice", [e.message], "err"); }
+}
+
+/* ---------------- ОБНОВЛЕНИЯ ---------------- */
+function renderUpdates(){
+  const up = STATE.config.updater;
+  $("upUrl").value = up.manifest_url || "";
+  $("upChannel").value = up.channel || "stable";
+  $("upPubKey").value = up.public_key || "";
+  $("upAuto").checked = !!up.auto_check;
+  $("frozenNotice").style.display = STATE.frozen ? "" : "none";
+  $("upCurrent").textContent = "CS2 Nade Sheet " + STATE.version;
+  $("upPlatform").textContent = STATE.platform;
+  const us = STATE.updateState || {};
+  $("upState").textContent = Object.keys(us).length ? JSON.stringify(us, null, 2) : "ещё не обновлялось через приложение";
+  const backups = STATE.backups || [];
+  $("backupsList").innerHTML = backups.length ? backups.map(b =>
+    `<div class="custom-card"><div class="row between">
+      <div><div class="ttl">${esc(b.version || "?")}</div><div class="meta">${esc(b.name)} · ${esc(b.mtime)}</div></div>
+      <button class="small danger" data-rollback="${esc(b.path)}">Откатить</button>
+    </div></div>`).join("") : `<div class="notice">Резервных копий пока нет — они появятся перед первым обновлением.</div>`;
+  $("backupsList").querySelectorAll("[data-rollback]").forEach(b => b.addEventListener("click", () => rollback(b.dataset.rollback)));
+  if (STATE.job && STATE.job.running) startJobPolling();
+}
+$("btnSaveUpdater").addEventListener("click", async () => {
+  try {
+    const res = await api("/api/updater/save", "POST", {
+      manifest_url: $("upUrl").value.trim(), channel: $("upChannel").value,
+      public_key: $("upPubKey").value.trim(), auto_check: $("upAuto").checked
+    });
+    STATE = res.state; renderAll();
+    showNotice("updateNotice", ["Настройки обновлений сохранены."], "ok");
+    toast("Сохранено", "ok");
+  } catch(e){ showNotice("updateNotice", [e.message], "err"); }
+});
+$("btnCheckUpdate").addEventListener("click", async () => {
+  const btn = $("btnCheckUpdate");
+  btn.disabled = true; btn.textContent = "Проверяю…";
+  showNotice("updateNotice", ["Проверка манифеста…"], "");
+  try {
+    // сначала сохраняем поля, чтобы проверка шла с актуальным URL
+    const saved = await api("/api/updater/save", "POST", {
+      manifest_url: $("upUrl").value.trim(), channel: $("upChannel").value,
+      public_key: $("upPubKey").value.trim(), auto_check: $("upAuto").checked
+    });
+    STATE = saved.state;
+    const res = await api("/api/updater/check", "POST", {});
+    checkResult = res.check;
+    renderCheckResult();
+  } catch(e){
+    checkResult = null;
+    $("updateResult").style.display = "none";
+    showNotice("updateNotice", [e.message], "err");
+  } finally { btn.disabled = false; btn.textContent = "Проверить обновления"; }
+});
+function renderCheckResult(){
+  const c = checkResult;
+  if (!c) return;
+  $("updateResult").style.display = "block";
+  const lines = [];
+  lines.push("Текущая версия: " + c.current + " · последняя в манифесте: " + c.latest);
+  if (c.published) lines.push("Опубликовано: " + c.published);
+  if (c.available){
+    lines.push("Доступно обновление! " + (c.notes ? "\nЧто нового: " + c.notes : ""));
+    lines.push("Архив: " + (c.url || "").split("/").pop() + (c.size ? " · " + (c.size / 1048576).toFixed(2) + " МБ" : ""));
+  } else {
+    lines.push("Обновление не требуется — установлена актуальная версия.");
+  }
+  if (c.signatureMessage) lines.push("Подпись: " + c.signatureMessage);
+  $("updateResultText").textContent = lines.join("\n");
+  $("btnInstallUpdate").style.display = (c.available && !STATE.frozen) ? "" : "none";
+  showNotice("updateNotice", c.available ? ["Найдено обновление — можно установить."] : ["Обновлений нет."], "ok");
+}
+$("btnInstallUpdate").addEventListener("click", async () => {
+  if (!confirm("Установить обновление? Текущая версия будет сохранена в резервной копии, избранное и свои раскидки останутся.")) return;
+  try {
+    await api("/api/updater/install", "POST", {no_restart: !$("upAutoRestart").checked});
+    $("jobBox").style.display = "block";
+    showNotice("jobNotice", [], "");
+    startJobPolling();
+  } catch(e){ showNotice("updateNotice", [e.message], "err"); }
+});
+async function rollback(path){
+  if (!confirm("Откатить приложение на эту резервную копию? Пользовательские данные останутся текущими.")) return;
+  try {
+    await api("/api/updater/rollback", "POST", {backup: path, no_restart: !$("upAutoRestart").checked});
+    $("jobBox").style.display = "block";
+    startJobPolling();
+  } catch(e){ showNotice("updateNotice", [e.message], "err"); }
+}
+function startJobPolling(){
+  $("jobBox").style.display = "block";
+  if (jobTimer) clearInterval(jobTimer);
+  jobPollFails = 0;
+  const tick = async () => {
+    try {
+      const r = await api("/api/updater/job");
+      jobPollFails = 0;
+      renderJob(r.job);
+    } catch(e){
+      jobPollFails++;
+      if (jobPollFails >= 2){
+        if (jobTimer){ clearInterval(jobTimer); jobTimer = null; }
+        $("jobTitle").textContent = "Перезапуск…";
+        $("jobStatus").textContent = "жду новую версию";
+        waitForRestart();
+      }
+    }
+  };
+  tick();
+  jobTimer = setInterval(tick, 700);
+}
+function renderJob(job){
+  if (!job) return;
+  const titles = {install: "Установка обновления", rollback: "Откат версии"};
+  $("jobTitle").textContent = titles[job.kind] || "Операция";
+  $("jobStatus").textContent = job.running ? (job.message || "выполняется…") : (job.message || "");
+  const pct = job.total > 0 ? Math.min(100, Math.round(job.progress / job.total * 100)) : (job.running ? 8 : 100);
+  $("jobBar").style.width = pct + "%";
+  $("jobLog").textContent = (job.log || []).join("\n") || "…";
+  if (!job.running){
+    lastJobRunning = false;
+    if (jobTimer){ clearInterval(jobTimer); jobTimer = null; }
+    const res = job.result || {};
+    if (res.ok){
+      showNotice("jobNotice", ["Готово." + (res.updated ? " Версия " + res.fromVersion + " → " + res.toVersion : "")], "ok");
+      if (JOB_WILL_RESTART(job, res)){
+        showNotice("jobNotice", ["Готово. Перезапускаю Студию… страница обновится автоматически."], "ok");
+        setTimeout(waitForRestart, 1600);
+      } else {
+        loadState(true);
+      }
+    } else {
+      showNotice("jobNotice", ["Ошибка: " + (res.error || job.message || "неизвестно")], "err");
+    }
+  }
+}
+function JOB_WILL_RESTART(job, res){
+  const restartBox = $("upAutoRestart");
+  return !!(res && res.ok && restartBox && restartBox.checked && job.kind !== "noop");
+}
+function waitForRestart(){
+  let tries = 0;
+  const t = setInterval(async () => {
+    tries++;
+    try {
+      const r = await fetch("/api/ping");
+      if (r.ok){ clearInterval(t); location.reload(); return; }
+    } catch(e){}
+    if (tries > 60){ clearInterval(t); location.reload(); }
+  }, 700);
+}
+
+/* ---------------- ОБЩЕЕ ---------------- */
+document.querySelectorAll(".tab").forEach(t => t.addEventListener("click", () => {
+  document.querySelectorAll(".tab").forEach(x => x.classList.toggle("active", x === t));
+  document.querySelectorAll(".panel").forEach(p => p.classList.toggle("active", p.id === "panel-" + t.dataset.tab));
+}));
+$("btnRefresh").addEventListener("click", () => loadState(false));
+$("btnOverlayToggle").addEventListener("click", async () => {
+  try {
+    const res = await api("/api/overlay", "POST", {cmd: "toggle"});
+    STATE = res; renderAll(); toast("Оверлей переключён", "ok");
+  } catch(e){ toast(e.message, "err"); }
+});
+document.querySelectorAll("[data-ov]").forEach(b => b.addEventListener("click", async () => {
+  try {
+    const res = await api("/api/overlay", "POST", {cmd: b.dataset.ov});
+    STATE = res; renderAll();
+    showNotice("helpOvNotice", ["Команда отправлена: " + b.dataset.ov], "ok");
+  } catch(e){ showNotice("helpOvNotice", [e.message], "err"); }
+}));
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && recording){ stopRecord(); }
+});
+loadState(true);
+setInterval(async () => {
+  try {
+    const r = await fetch("/api/ping");
+    if (r.ok){ const st = await api("/api/state"); STATE = st; renderOverlayState(); }
+  } catch(e){ $("overlayText").textContent = "Studio перезапускается…"; }
+}, 5000);
+</script>
+</body>
+</html>

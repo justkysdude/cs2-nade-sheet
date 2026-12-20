@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""CLI-контроллер оверлея CS2 Nade Sheet (общается с overlay.py через Unix-сокет)."""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+
+RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+SOCK_PATH = os.path.join(RUNTIME_DIR, "cs2-nade-sheet.sock")
+
+TYPE_RU = {"all": "все", "smoke": "дым", "flash": "флеш", "molotov": "молотов", "he": "ХЕ"}
+SIDE_RU = {"all": "все", "t": "T", "ct": "CT"}
+
+USAGE = """Использование: nade_sheet_ctl [--json] <команда> [аргумент]
+
+Команды:
+  status | ping
+  toggle | show | hide
+  next-map | prev-map | set-map <slug>
+  next-type | prev-type | set-type <all|smoke|flash|molotov|he>
+  next-side | set-side <all|t|ct>
+  next-page | prev-page | set-page <N>
+  toggle-images | set-images <on|off>
+  toggle-mouse | set-mouse <on|off>
+  open-search | close-search | toggle-search
+  set-query <слова> | clear-search
+  toggle-fav-only | set-fav-only <on|off>
+  toggle-favorite <id>
+  toggle-help | open-help | close-help | set-help <on|off>
+  studio
+  reload
+"""
+
+
+def send(req: dict, timeout: float = 1.5) -> dict:
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    try:
+        s.connect(SOCK_PATH)
+        s.sendall((json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8"))
+        buf = b""
+        while b"\n" not in buf and len(buf) < 65536:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+    finally:
+        s.close()
+    if not buf.strip():
+        return {"ok": False, "error": "пустой ответ оверлея"}
+    return json.loads(buf.decode("utf-8").split("\n", 1)[0])
+
+
+def human_status(st: dict) -> str:
+    vis = "виден" if st.get("visible") else "скрыт"
+    page = st.get("page", 0)
+    pages = st.get("pages", 0)
+    return (
+        f"Оверлей: {vis} | {st.get('mapName', st.get('map'))} "
+        f"({st.get('map')}) | тип: {TYPE_RU.get(st.get('type'), st.get('type'))} | "
+        f"сторона: {SIDE_RU.get(st.get('side'), st.get('side'))} | "
+        f"стр. {page}/{pages} | найдено: {st.get('total', 0)} | "
+        f"фото: {'вкл' if st.get('images', True) else 'выкл'} | "
+        f"мышь: {'вкл' if st.get('mouseMode') else 'выкл'} | "
+        f"избр.: {st.get('favCount', 0)}"
+        f"{'★' if st.get('favOnly') else ''} | "
+        f"поиск: {st.get('query') or '—'}"
+        f"{' (ввод)' if st.get('searchActive') else ''}"
+        f"{' | помощь' if st.get('helpOpen') else ''}"
+        f" | v{st.get('version', '?')}"
+        f" | своих: {st.get('customCount', 0)}"
+    )
+
+
+def main(argv: list[str]) -> int:
+    raw = "--json" in argv
+    args = [a for a in argv if a != "--json"]
+    if not args or args[0] in ("-h", "--help", "help"):
+        print(USAGE)
+        return 0 if args else 2
+    cmd = args[0].replace("-", "_")
+    if cmd == "set_query":
+        arg = " ".join(args[1:]) if len(args) > 1 else ""
+    elif cmd == "set_favorite" and len(args) > 2:
+        arg = args[1]
+    else:
+        arg = args[1] if len(args) > 1 else None
+
+    req: dict = {"cmd": cmd}
+    if cmd == "set_favorite" and len(args) > 2:
+        req["value"] = args[2]
+    if arg is not None:
+        if cmd in ("set_page",):
+            try:
+                arg = int(arg)
+            except ValueError:
+                print("set-page ожидает число", file=sys.stderr)
+                return 2
+        req["arg"] = arg
+
+    if cmd == "studio":
+        app = os.path.join(os.path.dirname(os.path.abspath(__file__)), "nade_sheet_app.py")
+        try:
+            env = os.environ.copy()
+            env["NADE_SHEET_HOME"] = os.path.dirname(os.path.abspath(__file__))
+            subprocess.Popen([sys.executable, app], cwd=os.path.dirname(app), env=env,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"Не удалось запустить Студию: {e}", file=sys.stderr)
+            return 1
+        print("CS2 Nade Sheet Studio запущена — откроется вкладка браузера.")
+        return 0
+
+    if not os.path.exists(SOCK_PATH):
+        print(f"Оверлей не запущен: нет сокета {SOCK_PATH}", file=sys.stderr)
+        return 1
+    try:
+        resp = send(req)
+    except Exception as e:  # noqa: BLE001
+        print(f"Не удалось связаться с оверлеем: {e}", file=sys.stderr)
+        return 1
+
+    if raw:
+        print(json.dumps(resp, ensure_ascii=False))
+    elif not resp.get("ok"):
+        print(f"Ошибка: {resp.get('error', 'неизвестная')}", file=sys.stderr)
+    elif cmd in ("status", "ping"):
+        print(human_status(resp))
+    else:
+        print(human_status(resp))
+    return 0 if resp.get("ok") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

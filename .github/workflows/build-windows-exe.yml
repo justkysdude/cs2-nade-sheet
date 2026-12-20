@@ -1,0 +1,73 @@
+name: Build Windows EXE
+
+# Собирает portable-пакет .exe (Studio + Overlay) на windows-latest.
+# Артефакты можно скачать на вкладке Actions -> нужный запуск -> Artifacts.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "*.py"
+      - "studio.html"
+      - "VERSION"
+      - "data/lineups.json"
+      - "data/img/**"
+      - "packaging/windows/**"
+      - "NadeSheet.bat"
+      - "OverlayWindows.bat"
+      - ".github/workflows/build-windows-exe.yml"
+  pull_request:
+    paths:
+      - "*.py"
+      - "studio.html"
+      - "VERSION"
+      - "packaging/windows/**"
+      - ".github/workflows/build-windows-exe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-exe:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build portable EXE bundle
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build-exe.ps1
+
+      - name: Verify build outputs
+        shell: pwsh
+        run: |
+          $v = (Get-Content VERSION -Raw).Trim()
+          $studio = "dist\CS2NadeSheet\CS2NadeSheetStudio.exe"
+          $overlay = "dist\CS2NadeSheet\CS2NadeSheetOverlay.exe"
+          $zip = "dist\CS2NadeSheet-$v-windows-x86_64-exe.zip"
+          foreach ($f in @($studio, $overlay, $zip, "dist\CS2NadeSheet\data\lineups.json", "dist\CS2NadeSheet\VERSION")) {
+            if (-not (Test-Path $f)) { throw "Не найден результат сборки: $f" }
+          }
+          if (-not (Test-Path "dist\CS2NadeSheet\data\img")) { throw "В пакет не попали data\img" }
+          Get-Item $studio, $overlay, $zip | Select-Object Name, Length
+
+      - name: Upload ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CS2NadeSheet-windows-exe-${{ github.sha }}
+          path: dist/CS2NadeSheet-*-windows-x86_64-exe.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload unpacked bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CS2NadeSheet-windows-bundle-${{ github.sha }}
+          path: dist/CS2NadeSheet/
+          if-no-files-found: error
+          retention-days: 14
