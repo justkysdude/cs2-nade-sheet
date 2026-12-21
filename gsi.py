@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 
 DEFAULT_GSI_PORT = 32123
 DEFAULT_GSI_PATH = "/gsi"
+CONNECT_TTL = 15.0  # больше heartbeat (10 с), чтобы статус не мигал между пакетами
 MAX_BODY = 256 * 1024
 CFG_NAME = "gamestate_integration_nade_sheet.cfg"
 
@@ -242,7 +243,9 @@ class GSIServer:
         self.thread = None
         self._lock = threading.Lock()
 
-    def connected(self, ttl: float = 5.0) -> bool:
+    def connected(self, ttl: float | None = None) -> bool:
+        if ttl is None:
+            ttl = CONNECT_TTL
         return bool(self.last_rx and (time.time() - self.last_rx) <= ttl)
 
     def _handle(self, state: dict) -> None:

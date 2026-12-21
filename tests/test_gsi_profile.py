@@ -131,6 +131,11 @@ try:
     code, body = http("GET", "/health")
     check("GET /health -> connected", code == 200 and json.loads(body).get("connected") is True
           and json.loads(body).get("map") == "mirage", (code, body))
+    srv.last_rx = time.time() - 8.0
+    check("connected() tolerates heartbeat gap (8s)", srv.connected() is True)
+    srv.last_rx = time.time() - 20.0
+    check("connected() goes stale after 20s", srv.connected() is False)
+    srv.last_rx = time.time()
     code, body = http("POST", "/gsi", {"auth": {"token": "wrong"}, "map": {"name": "de_nuke"}})
     check("POST wrong token -> 403", code == 403, (code, body))
     code, body = http("POST", "/gsi", {"map": {"name": "de_nuke"}})
