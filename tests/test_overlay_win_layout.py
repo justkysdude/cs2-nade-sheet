@@ -1,0 +1,205 @@
+import json
+import os
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, REPO)
+os.environ.setdefault("NADE_SHEET_HOME", REPO)
+import overlay_win as ow
+import nade_config as ncfg
+
+fails = []
+
+
+def check(name, cond, extra=""):
+    if cond:
+        print("PASS", name)
+    else:
+        print("FAIL", name, extra)
+        fails.append(name)
+
+
+class Font:
+    def __init__(self, char_w=7.0, line_h=16.0):
+        self.cw = char_w
+        self.lh = line_h
+
+    def measure(self, text):
+        return int(round(len(str(text)) * self.cw))
+
+    def metrics(self, name):
+        return int(self.lh)
+
+
+class BoomCanvas:
+    def __getattr__(self, name):
+        raise AssertionError(f"_layout_for_width touched canvas: {name}")
+
+
+def make_ov(width=720, height=1048, maps=None):
+    ov = ow.WinOverlay.__new__(ow.WinOverlay)
+    ov.cfg = ncfg.normalize_config({"layout": {"panel_width": 720}})
+    ov.cfg["layout"]["show_images"] = True
+    ov.dpi = 1.0
+    ov.panel_w = width
+    ov.panel_h = height
+    ov.canvas = BoomCanvas()
+    ov.f_title = Font(8, 18)
+    ov.f_sub = Font(6, 12)
+    ov.f_chip = Font(7, 15)
+    ov.f_small = Font(6, 12)
+    ov.f_card_title = Font(8, 16)
+    ov.f_meta = Font(6.5, 13)
+    ov.f_mono = Font(7, 13)
+    ov.f_star = Font(9, 17)
+    ov.f_help = Font(7, 14)
+    ov.images = False
+    ov.search_active = False
+    ov.mouse_mode = False
+    ov.help_open = False
+    ov.fav_only = False
+    ov.query = ""
+    ov.page = 0
+    ov.total = 1267
+    ov.lineups = []
+    ov._by_id = {}
+    ov.favorites = {}
+    raw = json.loads(ncfg.DATA_PATH.read_text(encoding="utf-8"))
+    ov.meta = raw.get("meta") or {}
+    ov.lineups = list(raw.get("lineups") or [])
+    counts = {}
+    for r in ov.lineups:
+        counts[r["map"]] = counts.get(r["map"], 0) + 1
+    names = {m["slug"]: m["name"] for m in (ov.meta.get("maps") or [])}
+    if maps is None:
+        maps = ["mirage", "inferno", "nuke", "ancient", "anubis", "dust2", "overpass",
+                "vertigo", "train", "cache", "cobblestone", "office", "italy"]
+    ov.maps = [{"slug": s, "name": names.get(s, s.title()), "count": counts.get(s, 10)}
+               for s in maps]
+    ov.map_slug = maps[0]
+    ov.gtype = "all"
+    ov.side = "all"
+    ov._fav_ids = lambda: set()
+    ov._count = lambda ms=None, side="all", typ="all": 50
+    ov._img_path = lambda rid: type("P", (), {"is_file": lambda self: False})()
+    return ov
+
+
+def overlap(a, b):
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    return not (ax + aw <= bx or bx + bw <= ax or ay + ah <= by or by + bh <= ay)
+
+
+def inside(r, w, h):
+    x, y, rw, rh = r
+    return x >= 0 and y >= 0 and x + rw <= w + 0.01 and y + rh <= h + 0.01
+
+
+for width in (720, 520, 420):
+    ov = make_ov(width=width)
+    flt = ov._filtered()
+    pages = ov._layout_for_width(flt)
+    chips = [h for h in ov.hits if h["key"].startswith(("map:", "type:", "side:", "fav_filter"))]
+    types = [h for h in chips if h["key"].startswith("type:")]
+    sides = [h for h in chips if h["key"].startswith(("side:", "fav_filter"))]
+    maps = [h for h in chips if h["key"].startswith("map:")]
+    check(f"w={width}: all 13 maps, 5 types, 4 side chips present",
+          len(maps) == 13 and len(types) == 5 and len(sides) == 4,
+          f"maps={len(maps)} types={len(types)} sides={len(sides)}")
+    # no overlaps among any hit rects
+    bad = []
+    for i in range(len(ov.hits)):
+        for j in range(i + 1, len(ov.hits)):
+            if overlap(ov.hits[i]["rect"], ov.hits[j]["rect"]):
+                bad.append((ov.hits[i]["key"], ov.hits[j]["key"]))
+    check(f"w={width}: no overlapping hit rects", not bad, str(bad[:4]))
+    out = [h["key"] for h in ov.hits if not inside(h["rect"], width, ov.panel_h)]
+    check(f"w={width}: all hits inside panel", not out, str(out))
+    # rows strictly separated: maps above types above sides above cards
+    map_bottom = max(h["rect"][1] + h["rect"][3] for h in maps)
+    type_top = min(h["rect"][1] for h in types)
+    type_bottom = max(h["rect"][1] + h["rect"][3] for h in types)
+    side_top = min(h["rect"][1] for h in sides)
+    side_bottom = max(h["rect"][1] + h["rect"][3] for h in sides)
+    check(f"w={width}: rows stack in order maps<types<sides<cards",
+          map_bottom <= type_top and type_bottom <= side_top and side_bottom < ov._cards_top,
+          f"{map_bottom} {type_top} {type_bottom} {side_top} {side_bottom} {ov._cards_top}")
+    # "Найдено" area is reserved: side chips do not reach the found text
+    found_w = ov._ms(ov.f_sub, ov._found_pos[2])
+    check(f"w={width}: side chips reserve room for 'Найдено'",
+          all(h["rect"][0] + h["rect"][2] <= width - 22 - found_w - 13.5 for h in sides),
+          str([(h["key"], h["rect"]) for h in sides]))
+    # cards never overlap footer
+    over = []
+    for pi, pg in enumerate(pages):
+        y = ov._cards_top
+        for r in pg:
+            m = r["_m"] if "_m" in r else ov._card_metrics(r)
+            bottom = y + m["height"] if not over else bottom
+            if y + m["height"] > ov._cards_bottom + 0.01 and len(pg) > 1:
+                over.append((pi, r["id"]))
+            y += m["height"] + 10.0
+    check(f"w={width}: multi-card pages fit above footer", not over, str(over[:3]))
+    check(f"w={width}: card heights >= 60 and pages non-empty",
+          pages and all(r["_m"]["height"] >= 60 for pg in pages for r in pg))
+    # labels stored, not drawn
+    check(f"w={width}: 3 labels recorded", [l[0] for l in ov._labels] == ["КАРТА", "ТИП", "СТОРОНА"])
+
+
+# long text fitting: description/title must be truncated to computed lines
+ov = make_ov(width=520)
+long_desc = "Очень длинное описание раскидки " * 40
+r = {"id": "x1", "map": "mirage", "type": "smoke", "side": "t",
+     "titleFrom": "Очень длинное название места откуда кидать гранату " * 3,
+     "titleTo": "Очень длинное название места куда она упадёт " * 3,
+     "description": long_desc, "technique": "left_jump", "movement": "running",
+     "precision": "very_precise", "airTime": 2.1, "console": "setpos 1 2 3; setang 4 5 6"}
+m = ov._card_metrics(r)
+check("long title truncated to <= 3 lines",
+      ov._wrap_lines(m["title"], ov.f_card_title, m["cw"]) <= 3 and m["title"].endswith("…"),
+      m["title"][-40:])
+check("long desc (no image) truncated to <= 6 lines",
+      m["desc"].endswith("…") and ov._wrap_lines(m["desc"], ov.f_small, m["col_w"]) <= 6,
+      f"desc_lines={ov._wrap_lines(m['desc'], ov.f_small, m['col_w'])}")
+check("card height covers title+body",
+      m["height"] >= 11 + 21 + 6 + m["title_h"] + 7 + 11 + 11, str(m["height"]))
+# image card: description must be clamped to the image height
+ow.Image = object()
+ow.ImageTk = object()
+ov.images = True
+ov._img_path = lambda rid: type("P", (), {"is_file": lambda self: True})()
+m2 = ov._card_metrics(dict(r, id="x2"))
+desc_lines = ov._wrap_lines(m2["desc"], ov.f_small, m2["col_w"])
+overhead = (ov._wrap_lines(m2["meta"], ov.f_meta, m2["col_w"]) * 13 + 3
+            + (ov._wrap_lines(m2["console"], ov.f_mono, m2["col_w"] - 16) * 13 + 14 + 5))
+check("images on -> uses image column", m2["use_img"] and m2["title_h"] > 0 and m2["col_w"] < m2["cw"])
+check("long desc (image) truncated and fits under image height",
+      m2["desc"].endswith("…") and overhead + desc_lines * 12 <= m2["thumb_h"] + 0.01,
+      f"lines={desc_lines} overhead={overhead} thumb={m2['thumb_h']}")
+
+# vk mapping
+check("vk ascii letter", ow.WinOverlay._vk_for_key("A") == 0x41)
+check("vk non-ascii letter rejected", ow.WinOverlay._vk_for_key("Ф") is None)
+check("vk punctuation named", ow.WinOverlay._vk_for_key("minus") == 0xBD and ow.WinOverlay._vk_for_key("Escape") == 0x1B)
+
+
+class FakeUser32:
+    @staticmethod
+    def VkKeyScanW(ch):
+        return {";": 0xBA}.get(ch, 0xFFFF)
+
+
+ow.IS_WIN = True
+ow.user32 = FakeUser32()
+check("vk single-char punctuation via VkKeyScanW", ow.WinOverlay._vk_for_key(";") == 0xBA)
+ow.IS_WIN = False
+ow.user32 = None
+
+# kb_short shows Win+
+ov3 = make_ov()
+check("_kb_short uses Win+", ov3._kb_short("toggle") == "Win+F1", ov3._kb_short("toggle"))
+
+print()
+print("RESULT:", "ALL PASS" if not fails else f"FAILED: {fails}")
+sys.exit(1 if fails else 0)

@@ -1,0 +1,181 @@
+import sys, os, types
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, REPO)
+os.environ.setdefault("NADE_SHEET_HOME", REPO)
+import overlay_win as ow
+import nade_config as ncfg
+
+fails = []
+def check(name, cond, extra=""):
+    if cond: print("PASS", name)
+    else:
+        print("FAIL", name, extra); fails.append(name)
+
+# ---------- 1. hotkeys parsing ----------
+ov = ow.WinOverlay.__new__(ow.WinOverlay)
+ov.cfg = ncfg.normalize_config({})
+ov._hotkeys = []
+ov._build_hotkeys()
+h = {aid: (mods, code) for mods, code, aid in ov._hotkeys}
+check("hotkey toggle exists", "toggle" in h)
+check("hotkey toggle = Super+F1(0x70)", h["toggle"][0] == frozenset({"Super"}) and h["toggle"][1] == 0x70, str(h.get("toggle")))
+check("hotkey toggle_help = Super+Shift+F1", h["toggle_help"][0] == frozenset({"Super", "Shift"}) and h["toggle_help"][1] == 0x70)
+check("hotkey count == 15", len(ov._hotkeys) == 15, str(len(ov._hotkeys)))
+check("vk letters/keys", ow.WinOverlay._vk_for_key("A") == 0x41 and ow.WinOverlay._vk_for_key("F12") == 0x7B and ow.WinOverlay._vk_for_key("F24") == 0x87 and ow.WinOverlay._vk_for_key("space") == 0x20)
+
+# ---------- 2. match_hotkey returns (aid, has_super) ----------
+ow._GetAsyncKeyState = lambda vk: -32768 if vk == 0x5B else 0
+m = ov._match_hotkey(0x70)
+check("match_hotkey Super+F1 -> toggle/True", m == ("toggle", True), repr(m))
+m2 = ov._match_hotkey(0x71)  # F2 without shift: Super+F2 -> next_map
+check("match_hotkey Super+F2 -> next_map", m2 == ("next_map", True), repr(m2))
+m3 = ov._match_hotkey(0x41)  # A without mods: no match
+check("match_hotkey plain A -> None", m3 is None, repr(m3))
+
+# ---------- 3. reload preserves map/type/side/page ----------
+ov2 = ow.WinOverlay.__new__(ow.WinOverlay)
+ov2.cfg = {"layout": {"show_images": True}}
+ov2.maps = [{"slug": "mirage"}, {"slug": "inferno"}]
+ov2.map_slug, ov2.gtype, ov2.side, ov2.page = "inferno", "smoke", "t", 3
+ov2._img_cache = {"x": 1}
+def fake_load_data():
+    ov2.map_slug, ov2.gtype, ov2.side = "mirage", "all", "all"
+ov2._load_data = fake_load_data
+ov2.reload_config_only = lambda: None
+ov2._load_favorites = lambda: None
+ov2._validate = lambda: None
+rendered = []
+ov2.render = lambda: rendered.append(1)
+ov2.reload_all()
+check("reload preserves selection", (ov2.map_slug, ov2.gtype, ov2.side, ov2.page) == ("inferno", "smoke", "t", 3),
+      str((ov2.map_slug, ov2.gtype, ov2.side, ov2.page)))
+check("reload cleared image cache and rendered", ov2._img_cache == {} and rendered == [1])
+
+# reload with unknown map falls back to loaded map
+ov2.map_slug = "nope"
+ov2._load_data = fake_load_data
+ov2.reload_all()
+check("reload unknown map -> fallback", ov2.map_slug == "mirage", ov2.map_slug)
+
+# ---------- 4. LRU image cache ----------
+class FakePath:
+    def is_file(self): return True
+class FakeIm:
+    def convert(self, m): return self
+    def resize(self, sz, r): return self
+class FakeImage:
+    LANCZOS = 1
+    @staticmethod
+    def open(p): return FakeIm()
+class FakePhoto:
+    def __init__(self, im): pass
+class FakeImageTk:
+    PhotoImage = FakePhoto
+ow.Image, ow.ImageTk = FakeImage, FakeImageTk
+ov3 = ow.WinOverlay.__new__(ow.WinOverlay)
+ov3._img_cache = ow.OrderedDict(); ov3._img_cache_max = 8
+ov3._img_path = lambda rid: FakePath()
+for i in range(30):
+    ov3._get_photo(f"r{i}", 10, 10)
+check("LRU cache bounded to max", len(ov3._img_cache) == 8, str(len(ov3._img_cache)))
+check("LRU keeps newest", f"r29:10x10" in ov3._img_cache and "r0:10x10" not in ov3._img_cache)
+# access promotes
+ov3._get_photo("r22", 10, 10)
+ov3._get_photo("r30", 10, 10)
+check("LRU promotes on access", "r22:10x10" in ov3._img_cache and "r23:10x10" not in ov3._img_cache, str(list(ov3._img_cache)))
+
+# ---------- 5. DPI helpers ----------
+ov4 = ow.WinOverlay.__new__(ow.WinOverlay)
+ov4.dpi = 1.5
+class Font:
+    def measure(self, t): return int(round(len(t) * 8 * 1.5))  # физические px
+    def metrics(self, name): return int(18 * 1.5)
+class Cv:
+    def __init__(self): self.kw = None
+    def create_text(self, *a, **kw): self.kw = kw
+ov4.canvas = Cv()
+ov4._text(10, 20, "hi", Font(), "#fff", width=100)
+check("_text width scaled to physical", ov4.canvas.kw["width"] == 150, str(ov4.canvas.kw))
+check("_lh converts to logical", abs(ov4._lh(Font()) - 18.0) < 1e-6, str(ov4._lh(Font())))
+check("_ms converts to logical", abs(ov4._ms(Font(), "abcd") - 32.0) < 1e-6, str(ov4._ms(Font(), "abcd")))
+# 20 chars * 12 logical px each = 240 logical > width 100 -> 3 lines
+check("_wrap_lines logical width", ov4._wrap_lines("x" * 20, Font(), 100) == 2, str(ov4._wrap_lines("x" * 20, Font(), 100)))
+
+# ---------- 6. click-through exstyle transitions ----------
+ow.IS_WIN = True
+state = {"ex": 0x00080000, "calls": []}
+ow._GetWindowLong = lambda h, idx: state["ex"]
+def fake_set(h, idx, val):
+    state["ex"] = val; state["calls"].append(val); return 0
+ow._SetWindowLong = fake_set
+sp_calls = []
+ow._SetWindowPos = lambda *a: sp_calls.append(a) or 1
+ov5 = ow.WinOverlay.__new__(ow.WinOverlay)
+ov5._hwnd = lambda: 123
+ov5._last_ex = None; ov5.search_active = False; ov5.mouse_mode = False
+ov5._set_click_through(True)
+check("through=True sets TRANSPARENT|NOACTIVATE|LAYERED|TOOLWINDOW",
+      (state["ex"] & ow.WS_EX_TRANSPARENT) and (state["ex"] & ow.WS_EX_NOACTIVATE)
+      and (state["ex"] & ow.WS_EX_LAYERED) and (state["ex"] & ow.WS_EX_TOOLWINDOW), hex(state["ex"]))
+n = len(state["calls"])
+ov5._set_click_through(True)
+check("repeat same state -> no SetWindowLongPtr call", len(state["calls"]) == n)
+ov5.mouse_mode = True; ov5._update_click_through()
+check("mouse_mode -> not transparent, NOACTIVATE kept", not (state["ex"] & ow.WS_EX_TRANSPARENT) and (state["ex"] & ow.WS_EX_NOACTIVATE), hex(state["ex"]))
+ov5.mouse_mode = False; ov5.search_active = True; ov5._update_click_through()
+check("search -> not transparent, NOACTIVATE cleared", not (state["ex"] & ow.WS_EX_TRANSPARENT) and not (state["ex"] & ow.WS_EX_NOACTIVATE), hex(state["ex"]))
+ov5.search_active = False; ov5._update_click_through()
+check("after search -> transparent + NOACTIVATE restored", (state["ex"] & ow.WS_EX_TRANSPARENT) and (state["ex"] & ow.WS_EX_NOACTIVATE), hex(state["ex"]))
+ov5._last_ex = None
+state["calls"].clear()
+ov5._set_click_through(False)
+check("SetWindowPos called with HWND_TOPMOST", sp_calls and sp_calls[-1][1] == -1 and sp_calls[-1][6] == (ow.SWP_NOMOVE | ow.SWP_NOSIZE | ow.SWP_NOACTIVATE), str(sp_calls[-1]) if sp_calls else "none")
+
+# ---------- 7. click hit test honours dpi ----------
+ov6 = ow.WinOverlay.__new__(ow.WinOverlay)
+ov6.dpi = 1.5; ov6.visible = True
+ov6.hits = [{"key": "k", "rect": (10, 10, 20, 20), "cmd": "toggle_images", "arg": None}]
+got = []
+ov6.handle_command = lambda req: got.append(req) or {"ok": True}
+class Ev: pass
+e = Ev(); e.x, e.y = int(15 * 1.5), int(15 * 1.5)
+ov6._on_click(e)
+check("_on_click maps physical->logical and dispatches", got == [{"cmd": "toggle_images"}], str(got))
+e2 = Ev(); e2.x, e2.y = 5, 5
+ov6._on_click(e2)
+check("_on_click outside -> ignored", len(got) == 1)
+
+# ---------- 8. poll cursor toggles lenticular click-through ----------
+ow.IS_WIN = True
+ov7 = ow.WinOverlay.__new__(ow.WinOverlay)
+ov7.dpi = 1.0; ov7.visible = True; ov7.mouse_mode = False; ov7.search_active = False
+ov7._ticks = 0
+ov7.hits = [{"key": "k", "rect": (10, 10, 20, 20), "cmd": "x", "arg": None}]
+ov7.hover = None
+class R:
+    def winfo_rootx(self): return 100
+    def winfo_rooty(self): return 50
+    def after(self, ms, fn): self.pending = (ms, fn)
+    def configure(self, **kw): pass
+ov7.root = R()
+cur = {"x": 500, "y": 500}
+ov7._cursor_logical = lambda: ((cur["x"] - 100) / ov7.dpi, (cur["y"] - 50) / ov7.dpi)
+seen = []
+ov7._set_click_through = lambda t: seen.append(t)
+ov7._set_hover = lambda k: setattr(ov7, "hover", k)
+ov7._poll_cursor()
+check("poll: cursor away -> through=True, hover None", seen[-1] is True and ov7.hover is None, str(seen))
+cur["x"], cur["y"] = 115, 65
+ov7._poll_cursor()
+check("poll: cursor over chip -> through=False, hover set", seen[-1] is False and ov7.hover == "k", f"{seen} {ov7.hover}")
+cur["x"], cur["y"] = 500, 500
+ov7._poll_cursor()
+check("poll: cursor leaves -> through=True again", seen[-1] is True and ov7.hover is None)
+ov7.mouse_mode = True
+cur["x"], cur["y"] = 115, 65
+ov7._poll_cursor()
+check("poll: mouse_mode -> poll doesn't touch click-through", len(seen) == 3, str(seen))
+
+print()
+print("RESULT:", "ALL PASS" if not fails else f"FAILED: {fails}")
+sys.exit(1 if fails else 0)

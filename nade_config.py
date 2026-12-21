@@ -2,15 +2,19 @@
 from __future__ import annotations
 
 import copy
+import io
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
+import zipfile
 from pathlib import Path
 
 
@@ -105,6 +109,8 @@ DEFAULT_LAYOUT = {
     "card_gap": 10,
     "thumb_width": 296,
     "show_images": True,
+    "side": "right",
+    "monitor": -1,
 }
 
 DEFAULT_TEXTS = {
@@ -119,6 +125,16 @@ DEFAULT_UPDATER = {
     "public_key": "",
 }
 
+DEFAULT_GSI = {
+    "enabled": False,
+    "port": 32123,
+    "token": "",
+    "auto_map": True,
+    "auto_side": True,
+    "sort_near": False,
+    "show_distance": True,
+}
+
 DEFAULT_CONFIG = {
     "version": 1,
     "keybinds": DEFAULT_BINDS,
@@ -126,6 +142,7 @@ DEFAULT_CONFIG = {
     "layout": DEFAULT_LAYOUT,
     "texts": DEFAULT_TEXTS,
     "updater": DEFAULT_UPDATER,
+    "gsi": DEFAULT_GSI,
 }
 
 
@@ -197,6 +214,8 @@ def normalize_config(cfg: dict) -> dict:
         "card_gap": int(clamp(lay.get("card_gap"), 4, 24, 10)),
         "thumb_width": int(clamp(lay.get("thumb_width"), 180, 460, 296)),
         "show_images": bool(lay.get("show_images", True)),
+        "side": "left" if str(lay.get("side") or "right").strip().lower() == "left" else "right",
+        "monitor": int(clamp(lay.get("monitor"), -1, 7, -1)),
     }
     # texts
     tx = c.get("texts") or {}
@@ -211,6 +230,18 @@ def normalize_config(cfg: dict) -> dict:
         "auto_check": bool(up.get("auto_check", False)),
         "channel": str(up.get("channel") or "stable").strip()[:40] or "stable",
         "public_key": str(up.get("public_key") or "").strip()[:200],
+    }
+    # gsi (авторежим CS2)
+    gs = c.get("gsi") if isinstance(c.get("gsi"), dict) else {}
+    token = re.sub(r"[^A-Za-z0-9_-]", "", str(gs.get("token") or ""))[:64]
+    c["gsi"] = {
+        "enabled": bool(gs.get("enabled", False)),
+        "port": int(clamp(gs.get("port"), 1024, 65535, 32123)),
+        "token": token,
+        "auto_map": bool(gs.get("auto_map", True)),
+        "auto_side": bool(gs.get("auto_side", True)),
+        "sort_near": bool(gs.get("sort_near", False)),
+        "show_distance": bool(gs.get("show_distance", True)),
     }
     c["version"] = 1
     return c
@@ -448,6 +479,356 @@ def reload_sway(swaymsg: str | None = None) -> tuple[bool, str]:
         return False, (r.stderr or r.stdout or f"код {r.returncode}").strip()
     except Exception as e:  # noqa: BLE001
         return False, f"swaymsg reload: {e!r}"
+
+
+def read_sway_bindings(max_depth: int = 3) -> list[dict]:
+    """Читает bindsym/bindcode из ~/.config/sway/config и include-файлов.
+    Собственный nade-sheet.conf пропускается, чтобы не считать конфликтом сам проект."""
+    root = default_sway_config_path()
+    try:
+        own_res = default_sway_conf_path().resolve()
+    except OSError:
+        own_res = default_sway_conf_path()
+    out: list[dict] = []
+    seen: set[str] = set()
+    variables: dict[str, str] = {}
+    stack: list[tuple[Path, int]] = [(root, 0)]
+    while stack:
+        path, depth = stack.pop()
+        try:
+            res = path.resolve()
+        except OSError:
+            res = path
+        if res == own_res or str(res) in seen:
+            continue
+        seen.add(str(res))
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for lineno, raw in enumerate(text.splitlines(), 1):
+            s = raw.strip()
+            if not s or s.startswith("#"):
+                continue
+            try:
+                toks = shlex.split(s, comments=True)
+            except ValueError:
+                toks = s.split()
+            if not toks:
+                continue
+            if toks[0] == "set" and len(toks) >= 3 and toks[1].startswith("$"):
+                variables[toks[1]] = toks[2]
+                continue
+            if toks[0] == "include" and len(toks) >= 2 and depth < max_depth:
+                target = toks[1]
+                target = re.sub(r"\$([A-Za-z0-9_]+)",
+                                lambda m: variables.get("$" + m.group(1), m.group(0)), target)
+                tp = Path(target).expanduser()
+                if not tp.is_absolute():
+                    tp = path.parent / tp
+                stack.append((tp, depth + 1))
+                continue
+            if toks[0] not in ("bindsym", "bindcode"):
+                continue
+            rest = [t for t in toks[1:] if not t.startswith("--")]
+            if len(rest) < 2:
+                continue
+            combo = re.sub(r"\$([A-Za-z0-9_]+)",
+                           lambda m: variables.get("$" + m.group(1), m.group(0)), rest[0])
+            out.append({"combo": combo, "command": " ".join(rest[1:]),
+                        "path": str(path), "line": lineno})
+    return out
+
+
+def sway_conflicts(bindings: dict | None = None) -> list[dict]:
+    """Возвращает бинды CS2 Nade Sheet, которые уже заняты в конфиге Sway."""
+    if os.name == "nt" or os.environ.get("NADE_SHEET_SKIP_SWAY") == "1":
+        return []
+    kb = bindings or load_config().get("keybinds") or {}
+    by_norm: dict[str, str] = {}
+    for aid, val in kb.items():
+        norm = normalize_binding(val)
+        if norm and aid in ACTION_BY_ID:
+            by_norm[norm.lower()] = aid
+    if not by_norm:
+        return []
+    out: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for ent in read_sway_bindings():
+        norm = normalize_binding(ent.get("combo") or "")
+        if not norm:
+            continue
+        aid = by_norm.get(norm.lower())
+        if not aid:
+            continue
+        key = (aid, ent["combo"])
+        if key in seen:
+            continue
+        seen.add(key)
+        a = ACTION_BY_ID[aid]
+        out.append({
+            "action": aid,
+            "label": a["label"],
+            "binding": norm,
+            "combo": ent["combo"],
+            "path": ent["path"],
+            "line": ent["line"],
+            "command": ent["command"],
+        })
+    return out
+
+
+# --------------------------------------------------------- profile export/import
+PROFILE_VERSION = 1
+PROFILE_MAX_BYTES = 256 * 1024 * 1024
+PROFILE_MAX_FILE = 25 * 1024 * 1024
+PROFILE_MAX_ENTRIES = 4000
+
+
+def _write_json_atomic(path: Path, obj) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _read_json_soft(path: Path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return default
+
+
+def _known_map_by_id(extra_customs: list[dict] | None = None) -> dict[str, str]:
+    out: dict[str, str] = {}
+    raw = _read_json_soft(DATA_PATH, {})
+    for r in (raw.get("lineups") if isinstance(raw, dict) else []) or []:
+        if isinstance(r, dict) and r.get("id") and r.get("map"):
+            out[str(r["id"])] = str(r["map"])
+    for r in load_custom_lineups():
+        out[r["id"]] = r["map"]
+    for r in (extra_customs or []):
+        out[r["id"]] = r["map"]
+    return out
+
+
+def _normalize_fav_map(raw, map_by_id: dict[str, str] | None = None) -> dict[str, list[str]]:
+    out: dict[str, set[str]] = {}
+    if isinstance(raw, dict):
+        for m, ids in raw.items():
+            if not isinstance(ids, list):
+                continue
+            ms = str(m)[:60]
+            for i in ids:
+                if not isinstance(i, str):
+                    continue
+                if map_by_id is not None and i not in map_by_id:
+                    continue
+                if map_by_id is not None and map_by_id.get(i) != ms:
+                    continue
+                out.setdefault(ms, set()).add(i)
+    elif isinstance(raw, list) and map_by_id is not None:
+        for i in raw:
+            if isinstance(i, str) and i in map_by_id:
+                out.setdefault(map_by_id[i], set()).add(i)
+    return {m: sorted(ids)[:5000] for m, ids in out.items() if ids}
+
+
+def build_profile_zip() -> bytes:
+    """Собирает профиль (настройки, избранное, свои раскидки и их картинки) в zip."""
+    cfg = load_config()
+    favs = _read_json_soft(FAV_PATH, {})
+    customs = load_custom_lineups()
+    images: list[str] = []
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        profile = {
+            "format": "cs2-nade-sheet-profile",
+            "version": PROFILE_VERSION,
+            "appVersion": APP_VERSION,
+            "exportedAt": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "config": cfg,
+            "favorites": favs,
+            "custom_lineups": customs,
+        }
+        zf.writestr("profile.json", json.dumps(profile, ensure_ascii=False, indent=2) + "\n")
+        for r in customs:
+            rid = r.get("id") or ""
+            if not re.fullmatch(r"custom_[A-Za-z0-9_-]+", rid):
+                continue
+            img = custom_image_path(rid)
+            try:
+                if img.is_file():
+                    zf.write(img, f"img/{rid}.jpg")
+                    images.append(rid)
+            except OSError:
+                pass
+    return buf.getvalue()
+
+
+def _backup_user_data(tag: str = "import") -> str | None:
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    dst = DATA_DIR / f"backup-{tag}-{stamp}"
+    n = 1
+    while dst.exists():
+        n += 1
+        dst = DATA_DIR / f"backup-{tag}-{stamp}-{n}"
+    copied = 0
+    try:
+        dst.mkdir(parents=True, exist_ok=True)
+        for src in (CONFIG_PATH, FAV_PATH, CUSTOM_PATH):
+            if src.is_file():
+                shutil.copy2(src, dst / src.name)
+                copied += 1
+        if IMG_DIR.is_dir():
+            img_dst = dst / "img"
+            for p in IMG_DIR.glob("custom_*"):
+                if p.is_file():
+                    img_dst.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(p, img_dst / p.name)
+                    copied += 1
+    except OSError:
+        return None
+    return str(dst) if copied else None
+
+
+def import_profile_bytes(data: bytes, mode: str = "merge") -> dict:
+    """Импортирует zip профиля. mode: 'merge' (добавить к текущему) или 'replace'."""
+    mode = "replace" if str(mode or "").strip().lower() == "replace" else "merge"
+    if not isinstance(data, (bytes, bytearray)) or not data:
+        return {"ok": False, "error": "пустой файл профиля"}
+    if len(data) > PROFILE_MAX_BYTES:
+        return {"ok": False, "error": "файл профиля больше 256 МБ"}
+    notes: list[str] = []
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        return {"ok": False, "error": "это не zip-архив профиля CS2 Nade Sheet"}
+    with zf:
+        infos = zf.infolist()
+        if len(infos) > PROFILE_MAX_ENTRIES:
+            return {"ok": False, "error": "слишком много файлов в архиве"}
+        total = 0
+        for inf in infos:
+            name = inf.filename
+            if name.startswith("/") or "\\" in name or ".." in name.split("/"):
+                return {"ok": False, "error": f"недопустимый путь в архиве: {name}"}
+            if inf.file_size > PROFILE_MAX_FILE:
+                return {"ok": False, "error": f"файл слишком большой: {name}"}
+            total += inf.file_size
+            if total > PROFILE_MAX_BYTES:
+                return {"ok": False, "error": "распакованный профиль больше 256 МБ"}
+        try:
+            profile = json.loads(zf.read("profile.json").decode("utf-8"))
+        except Exception:  # noqa: BLE001
+            return {"ok": False, "error": "в архиве нет profile.json"}
+        if not isinstance(profile, dict) or profile.get("format") != "cs2-nade-sheet-profile":
+            return {"ok": False, "error": "архив не является профилем CS2 Nade Sheet"}
+        if int(profile.get("version") or 0) > PROFILE_VERSION:
+            return {"ok": False, "error": "профиль создан более новой версией приложения"}
+
+        incoming_cfg = normalize_config(profile.get("config") if isinstance(profile.get("config"), dict) else {})
+        incoming_customs: list[dict] = []
+        used: set[str] = set()
+        raw_customs = profile.get("custom_lineups")
+        if isinstance(raw_customs, dict):
+            raw_customs = raw_customs.get("lineups")
+        if isinstance(raw_customs, list):
+            for it in raw_customs[:2000]:
+                if not isinstance(it, dict):
+                    continue
+                r = normalize_custom_lineup(it, it)
+                if r["id"] in used:
+                    r["id"] = "custom_" + uuid.uuid4().hex[:12]
+                used.add(r["id"])
+                incoming_customs.append(r)
+        incoming_ids = {r["id"] for r in incoming_customs}
+        map_by_id = _known_map_by_id(incoming_customs)
+        incoming_favs = _normalize_fav_map(profile.get("favorites"), map_by_id)
+
+        images: dict[str, bytes] = {}
+        for inf in infos:
+            if not inf.filename.startswith("img/"):
+                continue
+            m = re.fullmatch(r"img/(custom_[A-Za-z0-9_-]+)\.(jpg|jpeg|png|webp|gif)", inf.filename, re.I)
+            if not m or m.group(1) not in incoming_ids:
+                continue
+            try:
+                images[m.group(1)] = zf.read(inf)
+            except Exception:  # noqa: BLE001
+                notes.append(f"не удалось прочитать картинку {inf.filename}")
+
+    backup = _backup_user_data("import")
+    if backup:
+        notes.append(f"Резервная копия текущих данных: {backup}")
+
+    # Настройки
+    if mode == "replace":
+        save_config(incoming_cfg)
+    # Избранное
+    cur_favs = _normalize_fav_map(_read_json_soft(FAV_PATH, {}))
+    if mode == "replace":
+        new_favs = incoming_favs
+    else:
+        merged = {m: set(ids) for m, ids in cur_favs.items()}
+        for m, ids in incoming_favs.items():
+            merged.setdefault(m, set()).update(ids)
+        new_favs = {m: sorted(ids) for m, ids in merged.items() if ids}
+    _write_json_atomic(FAV_PATH, new_favs)
+
+    # Свои раскидки
+    if mode == "replace":
+        new_customs = incoming_customs
+    else:
+        by_id = {r["id"]: r for r in load_custom_lineups()}
+        order = [r["id"] for r in load_custom_lineups()]
+        for r in incoming_customs:
+            if r["id"] not in by_id:
+                order.append(r["id"])
+            by_id[r["id"]] = r
+        new_customs = [by_id[i] for i in order if i in by_id]
+    save_custom_lineups(new_customs)
+
+    # Картинки
+    if mode == "replace":
+        keep_ids = {r["id"] for r in new_customs}
+        try:
+            for p in IMG_DIR.glob("custom_*"):
+                if p.is_file() and p.stem not in keep_ids:
+                    p.unlink()
+        except OSError:
+            pass
+    saved_images = 0
+    tmp_dir = Path(os.environ.get("TEMP") or os.environ.get("TMP") or tempfile.gettempdir())
+    for rid, raw in images.items():
+        try:
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            tmp = tmp_dir / f"{rid}_profile_{secrets_token()}.bin"
+            tmp.write_bytes(raw)
+            import_custom_image(str(tmp), rid)
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            saved_images += 1
+        except Exception as e:  # noqa: BLE001
+            notes.append(f"картинка {rid} не импортирована: {e}")
+
+    return {
+        "ok": True,
+        "mode": mode,
+        "config": mode == "replace",
+        "favorites": sum(len(v) for v in new_favs.values()),
+        "customCount": len(new_customs),
+        "images": saved_images,
+        "backup": backup,
+        "notes": notes,
+    }
+
+
+def secrets_token() -> str:
+    import secrets
+    return secrets.token_hex(4)
 
 
 # ---------------------------------------------------------- custom lineups

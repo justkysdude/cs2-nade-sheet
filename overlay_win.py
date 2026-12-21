@@ -28,6 +28,7 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 os.environ.setdefault("NADE_SHEET_HOME", str(BASE_DIR))
 import nade_config as ncfg  # noqa: E402
+import gsi as gsimod  # noqa: E402
 
 try:
     import tkinter as tk
@@ -198,6 +199,43 @@ def search_norm(text: str) -> str:
     return " ".join(re.sub(r"[^\w]+", " ", text).split())
 
 
+def _enum_monitor_rects() -> list[dict]:
+    """Список мониторов Windows в физических пикселях (рабочая область)."""
+    if not IS_WIN:
+        return []
+    try:
+        class RECT(ctypes.Structure):
+            _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                        ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", RECT),
+                        ("rcWork", RECT), ("dwFlags", wintypes.DWORD)]
+
+        out: list[dict] = []
+        proc_t = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
+                                    ctypes.POINTER(RECT), ctypes.c_void_p)
+
+        def _cb(hmon, hdc, lprc, data):
+            mi = MONITORINFO()
+            mi.cbSize = ctypes.sizeof(MONITORINFO)
+            try:
+                if user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                    r = mi.rcWork
+                    out.append({"x": int(r.left), "y": int(r.top),
+                                "w": int(r.right - r.left), "h": int(r.bottom - r.top),
+                                "primary": bool(mi.dwFlags & 1)})
+            except Exception:  # noqa: BLE001
+                pass
+            return 1
+
+        user32.EnumDisplayMonitors(None, None, proc_t(_cb), 0)
+        out.sort(key=lambda m: (m["x"], m["y"]))
+        return out
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def _state_path() -> str:
     rt = os.environ.get("XDG_RUNTIME_DIR") or os.environ.get("TEMP") or os.environ.get("TMP") or "."
     return os.path.join(rt, "cs2-nade-sheet.state.json")
@@ -253,6 +291,14 @@ class WinOverlay:
         self._ticks = 0
         self._ipc = None
         self._ipc_thread = None
+        self._gsi = None
+        self._gsi_state = None
+        self._gsi_pos = None
+        self._gsi_pos_key = None
+        self._gsi_error = ""
+        self._gsi_map_slug = ""
+        self._gsi_queue: "queue.Queue[dict]" = queue.Queue()
+        self.panel_side = "right"
         self._load_data()
         self._load_favorites()
         self._load_state()
@@ -411,15 +457,35 @@ class WinOverlay:
     def _apply_geometry(self):
         lay = self.cfg["layout"]
         d = self.dpi
-        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
         margin = int(round(lay["margin"] * d))
+        side = "left" if lay.get("side") == "left" else "right"
+        self.panel_side = side
+        # Выбор монитора: 0..N-1 из конфига; -1 или недоступный → основной.
+        mons = _enum_monitor_rects()
+        rect = None
+        if mons:
+            try:
+                want = int(lay.get("monitor", -1))
+            except (TypeError, ValueError):
+                want = -1
+            if 0 <= want < len(mons):
+                rect = mons[want]
+            else:
+                primary = next((m for m in mons if m.get("primary")), None)
+                rect = primary or mons[0]
+        if rect is not None:
+            sw, sh = rect["w"], rect["h"]
+            ox, oy = rect["x"], rect["y"]
+        else:
+            sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+            ox, oy = 0, 0
         # Не даём панели стать шире/выше логического экрана (маленькие экраны с
         # масштабом 150–200 %): иначе футер и карточки уезжают за край.
         self.panel_w = min(int(lay["panel_width"]), max(420, int((sw - 2 * margin) / d)))
         self.panel_h = max(360, int((sh - 2 * margin) / d))
         pw, ph = int(round(self.panel_w * d)), int(round(self.panel_h * d))
-        x = sw - pw - margin
-        y = margin
+        x = (ox + margin) if side == "left" else (ox + sw - pw - margin)
+        y = oy + margin
         self.root.geometry(f"{pw}x{ph}+{x}+{y}")
         self.canvas.configure(width=pw, height=ph)
         try:
@@ -532,6 +598,7 @@ class WinOverlay:
         включения режима мыши, а остальные клики уходят в игру. Заодно hover и
         периодический topmost."""
         try:
+            self._drain_gsi_queue()
             if IS_WIN and self.visible:
                 self._ticks += 1
                 if not self.mouse_mode and not self.search_active:
@@ -779,6 +846,119 @@ class WinOverlay:
             return {"ok": False, "error": "timeout"}
         return box.get("resp", {"ok": False, "error": "no response"})
 
+    # ------------------------------------------------------------------ GSI
+    def _gsi_status(self) -> dict:
+        st = getattr(self, "_gsi_state", None) or {}
+        srv = getattr(self, "_gsi", None)
+        return {
+            "enabled": bool((self.cfg.get("gsi") or {}).get("enabled")),
+            "listening": bool(srv is not None and getattr(srv, "httpd", None) is not None),
+            "connected": bool(srv is not None and srv.connected()),
+            "error": getattr(self, "_gsi_error", ""),
+            "mapRaw": st.get("map_raw", ""),
+            "mapSlug": st.get("map_slug", ""),
+            "team": st.get("team", ""),
+            "phase": st.get("phase", ""),
+            "hasPosition": bool(getattr(self, "_gsi_pos", None)),
+        }
+
+    def _start_gsi(self) -> None:
+        old = getattr(self, "_gsi", None)
+        if old is not None:
+            try:
+                old.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            self._gsi = None
+        self._gsi_error = ""
+        g = self.cfg.get("gsi") or {}
+        if not g.get("enabled"):
+            return
+        srv = gsimod.GSIServer(port=int(g.get("port") or gsimod.DEFAULT_GSI_PORT),
+                               token=str(g.get("token") or ""),
+                               on_update=self._on_gsi_update)
+        ok, err = srv.start()
+        if ok:
+            self._gsi = srv
+        else:
+            self._gsi_error = err
+            _log_error("overlay-error.log", f"gsi: {err}")
+
+    def _on_gsi_update(self, state: dict) -> None:
+        # Вызывается из HTTP-потока GSI: кладём состояние в очередь, а в Tk
+        # его забирает _poll_cursor (трогать Tk из чужого потока небезопасно).
+        try:
+            self._gsi_queue.put(dict(state))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _drain_gsi_queue(self) -> None:
+        q = getattr(self, "_gsi_queue", None)
+        if q is None:
+            return
+        latest = None
+        try:
+            while True:
+                latest = q.get_nowait()
+        except queue.Empty:
+            pass
+        except Exception:  # noqa: BLE001
+            return
+        if latest is not None:
+            self._apply_gsi_update(latest)
+
+    def _sync_gsi_pos(self) -> None:
+        st = getattr(self, "_gsi_state", None) or {}
+        self._gsi_map_slug = st.get("map_slug") or ""
+        self._gsi_pos = st.get("position") if self._gsi_map_slug == self.map_slug else None
+
+    def _distance_text(self, r: dict) -> str:
+        g = self.cfg.get("gsi") or {}
+        if not g.get("show_distance"):
+            return ""
+        pos = getattr(self, "_gsi_pos", None)
+        if not pos or getattr(self, "_gsi_map_slug", "") != self.map_slug:
+            return ""
+        if r.get("map") != self.map_slug:
+            return ""
+        return gsimod.format_distance(r.get("setpos") or "", pos)
+
+    def _apply_gsi_update(self, state: dict) -> bool:
+        self._gsi_state = dict(state)
+        g = self.cfg.get("gsi") or {}
+        self._sync_gsi_pos()
+        changed = False
+        if g.get("auto_map"):
+            slug = state.get("map_slug") or ""
+            slugs = {m["slug"] for m in self.maps}
+            if slug in slugs and slug != self.map_slug:
+                self.map_slug = slug
+                self._after_map_change()
+                self._sync_gsi_pos()
+                changed = True
+        if g.get("auto_side"):
+            team = state.get("team") or ""
+            if team in ("t", "ct") and self.side != team:
+                self.side = team
+                if self.gtype != "all" and self._count(self.map_slug, self.side, self.gtype) == 0:
+                    self.gtype = "all"
+                self.page = 0
+                changed = True
+        pos = getattr(self, "_gsi_pos", None) or {}
+        # Порог ~1.6 м (64 юнита): не перерисовываем панель на каждый шаг игрока.
+        pos_key = (self._gsi_map_slug, round(float(pos.get("x", 0)) / 64.0),
+                   round(float(pos.get("y", 0)) / 64.0),
+                   round(float(pos.get("z", 0)) / 64.0)) if pos else None
+        pos_changed = pos_key != getattr(self, "_gsi_pos_key", None)
+        self._gsi_pos_key = pos_key
+        if changed or (pos_changed and (g.get("show_distance") or g.get("sort_near"))):
+            self._card_cache.clear()
+            self._validate()
+            if changed:
+                self._save_state()
+            self.render()
+        return False
+
     # ------------------------------------------------------------ filtering
     def _fav_ids(self):
         return self.favorites.get(self.map_slug, set())
@@ -812,6 +992,13 @@ class WinOverlay:
             if toks and not all(t in self._blob.get(r["id"], "") for t in toks):
                 continue
             out.append(r)
+        g = self.cfg.get("gsi") or {}
+        pos = getattr(self, "_gsi_pos", None)
+        if g.get("sort_near") and pos and getattr(self, "_gsi_map_slug", "") == self.map_slug:
+            def _key(r):
+                d = gsimod.distance_units(r.get("setpos") or "", pos)
+                return (d is None, d if d is not None else 1e18)
+            out.sort(key=_key)
         return out
 
     def _validate(self):
@@ -853,6 +1040,8 @@ class WinOverlay:
                 "favOnly": self.fav_only, "favCount": len(self._fav_ids()),
                 "favIds": sorted(self._fav_ids()), "query": self.query,
                 "searchActive": self.search_active, "helpOpen": self.help_open,
+                "panelSide": "left" if self.cfg["layout"].get("side") == "left" else "right",
+                "gsi": self._gsi_status(),
                 "version": ncfg.APP_VERSION,
                 "customCount": sum(1 for r in self.lineups if r.get("custom")),
                 "lineupsTotal": self.total, "maps": [m["slug"] for m in self.maps],
@@ -862,13 +1051,18 @@ class WinOverlay:
         cmd = str(req.get("cmd") or "").strip()
         arg = req.get("arg")
         if self.search_active and cmd not in ("status", "ping", "open_search", "close_search",
-                                               "toggle_search", "set_query", "clear_search", "set_favorite"):
+                                               "toggle_search", "set_query", "clear_search",
+                                               "set_favorite", "gsi_reload"):
             self._close_search(render=False)
         if self.help_open and cmd not in ("status", "ping", "toggle_help", "open_help",
                                            "close_help", "set_help", "open_studio",
                                            "reload", "hide", "toggle"):
             self.help_open = False
         if cmd in ("status", "ping"):
+            return self.status()
+        if cmd == "gsi_reload":
+            self._start_gsi()
+            self._sync_gsi_pos()
             return self.status()
         if cmd == "reload":
             self.reload_all()
@@ -1161,6 +1355,8 @@ class WinOverlay:
         self.root.configure(bg=self.cfg["theme"]["bg"])
         self.entry.configure(bg=self.cfg["theme"]["console_bg"], fg=self.cfg["theme"]["text"],
                              insertbackground=self.cfg["theme"]["accent"], font=self.f_sub)
+        self._start_gsi()
+        self._sync_gsi_pos()
 
     def reload_all(self):
         keep = (self.map_slug, self.gtype, self.side, self.page)
@@ -1289,8 +1485,9 @@ class WinOverlay:
 
     def _card_metrics(self, r):
         cache = getattr(self, "_card_cache", None)
+        dist_txt = self._distance_text(r)
         ckey = (r.get("id"), bool(self.images), self.panel_w, self.dpi,
-                round(float(getattr(self, "scale", 1.0)), 3))
+                round(float(getattr(self, "scale", 1.0)), 3), dist_txt)
         if cache is not None:
             hit = cache.get(ckey)
             if hit is not None:
@@ -1316,6 +1513,8 @@ class WinOverlay:
             bits.append(f"воздух {r['airTime']:g} с")
         if r.get("youtube"):
             bits.append("видео: youtu.be/" + r["youtube"])
+        if dist_txt:
+            bits.append(dist_txt)
         meta = "  ·  ".join(bits)
         console = (r.get("console") or "").strip()
         if console and not console.startswith("setpos"):
@@ -1887,6 +2086,12 @@ class WinOverlay:
 
     def quit(self):
         try:
+            if getattr(self, "_gsi", None) is not None:
+                self._gsi.stop()
+                self._gsi = None
+        except Exception:  # noqa: BLE001
+            pass
+        try:
             self._ipc = None
             if IS_WIN and getattr(self, "_hook", None):
                 _UnhookWindowsHookEx(self._hook)
@@ -1913,6 +2118,12 @@ def main() -> int:
         print("Не найден tkinter (установи Python для Windows с официального сайта).", file=sys.stderr)
         return 2
     try:
+        # Защита от второго экземпляра: если оверлей уже запущен, не запускаем
+        # второй, а показываем существующий (или просто выходим при --hidden).
+        existing = ncfg.overlay_request(
+            {"cmd": "ping" if "--hidden" in sys.argv[1:] else "show"}, timeout=0.5)
+        if existing.get("ok"):
+            return 0
         ov = WinOverlay()
         ov.run()
     except Exception:  # noqa: BLE001

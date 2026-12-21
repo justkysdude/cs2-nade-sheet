@@ -33,6 +33,7 @@ if str(BASE_DIR) not in sys.path:
 os.environ.setdefault("NADE_SHEET_HOME", str(BASE_DIR))
 
 import nade_config as ncfg  # noqa: E402
+import gsi as gsimod  # noqa: E402
 import updater  # noqa: E402
 
 # В Windows .exe/pythonw без консоли stdout/stderr могут быть None, а в
@@ -158,6 +159,23 @@ def _backups() -> list[dict]:
     return out
 
 
+def _gsi_dirs() -> list[str]:
+    try:
+        return [str(p) for p in gsimod.find_cs2_gsi_dirs()]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _gsi_installed(dirs: list[str]) -> bool:
+    for d in dirs:
+        try:
+            if (Path(d) / gsimod.CFG_NAME).is_file():
+                return True
+        except OSError:
+            pass
+    return False
+
+
 def api_state() -> dict:
     cfg = ncfg.load_config()
     actions = []
@@ -171,18 +189,33 @@ def api_state() -> dict:
     customs = ncfg.load_custom_lineups()
     for r in customs:
         r["hasImage"] = ncfg.custom_image_path(r["id"]).is_file()
+    gs = cfg["gsi"]
+    gsi_dirs = _gsi_dirs()
+    try:
+        conflicts = ncfg.sway_conflicts(cfg["keybinds"])
+    except Exception:  # noqa: BLE001
+        conflicts = []
     return {
         "ok": True,
         "version": ncfg.APP_VERSION,
         "platform": updater.platform_key(),
         "isWindows": os.name == "nt",
         "frozen": bool(getattr(sys, "frozen", False)),
+        "firstRun": not ncfg.CONFIG_PATH.exists(),
         "configPath": str(ncfg.CONFIG_PATH),
+        "dataDir": str(ncfg.DATA_DIR),
         "config": cfg,
         "actions": actions,
+        "bindConflicts": conflicts,
         "maps": _maps_for_studio(),
         "customs": customs,
         "overlay": overlay,
+        "gsi": {
+            "cfgDirs": gsi_dirs,
+            "installed": _gsi_installed(gsi_dirs),
+            "cfgPreview": gsimod.render_gsi_cfg(gs["port"], gs["token"] or ""),
+            "status": overlay.get("gsi") if isinstance(overlay.get("gsi"), dict) else None,
+        },
         "updateState": updater.read_update_state(),
         "backups": _backups(),
         "job": JOB.snapshot(),
@@ -221,6 +254,15 @@ def api_save_binds(payload: dict) -> tuple[int, dict]:
             notes.append(f"include в конфиг Sway не добавлен: {e}")
         ok_r, msg_r = ncfg.reload_sway()
         notes.append("Sway: " + (("перечитан — " + msg_r) if ok_r else ("не перечитан — " + msg_r)))
+    if os.name != "nt" and os.environ.get("NADE_SHEET_SKIP_SWAY") != "1":
+        try:
+            conflicts = ncfg.sway_conflicts(cfg["keybinds"])
+            if conflicts:
+                notes.append("⚠ Конфликты с биндами Sway: " + "; ".join(
+                    f"{c['label']} ({c['binding']}) — {Path(c['path']).name}:{c['line']}"
+                    for c in conflicts[:6]) + (" …" if len(conflicts) > 6 else ""))
+        except Exception:  # noqa: BLE001
+            pass
     ov = ncfg.overlay_request({"cmd": "reload"}, timeout=2.0)
     if ov.get("ok"):
         notes.append("Оверлей перечитал конфиг")
@@ -240,6 +282,79 @@ def api_save_appearance(payload: dict) -> tuple[int, dict]:
     note = ("Оверлей перечитал оформление" if ov.get("ok")
             else "Оверлей сейчас не запущен — оформление применится при запуске")
     return 200, {"ok": True, "notes": [note], "state": api_state()}
+
+
+def api_save_gsi(payload: dict) -> tuple[int, dict]:
+    cfg = ncfg.load_config()
+    g = cfg["gsi"]
+    for key in ("enabled", "auto_map", "auto_side", "sort_near", "show_distance"):
+        if key in payload:
+            g[key] = bool(payload.get(key))
+    if "port" in payload:
+        g["port"] = payload.get("port")
+    if "token" in payload:
+        g["token"] = str(payload.get("token") or "").strip()
+    if g.get("enabled") and not g.get("token"):
+        g["token"] = secrets.token_hex(16)
+    cfg["gsi"] = g
+    cfg = ncfg.save_config(cfg)
+    ov = ncfg.overlay_request({"cmd": "gsi_reload"}, timeout=2.0)
+    notes = ["Настройки авторежима сохранены."]
+    if ov.get("ok"):
+        notes.append("Оверлей перечитал настройки GSI")
+    else:
+        notes.append("Оверлей сейчас не запущен — авторежим включится при его запуске")
+    if cfg["gsi"]["enabled"] and not cfg["gsi"]["auto_map"] and not cfg["gsi"]["auto_side"] and not cfg["gsi"]["sort_near"]:
+        notes.append("Авторежим включён, но все действия выключены — включи хотя бы одно.")
+    return 200, {"ok": True, "notes": notes, "state": api_state()}
+
+
+def api_gsi_install(payload: dict) -> tuple[int, dict]:
+    cfg = ncfg.load_config()
+    g = cfg["gsi"]
+    if not g.get("token"):
+        g["token"] = secrets.token_hex(16)
+        cfg["gsi"] = g
+        cfg = ncfg.save_config(cfg)
+        try:
+            ncfg.overlay_request({"cmd": "gsi_reload"}, timeout=1.5)
+        except Exception:  # noqa: BLE001
+            pass
+    cfg_dir = str(payload.get("cfg_dir") or "").strip() or None
+    res = gsimod.install_gsi_cfg(cfg_dir, port=g["port"], token=g["token"])
+    if not res.get("ok"):
+        return 400, {"ok": False, "error": res.get("error") or "не удалось установить конфиг GSI",
+                     "state": api_state()}
+    notes = [f"Конфиг GSI записан: {res['path']}",
+             "Перезапусти CS2 (или смени карту), чтобы игра подхватила конфиг."]
+    return 200, {"ok": True, "path": res["path"], "notes": notes, "state": api_state()}
+
+
+def api_gsi_remove(payload: dict) -> tuple[int, dict]:
+    cfg_dir = str(payload.get("cfg_dir") or "").strip() or None
+    res = gsimod.remove_gsi_cfg(cfg_dir)
+    if res.get("removed"):
+        note = "Удалён конфиг GSI: " + ", ".join(res["removed"])
+    else:
+        note = "Файл конфига GSI не найден"
+    if res.get("error") and not res.get("removed"):
+        return 400, {"ok": False, "error": res["error"], "state": api_state()}
+    return 200, {"ok": True, "notes": [note], "state": api_state()}
+
+
+def api_profile_import(mode: str, data: bytes) -> tuple[int, dict]:
+    res = ncfg.import_profile_bytes(data, mode=mode)
+    if not res.get("ok"):
+        return 400, {"ok": False, "error": res.get("error") or "не удалось импортировать профиль",
+                     "state": api_state()}
+    ov = ncfg.overlay_request({"cmd": "reload"}, timeout=2.0)
+    notes = [f"Профиль импортирован ({'замена' if res['mode'] == 'replace' else 'объединение'}): "
+             f"избранное — {res['favorites']}, своих раскидок — {res['customCount']}, "
+             f"картинок — {res['images']}."]
+    notes += res.get("notes") or []
+    notes.append("Оверлей перечитал данные" if ov.get("ok")
+                 else "Оверлей не запущен — данные появятся при запуске")
+    return 200, {"ok": True, "result": res, "notes": notes, "state": api_state()}
 
 
 def api_reset(payload: dict) -> tuple[int, dict]:
@@ -418,7 +533,7 @@ def api_overlay(payload: dict) -> tuple[int, dict]:
     allowed = {"status", "toggle", "show", "hide", "reload", "toggle_help", "open_help",
                "close_help", "open_studio", "next_map", "prev_map", "next_type",
                "next_page", "prev_page", "next_side", "toggle_mouse", "toggle_images",
-               "toggle_search", "toggle_fav_only"}
+               "toggle_search", "toggle_fav_only", "gsi_reload"}
     if cmd not in allowed:
         return 400, {"ok": False, "error": "неизвестная команда оверлея"}
     resp = ncfg.overlay_request({"cmd": cmd}, timeout=2.0)
@@ -657,6 +772,17 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(200, api_state())
                 if path == "/api/updater/job":
                     return self._json(200, {"ok": True, "job": JOB.snapshot()})
+                if path == "/api/profile/export":
+                    data = ncfg.build_profile_zip()
+                    fname = "cs2-nade-sheet-profile-" + time.strftime("%Y%m%d-%H%M%S") + ".zip"
+                    return self._send(200, data, "application/zip",
+                                      {"Content-Disposition": f'attachment; filename="{fname}"'})
+                if path == "/api/gsi/cfg":
+                    g = ncfg.load_config()["gsi"]
+                    text = gsimod.render_gsi_cfg(g["port"], g["token"] or "")
+                    return self._send(200, text.encode("utf-8"), "text/plain; charset=utf-8",
+                                      {"Content-Disposition":
+                                       f'attachment; filename="{gsimod.CFG_NAME}"'})
                 if path == "/api/custom/image":
                     q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                     rid = (q.get("id") or [""])[0]
@@ -677,6 +803,22 @@ class Handler(BaseHTTPRequestHandler):
         if not self._token_ok():
             return self._json(403, {"ok": False, "error": "нужен токен сессии"})
         path = urllib.parse.urlparse(self.path).path
+        if path == "/api/profile/import":
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = 0
+            if n <= 0 or n > ncfg.PROFILE_MAX_BYTES:
+                return self._json(413, {"ok": False, "error": "пустой или слишком большой файл профиля"})
+            raw = self.rfile.read(n)
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            mode = (q.get("mode") or ["merge"])[0]
+            try:
+                code, obj = api_profile_import(mode, raw)
+            except Exception as e:  # noqa: BLE001
+                code, obj = 500, {"ok": False, "error": str(e),
+                                  "trace": traceback.format_exc()[-1500:]}
+            return self._json(code, obj)
         payload = self._read_json()
         try:
             if path == "/api/binds":
@@ -685,6 +827,12 @@ class Handler(BaseHTTPRequestHandler):
                 code, obj = api_save_appearance(payload)
             elif path == "/api/reset":
                 code, obj = api_reset(payload)
+            elif path == "/api/gsi/save":
+                code, obj = api_save_gsi(payload)
+            elif path == "/api/gsi/install":
+                code, obj = api_gsi_install(payload)
+            elif path == "/api/gsi/remove":
+                code, obj = api_gsi_remove(payload)
             elif path == "/api/custom/save":
                 code, obj = api_save_custom(payload)
             elif path == "/api/custom/delete":

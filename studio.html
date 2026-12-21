@@ -143,11 +143,34 @@ footer.foot{max-width:1280px;margin:0 auto;padding:0 22px 26px;color:var(--dim);
     <div class="tab active" data-tab="binds">⌨ Бинды</div>
     <div class="tab" data-tab="look">🎨 Оформление</div>
     <div class="tab" data-tab="custom">✦ Свои раскидки</div>
+    <div class="tab" data-tab="gsi">📡 Авторежим</div>
+    <div class="tab" data-tab="profile">📦 Профиль</div>
     <div class="tab" data-tab="updates">☁ Обновления</div>
     <div class="tab" data-tab="help">? Помощь</div>
   </nav>
 </header>
 <main>
+  <div class="card" id="onboarding" style="display:none;margin-bottom:16px;border-color:var(--accent)">
+    <div class="row between" style="align-items:flex-start">
+      <div style="min-width:0;flex:1">
+        <h2>С чего начать</h2>
+        <p class="sub">Короткая экскурсия по Studio — займёт полминуты. Этот блок можно закрыть, он больше не появится.</p>
+        <ol class="small muted" style="padding-left:20px;margin:8px 0 0;line-height:1.7">
+          <li><b>Бинды</b> — проверь горячие клавиши (по умолчанию <code>Super+F1</code> показывает/скрывает панель и <code>Super+F8</code> перечитывает базу). На Linux они пишутся в Sway и применяются сразу.</li>
+          <li><b>Авторежим CS2</b> — включи приёмник GSI и установи конфиг в CS2: оверлей сам переключит карту и сторону и покажет расстояние до точки броска.</li>
+          <li><b>Оформление</b> — выбери монитор, сторону панели, цвета и размер шрифта. Всё применяется на лету.</li>
+          <li><b>Профиль</b> — сохрани настройки, избранное и свои раскидки в zip или перенеси их на другой компьютер.</li>
+        </ol>
+        <div class="small-btn-row" style="margin-top:12px">
+          <button class="primary small" id="btnOnboardBinds">Настроить бинды</button>
+          <button class="small" id="btnOnboardGsi">Авторежим CS2</button>
+          <button class="small" id="btnOnboardLook">Оформление</button>
+          <button class="small" id="btnOnboardProfile">Профиль</button>
+        </div>
+      </div>
+      <button class="ghost small" id="btnOnboardDone" title="Скрыть подсказку">Понятно, скрыть</button>
+    </div>
+  </div>
   <!-- ================= БИНДЫ ================= -->
   <section class="panel active" id="panel-binds">
     <div class="grid2">
@@ -265,8 +288,12 @@ footer.foot{max-width:1280px;margin:0 auto;padding:0 22px 26px;color:var(--dim);
               <option value="precise">точно</option><option value="loose">свободно</option><option value="very_precise">очень точно</option></select></div>
           </div>
           <div class="field"><label class="f">Консольная команда (необязательно): <code>setpos X Y Z; setang Pitch Yaw Roll</code></label>
+            <div class="row" style="margin-bottom:6px">
+              <button class="small" type="button" id="btnPasteSetpos" title="Вставить команду из буфера обмена">Вставить из буфера</button>
+              <span class="small dim">Скопируй строку из консоли CS2 (например, после <code>getpos</code> в режиме практики) и нажми кнопку — или вставь вручную <kbd>Ctrl</kbd>+<kbd>V</kbd>.</span>
+            </div>
             <textarea id="cConsole" placeholder="setpos -1234.5 678.9 100.0; setang 12.3 -45.6 0.0"></textarea>
-            <div class="small dim" style="margin-top:4px">В соревновательном режиме setpos недоступен — это ориентир координат; в оверлее карточка покажет команду, если она задана.</div></div>
+            <div class="small dim" style="margin-top:4px">В соревновательном режиме setpos недоступен — это ориентир координат; в оверлее карточка покажет команду, если она задана. Если вставлена строка вида <code>setpos X Y Z; setang …</code>, поле «setpos» в карточке появится автоматически.</div></div>
           <div class="field"><label class="f">Описание / как кидать</label><textarea id="cDesc" placeholder="Встань в угол у ящика, прицелься в стык плит над аркой, ЛКМ без задержки…"></textarea></div>
           <div class="frow3">
             <div class="field"><label class="f">Автор</label><input type="text" id="cAuthor" maxlength="120" placeholder="твой ник"></div>
@@ -291,6 +318,92 @@ footer.foot{max-width:1280px;margin:0 auto;padding:0 22px 26px;color:var(--dim);
           <div class="row between"><h2>Мои раскидки</h2><span class="badge" id="customCount">0</span></div>
           <p class="sub">Редактирование и удаление. Изменения сразу попадают в оверлей.</p>
           <div id="customList"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= АВТОРЕЖИМ CS2 (GSI) ================= -->
+  <section class="panel" id="panel-gsi">
+    <div class="grid2">
+      <div>
+        <div class="card">
+          <h2>Авторежим CS2 · Game State Integration</h2>
+          <p class="sub">CS2 сам присылает оверлею карту, сторону и позицию игрока на локальный HTTP-приёмник <code>127.0.0.1</code>. Оверлей переключает карту и сторону, показывает расстояние до точки броска и может сортировать раскидки по близости. В процесс игры ничего не внедряется, файлы игры не меняются — в папку <code>game/csgo/cfg</code> кладётся только отдельный конфиг GSI по твоей кнопке.</p>
+          <div class="row" style="margin-bottom:12px">
+            <label class="check"><input type="checkbox" id="gsiEnabled"> включить авторежим</label>
+            <label class="check"><input type="checkbox" id="gsiAutoMap"> авто-карта</label>
+            <label class="check"><input type="checkbox" id="gsiAutoSide"> авто-сторона</label>
+            <label class="check"><input type="checkbox" id="gsiSortNear"> сортировать по близости</label>
+            <label class="check"><input type="checkbox" id="gsiShowDistance"> расстояние до точки</label>
+          </div>
+          <div class="frow">
+            <div class="field"><label class="f">Порт на 127.0.0.1</label><input type="number" id="gsiPort" min="1024" max="65535" step="1"></div>
+            <div class="field"><label class="f">Токен (необязательно; при включении создаётся сам)</label><input type="text" id="gsiToken" maxlength="64" autocomplete="off" spellcheck="false" placeholder="латиница, цифры, _ и -"></div>
+          </div>
+          <div class="row">
+            <button class="primary" id="btnSaveGsi">Сохранить авторежим</button>
+            <button id="btnInstallGsi">Установить конфиг GSI в CS2</button>
+            <button class="danger" id="btnRemoveGsi">Удалить конфиг GSI</button>
+          </div>
+          <div id="gsiNotice"></div>
+          <div class="divider"></div>
+          <h3>Статус</h3>
+          <div class="pre" id="gsiStatus">…</div>
+        </div>
+      </div>
+      <div>
+        <div class="card">
+          <h2>Установка вручную</h2>
+          <p class="sub">Если авто-поиск не нашёл CS2, укажи путь к папке <code>game/csgo/cfg</code> (подойдёт и папка игры или <code>csgo</code>) и нажми «Установить конфиг GSI в CS2».</p>
+          <div class="field"><label class="f">Папка game/csgo/cfg</label><input type="text" id="gsiCfgDir" placeholder="…/Counter-Strike Global Offensive/game/csgo/cfg"></div>
+          <div class="small muted">Найденные папки CS2:</div>
+          <div class="pre" id="gsiDirs"></div>
+          <div class="row" style="margin-top:10px">
+            <button class="small" id="btnDownloadGsi">Скачать .cfg вручную</button>
+          </div>
+          <details><summary>Содержимое конфига GSI</summary><div class="pre" id="gsiPreview"></div></details>
+          <div class="divider"></div>
+          <p class="small dim" style="margin:0">После установки перезапусти CS2 или смени карту. Приёмник слушает только <code>127.0.0.1</code> и проверяет токен; если токен пустой — принимает только запросы с этого компьютера.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= ПРОФИЛЬ ================= -->
+  <section class="panel" id="panel-profile">
+    <div class="grid2">
+      <div>
+        <div class="card">
+          <h2>Экспорт профиля</h2>
+          <p class="sub">Сохраняет в один zip-архив: настройки (бинды, оформление, авторежим, обновления), избранное, свои раскидки и их картинки-подсказки.</p>
+          <div class="row"><button class="primary" id="btnExportProfile">Скачать профиль (.zip)</button></div>
+          <div id="profileNotice"></div>
+        </div>
+        <div class="card">
+          <h2>Импорт профиля</h2>
+          <p class="sub">Перед импортом текущие данные автоматически копируются в <code>data/backup-import-…</code> — если что-то пойдёт не так, всё можно вернуть.</p>
+          <div class="field"><label class="f">Файл профиля (.zip)</label><input type="file" id="profileFile" accept=".zip,application/zip" style="padding:6px"></div>
+          <div class="row" style="margin-bottom:6px">
+            <label class="check"><input type="radio" name="profileMode" value="merge" checked> объединить с текущим: добавить избранное и свои раскидки, настройки не менять</label>
+          </div>
+          <div class="row" style="margin-bottom:6px">
+            <label class="check"><input type="radio" name="profileMode" value="replace"> заменить настройки, избранное и свои раскидки данными из профиля</label>
+          </div>
+          <div class="row" style="margin-top:12px"><button class="primary" id="btnImportProfile">Импортировать профиль</button></div>
+          <div id="profileImportNotice"></div>
+        </div>
+      </div>
+      <div>
+        <div class="card">
+          <h2>Что внутри профиля</h2>
+          <ul class="small muted" style="padding-left:18px;margin:0;line-height:1.7">
+            <li><code>profile.json</code> — настройки, избранное и список своих раскидок;</li>
+            <li><code>img/custom_….jpg</code> — картинки-подсказки твоих раскидок;</li>
+            <li>версия приложения и дата экспорта.</li>
+          </ul>
+          <div class="divider"></div>
+          <p class="small muted" style="margin:0">Профиль можно перенести на другой компьютер или сохранить перед переустановкой. База официальных раскидок в профиль не входит — она уже есть в приложении.</p>
         </div>
       </div>
     </div>
@@ -402,6 +515,16 @@ footer.foot{max-width:1280px;margin:0 auto;padding:0 22px 26px;color:var(--dim);
           <p class="small muted">На Linux Studio перегенерирует <code>~/.config/sway/nade-sheet.conf</code> (резервная копия <code>.bak</code>) и отправляет <code>swaymsg reload</code>; оверлей перечитывает настройки по сокету. На Windows бинды хранятся в <code>data/config.json</code>; оверлей для Windows читает их при запуске/перезагрузке.</p>
         </div>
         <div class="card" style="margin:0">
+          <h3>Обратная связь и данные</h3>
+          <p class="small muted">Нашёл баг или есть идея? Напиши в GitHub Issues — приложи версию, ОС и что делал. Данные приложения лежат в <code id="helpDataDir"></code>.</p>
+          <div class="small-btn-row" style="margin-top:8px">
+            <a id="fbBug" href="https://github.com/justkysdude/cs2-nade-sheet/issues/new" target="_blank" rel="noopener"><button class="small" type="button">🐞 Сообщить об ошибке</button></a>
+            <a id="fbIdea" href="https://github.com/justkysdude/cs2-nade-sheet/issues/new" target="_blank" rel="noopener"><button class="small" type="button">💡 Предложить идею</button></a>
+            <a href="https://github.com/justkysdude/cs2-nade-sheet/releases/latest" target="_blank" rel="noopener"><button class="small" type="button">⬇ Релизы</button></a>
+            <a href="https://github.com/justkysdude/cs2-nade-sheet/blob/main/README.md" target="_blank" rel="noopener"><button class="small" type="button">📖 README</button></a>
+          </div>
+        </div>
+        <div class="card" style="margin:0">
           <h3>Управление оверлеем</h3>
           <div class="small-btn-row" style="margin-top:8px">
             <button class="small" data-ov="show">Показать</button>
@@ -505,7 +628,35 @@ function renderAll(){
   renderBinds();
   renderLook();
   renderCustoms();
+  renderGsi();
+  renderProfile();
   renderUpdates();
+  renderHelp();
+  renderOnboarding();
+}
+
+function renderHelp(){
+  const v = STATE.version || "";
+  const osName = STATE.isWindows ? "Windows" : "Linux";
+  const bugBody = `\n\n---\nВерсия: ${v}\nОС: ${osName} (${STATE.platform || ""})\nЧто делал:\n1. \n2. \nОжидал:\nПолучил:\n`;
+  const ideaBody = `\n\n---\nВерсия: ${v}\nОС: ${osName}\nИдея: \nЗачем: \n`;
+  $("fbBug").href = "https://github.com/justkysdude/cs2-nade-sheet/issues/new?title=" +
+    encodeURIComponent("[баг] ") + "&body=" + encodeURIComponent(bugBody);
+  $("fbIdea").href = "https://github.com/justkysdude/cs2-nade-sheet/issues/new?title=" +
+    encodeURIComponent("[идея] ") + "&body=" + encodeURIComponent(ideaBody);
+  $("helpDataDir").textContent = STATE.dataDir || "";
+}
+
+function renderOnboarding(){
+  const box = $("onboarding");
+  if (!box) return;
+  let done = false;
+  try { done = localStorage.getItem("nadeOnboardingDone") === "1"; } catch(e){}
+  box.style.display = done ? "none" : "";
+}
+function switchTab(name){
+  const t = document.querySelector(`.tab[data-tab="${name}"]`);
+  if (t) t.click();
 }
 
 function renderOverlayState(){
@@ -548,6 +699,19 @@ function renderBinds(){
   }));
   $("bindErrors").innerHTML = "";
   $("bindNotice").innerHTML = "";
+  const conflicts = STATE.bindConflicts || [];
+  if (conflicts.length){
+    const ids = new Set(conflicts.map(c => c.action));
+    wrap.querySelectorAll(".bind-row").forEach(row => {
+      if (ids.has(row.dataset.id)){
+        row.style.borderColor = "var(--warn)";
+        row.style.background = "rgba(249,226,175,.06)";
+      }
+    });
+    showNotice("bindNotice", conflicts.map(c =>
+      `⚠ «${c.label}» (${c.binding}) уже занят в Sway: ${c.combo} → ${c.command} (${(c.path || "").split("/").pop()}:${c.line}). ` +
+      "Выбери другую комбинацию или убери/закомментируй старый бинд в конфиге Sway."), "warn");
+  }
 }
 function stopRecord(){
   if (!recording) return;
@@ -651,7 +815,14 @@ function renderLook(){
       <input type="range" data-layout="${k}" min="${min}" max="${max}" step="${step}" value="${lay[k]}">
       <div class="val" data-layout-val="${k}">${lay[k]}</div>
     </div>`).join("") +
-    `<label class="check" style="margin-top:8px"><input type="checkbox" id="layShowImages" ${lay.show_images ? "checked" : ""}> Фото-подсказки (превью «куда падает / откуда кидать»)</label>`;
+    `<label class="check" style="margin-top:8px"><input type="checkbox" id="layShowImages" ${lay.show_images ? "checked" : ""}> Фото-подсказки (превью «куда падает / откуда кидать»)</label>
+    <div class="frow" style="margin-top:12px">
+      <div class="field"><label class="f">Сторона экрана</label><select id="laySide">
+        <option value="right" ${lay.side === "left" ? "" : "selected"}>справа</option>
+        <option value="left" ${lay.side === "left" ? "selected" : ""}>слева</option></select></div>
+      <div class="field"><label class="f">Монитор (-1 — основной, 0… — по порядку)</label>
+        <input type="number" id="layMonitor" min="-1" max="7" step="1" value="${Number.isFinite(Number(lay.monitor)) ? Number(lay.monitor) : -1}"></div>
+    </div>`;
   $("layoutGrid").querySelectorAll("input[type=range]").forEach(inp => inp.addEventListener("input", () => {
     const k = inp.dataset.layout;
     const lbl = document.querySelector(`[data-layout-val="${k}"]`);
@@ -672,6 +843,9 @@ function collectLook(){
     const def = LAYOUT_FIELDS.find(f => f[0] === inp.dataset.layout);
     layout[inp.dataset.layout] = def[5] === "int" ? parseInt(inp.value, 10) : parseFloat(inp.value);
   });
+  layout.side = $("laySide").value === "left" ? "left" : "right";
+  const mon = parseInt($("layMonitor").value, 10);
+  layout.monitor = Number.isFinite(mon) ? Math.max(-1, Math.min(7, mon)) : -1;
   const texts = {title: $("textTitle").value.trim(), footer_hint: $("textFooter").value.trim()};
   return {theme, layout, texts};
 }
@@ -827,6 +1001,16 @@ async function saveCustom(){
 }
 $("btnSaveCustom").addEventListener("click", saveCustom);
 $("btnCustomNew").addEventListener("click", resetCustomForm);
+$("btnPasteSetpos").addEventListener("click", async () => {
+  try {
+    const text = await navigator.clipboard.readText();
+    if (!text || !/setpos/i.test(text)){ toast("В буфере нет строки setpos", "err"); return; }
+    $("cConsole").value = text.trim().slice(0, 2000);
+    toast("setpos вставлен в поле консоли", "ok");
+  } catch(e){
+    toast("Не удалось прочитать буфер — вставь вручную Ctrl+V в поле консоли", "err");
+  }
+});
 async function deleteCustom(id){
   if (!confirm("Удалить эту раскидку и её картинку?")) return;
   try {
@@ -836,6 +1020,158 @@ async function deleteCustom(id){
     toast("Удалено", "ok");
   } catch(e){ showNotice("customNotice", [e.message], "err"); }
 }
+
+/* ---------------- АВТОРЕЖИМ CS2 (GSI) ---------------- */
+function renderGsi(){
+  const g = (STATE.config && STATE.config.gsi) || {};
+  $("gsiEnabled").checked = !!g.enabled;
+  $("gsiAutoMap").checked = g.auto_map !== false;
+  $("gsiAutoSide").checked = g.auto_side !== false;
+  $("gsiSortNear").checked = !!g.sort_near;
+  $("gsiShowDistance").checked = g.show_distance !== false;
+  $("gsiPort").value = g.port || 32123;
+  $("gsiToken").value = g.token || "";
+  const gi = STATE.gsi || {};
+  const st = gi.status || {};
+  const lines = [];
+  if (!g.enabled){
+    lines.push("Авторежим выключен. Включи галочку и нажми «Сохранить авторежим».");
+  } else if (st.listening){
+    lines.push("Приёмник: слушает 127.0.0.1:" + (g.port || "?") + (st.connected ? " · CS2 на связи ✓" : " · данных от CS2 пока нет"));
+  } else {
+    lines.push("Приёмник: не запущен" + (st.error ? " (" + st.error + ")" : (STATE.overlay && STATE.overlay.ok ? "" : " — оверлей не запущен")));
+  }
+  if (st.error) lines.push("Ошибка: " + st.error);
+  if (st.mapRaw || st.mapSlug) lines.push("Карта от CS2: " + (st.mapRaw || "") + (st.mapSlug ? " → " + st.mapSlug : ""));
+  if (st.team) lines.push("Сторона от CS2: " + String(st.team).toUpperCase());
+  if (st.phase) lines.push("Фаза раунда: " + st.phase);
+  if (st.hasPosition) lines.push("Позиция игрока: получена");
+  lines.push("Конфиг GSI в CS2: " + (gi.installed ? "установлен ✓" : "не установлен"));
+  $("gsiStatus").textContent = lines.join("\n");
+  const dirs = gi.cfgDirs || [];
+  $("gsiDirs").textContent = dirs.length ? dirs.join("\n") : "папка CS2 не найдена — укажи путь вручную";
+  $("gsiPreview").textContent = gi.cfgPreview || "";
+  $("gsiNotice").innerHTML = "";
+}
+function collectGsi(){
+  const port = parseInt($("gsiPort").value, 10);
+  return {
+    enabled: $("gsiEnabled").checked,
+    auto_map: $("gsiAutoMap").checked,
+    auto_side: $("gsiAutoSide").checked,
+    sort_near: $("gsiSortNear").checked,
+    show_distance: $("gsiShowDistance").checked,
+    port: Number.isFinite(port) ? port : 32123,
+    token: $("gsiToken").value.trim(),
+  };
+}
+async function saveGsi(){
+  const btn = $("btnSaveGsi");
+  btn.disabled = true; btn.textContent = "Сохраняю…";
+  try {
+    const res = await api("/api/gsi/save", "POST", collectGsi());
+    STATE = res.state; renderAll();
+    showNotice("gsiNotice", res.notes || ["Настройки авторежима сохранены."], "ok");
+    toast("Авторежим сохранён", "ok");
+  } catch(e){
+    showNotice("gsiNotice", e.message.split("\n"), "err");
+    toast("Не удалось сохранить авторежим", "err");
+  } finally { btn.disabled = false; btn.textContent = "Сохранить авторежим"; }
+}
+async function installGsi(){
+  const btn = $("btnInstallGsi");
+  btn.disabled = true; btn.textContent = "Устанавливаю…";
+  try {
+    // сохраняем текущие поля, чтобы конфиг писался с актуальными портом и токеном
+    const saved = await api("/api/gsi/save", "POST", collectGsi());
+    STATE = saved.state;
+    const res = await api("/api/gsi/install", "POST", {cfg_dir: $("gsiCfgDir").value.trim()});
+    STATE = res.state; renderAll();
+    showNotice("gsiNotice", res.notes || ["Конфиг GSI установлен."], "ok");
+    toast("Конфиг GSI установлен", "ok");
+  } catch(e){
+    if (STATE) { try { const st = await api("/api/state"); STATE = st; renderAll(); } catch(_e){} }
+    showNotice("gsiNotice", e.message.split("\n"), "err");
+    toast("Не удалось установить конфиг GSI", "err");
+  } finally { btn.disabled = false; btn.textContent = "Установить конфиг GSI в CS2"; }
+}
+async function removeGsi(){
+  if (!confirm("Удалить конфиг GSI из папки CS2?")) return;
+  try {
+    const res = await api("/api/gsi/remove", "POST", {cfg_dir: $("gsiCfgDir").value.trim()});
+    STATE = res.state; renderAll();
+    showNotice("gsiNotice", res.notes || ["Конфиг GSI удалён."], "ok");
+    toast("Конфиг GSI удалён", "ok");
+  } catch(e){ showNotice("gsiNotice", e.message.split("\n"), "err"); }
+}
+$("btnSaveGsi").addEventListener("click", saveGsi);
+$("btnInstallGsi").addEventListener("click", installGsi);
+$("btnRemoveGsi").addEventListener("click", removeGsi);
+$("btnDownloadGsi").addEventListener("click", async () => {
+  try {
+    const name = await downloadWithToken("/api/gsi/cfg", "gamestate_integration_nade_sheet.cfg");
+    showNotice("gsiNotice", ["Файл скачан: " + name + ". Положи его в …/game/csgo/cfg/ и перезапусти CS2."], "ok");
+  } catch(e){ showNotice("gsiNotice", [e.message], "err"); }
+});
+
+/* ---------------- ПРОФИЛЬ ---------------- */
+function renderProfile(){
+  $("profileNotice").innerHTML = "";
+  $("profileImportNotice").innerHTML = "";
+}
+async function downloadWithToken(path, fallbackName){
+  const r = await fetch(path, {headers: {"X-Nade-Token": TOKEN}});
+  if (!r.ok){
+    let msg = "Ошибка " + r.status;
+    try { const j = await r.json(); msg = j.error || msg; } catch(e){}
+    throw new Error(msg);
+  }
+  const blob = await r.blob();
+  const cd = r.headers.get("Content-Disposition") || "";
+  const m = /filename="?([^";]+)"?/i.exec(cd);
+  const name = m ? m[1] : fallbackName;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  return name;
+}
+$("btnExportProfile").addEventListener("click", async () => {
+  const btn = $("btnExportProfile");
+  btn.disabled = true; btn.textContent = "Собираю…";
+  try {
+    const name = await downloadWithToken("/api/profile/export", "cs2-nade-sheet-profile.zip");
+    showNotice("profileNotice", ["Профиль сохранён: " + name], "ok");
+    toast("Профиль скачан", "ok");
+  } catch(e){ showNotice("profileNotice", [e.message], "err"); }
+  finally { btn.disabled = false; btn.textContent = "Скачать профиль (.zip)"; }
+});
+$("btnImportProfile").addEventListener("click", async () => {
+  const f = $("profileFile").files && $("profileFile").files[0];
+  if (!f){ showNotice("profileImportNotice", ["Сначала выбери zip-файл профиля."], "err"); return; }
+  const modeEl = document.querySelector('input[name="profileMode"]:checked');
+  const mode = modeEl ? modeEl.value : "merge";
+  if (mode === "replace" && !confirm("Заменить настройки, избранное и свои раскидки данными из профиля? Текущие данные сохранятся в резервной копии.")) return;
+  const btn = $("btnImportProfile");
+  btn.disabled = true; btn.textContent = "Импортирую…";
+  try {
+    const r = await fetch("/api/profile/import?mode=" + encodeURIComponent(mode), {
+      method: "POST",
+      headers: {"X-Nade-Token": TOKEN, "Content-Type": "application/zip"},
+      body: f,
+    });
+    let data = null;
+    try { data = await r.json(); } catch(e){}
+    if (!r.ok || !data || data.ok === false) throw new Error((data && data.error) || ("Ошибка " + r.status));
+    STATE = data.state; renderAll();
+    showNotice("profileImportNotice", data.notes || ["Профиль импортирован."], "ok");
+    toast("Профиль импортирован", "ok");
+  } catch(e){
+    showNotice("profileImportNotice", e.message.split("\n"), "err");
+    toast("Не удалось импортировать профиль", "err");
+  } finally { btn.disabled = false; btn.textContent = "Импортировать профиль"; }
+});
 
 /* ---------------- ОБНОВЛЕНИЯ ---------------- */
 function renderUpdates(){
@@ -1009,6 +1345,14 @@ document.querySelectorAll("[data-ov]").forEach(b => b.addEventListener("click", 
 document.addEventListener("keydown", e => {
   if (e.key === "Escape" && recording){ stopRecord(); }
 });
+(function initOnboarding(){
+  const done = () => { try { localStorage.setItem("nadeOnboardingDone", "1"); } catch(e){} $("onboarding").style.display = "none"; };
+  $("btnOnboardDone").addEventListener("click", done);
+  $("btnOnboardBinds").addEventListener("click", () => { switchTab("binds"); done(); });
+  $("btnOnboardGsi").addEventListener("click", () => { switchTab("gsi"); done(); });
+  $("btnOnboardLook").addEventListener("click", () => { switchTab("look"); done(); });
+  $("btnOnboardProfile").addEventListener("click", () => { switchTab("profile"); done(); });
+})();
 loadState(true);
 setInterval(async () => {
   try {

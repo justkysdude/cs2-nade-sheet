@@ -31,11 +31,13 @@ try {
         --add-data "$Root\overlay.py;." `
         --add-data "$Root\overlay_win.py;." `
         --add-data "$Root\nade_config.py;." `
+        --add-data "$Root\gsi.py;." `
         --add-data "$Root\updater.py;." `
         --add-data "$Root\nade_sheet_ctl;." `
         --add-data "$Root\run.sh;." `
         --add-data "$Root\README.md;." `
         --hidden-import updater `
+        --hidden-import gsi `
         --hidden-import PIL._tkinter_finder `
         "$Root\nade_sheet_app.py"
 
@@ -46,6 +48,8 @@ try {
         --add-data "$Root\studio.html;." `
         --add-data "$Root\VERSION;." `
         --add-data "$Root\nade_config.py;." `
+        --add-data "$Root\gsi.py;." `
+        --hidden-import gsi `
         --hidden-import PIL._tkinter_finder `
         "$Root\overlay_win.py"
 
@@ -54,7 +58,7 @@ try {
     New-Item -ItemType Directory -Force -Path (Join-Path $Bundle "data") | Out-Null
     Copy-Item -Force (Join-Path $PyiDist "CS2NadeSheetStudio.exe") $Bundle
     Copy-Item -Force (Join-Path $PyiDist "CS2NadeSheetOverlay.exe") $Bundle
-    foreach ($f in @("VERSION", "studio.html", "README.md", "PUBLISHING.md", "nade_sheet_public_key.txt", "run.sh", "overlay.py", "overlay_win.py", "nade_config.py", "updater.py", "nade_sheet_app.py", "nade_sheet_ctl", "NadeSheet.bat", "OverlayWindows.bat")) {
+    foreach ($f in @("VERSION", "studio.html", "README.md", "PUBLISHING.md", "nade_sheet_public_key.txt", "run.sh", "overlay.py", "overlay_win.py", "nade_config.py", "gsi.py", "updater.py", "nade_sheet_app.py", "nade_sheet_ctl", "NadeSheet.bat", "OverlayWindows.bat")) {
         if (Test-Path (Join-Path $Root $f)) { Copy-Item -Force (Join-Path $Root $f) $Bundle }
     }
     Copy-Item -Force (Join-Path $Root "data\lineups.json") (Join-Path $Bundle "data")
