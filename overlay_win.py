@@ -19,6 +19,8 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
+from collections import OrderedDict
 from pathlib import Path
 
 BASE_DIR = Path(os.environ.get("NADE_SHEET_HOME") or Path(__file__).resolve().parent).resolve()
@@ -50,12 +52,122 @@ for _stream in (sys.stdout, sys.stderr):
 IS_WIN = os.name == "nt"
 if IS_WIN:
     from ctypes import wintypes
-    user32 = ctypes.windll.user32
-    kernel32 = ctypes.windll.kernel32
+    # Приватные экземпляры WinDLL: argtypes/restype не пересекаются с другими модулями.
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 else:
     wintypes = None
     user32 = None
     kernel32 = None
+
+# ---- Win32-константы и прототипы (64-бит-безопасные: HWND/LONG_PTR/LRESULT) ----
+GWL_EXSTYLE = -20
+WS_EX_LAYERED = 0x00080000
+WS_EX_TRANSPARENT = 0x00000020
+WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_NOACTIVATE = 0x08000000
+HWND_TOPMOST = -1
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+SWP_NOACTIVATE = 0x0010
+_WIN_VKS = (0x5B, 0x5C)  # VK_LWIN, VK_RWIN
+
+if IS_WIN:
+    _GetParent = user32.GetParent
+    _GetParent.argtypes = [wintypes.HWND]
+    _GetParent.restype = wintypes.HWND
+
+    _GetForegroundWindow = user32.GetForegroundWindow
+    _GetForegroundWindow.argtypes = []
+    _GetForegroundWindow.restype = wintypes.HWND
+
+    _SetForegroundWindow = user32.SetForegroundWindow
+    _SetForegroundWindow.argtypes = [wintypes.HWND]
+    _SetForegroundWindow.restype = wintypes.BOOL
+
+    _BringWindowToTop = user32.BringWindowToTop
+    _BringWindowToTop.argtypes = [wintypes.HWND]
+    _BringWindowToTop.restype = wintypes.BOOL
+
+    _SetFocus = user32.SetFocus
+    _SetFocus.argtypes = [wintypes.HWND]
+    _SetFocus.restype = wintypes.HWND
+
+    _GetWindowThreadProcessId = user32.GetWindowThreadProcessId
+    _GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.c_void_p]
+    _GetWindowThreadProcessId.restype = wintypes.DWORD
+
+    _AttachThreadInput = user32.AttachThreadInput
+    _AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+    _AttachThreadInput.restype = wintypes.BOOL
+
+    _GetCursorPos = user32.GetCursorPos
+    _GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+    _GetCursorPos.restype = wintypes.BOOL
+
+    _SetWindowPos = user32.SetWindowPos
+    _SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                              ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    _SetWindowPos.restype = wintypes.BOOL
+
+    _GetAsyncKeyState = user32.GetAsyncKeyState
+    _GetAsyncKeyState.argtypes = [ctypes.c_int]
+    _GetAsyncKeyState.restype = ctypes.c_short
+
+    _GetWindowLong = user32.GetWindowLongPtrW if ctypes.sizeof(ctypes.c_void_p) == 8 else user32.GetWindowLongW
+    _GetWindowLong.argtypes = [wintypes.HWND, ctypes.c_int]
+    _GetWindowLong.restype = ctypes.c_ssize_t
+    _SetWindowLong = user32.SetWindowLongPtrW if ctypes.sizeof(ctypes.c_void_p) == 8 else user32.SetWindowLongW
+    _SetWindowLong.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+    _SetWindowLong.restype = ctypes.c_ssize_t
+
+    _UnhookWindowsHookEx = user32.UnhookWindowsHookEx
+    _UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
+    _UnhookWindowsHookEx.restype = wintypes.BOOL
+
+    try:
+        user32.GetDpiForSystem.restype = wintypes.UINT
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _enable_dpi_awareness() -> None:
+    """Включить DPI-awareness ДО создания окон Tk: чёткий текст и правильный масштаб
+    на мониторах 125/150/200 % (иначе Windows растягивает окно как мыло)."""
+    if not IS_WIN:
+        return
+    try:
+        fn = user32.SetProcessDpiAwarenessContext
+        fn.argtypes = [ctypes.c_void_p]
+        fn.restype = wintypes.BOOL
+        if fn(ctypes.c_void_p(-4)):  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+            return
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # PROCESS_PER_MONITOR_DPI_AWARE
+        return
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        user32.SetProcessDPIAware()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _log_error(name: str, text: str) -> None:
+    """Пишем ошибки в data/<name> — у .exe без консоли иначе нечего смотреть."""
+    try:
+        p = ncfg.DATA_DIR / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("a", encoding="utf-8") as fh:
+            fh.write(f"\n[{time.strftime('%Y-%m-%d %H:%M:%S')}]\n{text}\n")
+    except Exception:  # noqa: BLE001
+        pass
 
 if not IS_WIN:
     if __name__ == "__main__":
@@ -104,8 +216,10 @@ def _search_blob(r: dict) -> str:
 
 class WinOverlay:
     def __init__(self):
+        _enable_dpi_awareness()
         self.cfg = ncfg.load_config()
         self.root = tk.Tk()
+        self.root.report_callback_exception = self._report_cb_exception
         self.root.title("CS2 Nade Sheet")
         self.root.overrideredirect(True)
         try:
@@ -116,6 +230,7 @@ class WinOverlay:
         self.canvas = tk.Canvas(self.root, highlightthickness=0, bd=0, bg=self.cfg["theme"]["bg"])
         self.canvas.pack(fill="both", expand=True)
         self.scale = float(self.cfg["layout"]["font_scale"])
+        self._init_dpi()
         self._init_fonts()
         self.visible = True
         self.mouse_mode = False
@@ -127,10 +242,14 @@ class WinOverlay:
         self.page = 0
         self.hover = None
         self.hits: list[dict] = []
-        self._img_cache: dict[str, object] = {}
+        self._img_cache: "OrderedDict[str, object]" = OrderedDict()
+        self._img_cache_max = 96
         self._pressed = set()
         self._hotkeys: list[tuple[frozenset, int, str]] = []
         self._prev_fg = 0
+        self._win_used = False
+        self._last_ex = None
+        self._ticks = 0
         self._ipc = None
         self._ipc_thread = None
         self._load_data()
@@ -143,6 +262,48 @@ class WinOverlay:
         self._start_ipc()
         self.reload_config_only()
         self.render()
+        self._poll_cursor()
+
+    def _report_cb_exception(self, exc, val, tb):
+        """Ошибки в Tk-колбэках — в data/overlay-error.log, а не в никуда
+        (у pythonw/.exe нет консоли)."""
+        try:
+            _log_error("overlay-error.log", "".join(traceback.format_exception(exc, val, tb)))
+        except Exception:  # noqa: BLE001
+            pass
+
+    # ----------------------------------------------------------- DPI/масштаб
+    def _init_dpi(self):
+        """dpi = физические пиксели / логические (96 dpi). Вся вёрстка — в логических
+        пикселях, шрифты Tk масштабируются сами; canvas в конце render умножается на dpi."""
+        dpi = 0
+        if IS_WIN:
+            try:
+                dpi = int(user32.GetDpiForSystem())
+            except Exception:  # noqa: BLE001
+                dpi = 0
+        if not dpi:
+            try:
+                dpi = int(round(float(self.root.winfo_fpixels("1i"))))
+            except Exception:  # noqa: BLE001
+                dpi = 96
+        dpi = max(96, min(384, dpi))
+        self.dpi = dpi / 96.0
+        try:
+            cur = float(self.root.winfo_fpixels("1i"))
+            if abs(cur - dpi) > 3:
+                # Tk не подхватил системный DPI — выставляем scaling вручную (пикселей на пункт).
+                self.root.tk.call("tk", "scaling", dpi / 72.0)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _ms(self, font, text) -> float:
+        """font.measure в логических пикселях."""
+        return float(font.measure(text)) / self.dpi
+
+    def _lh(self, font) -> float:
+        """Высота строки шрифта в логических пикселях."""
+        return float(font.metrics("linespace")) / self.dpi
 
     # ----------------------------------------------------------- data/config
     def _init_fonts(self):
@@ -235,14 +396,16 @@ class WinOverlay:
 
     def _apply_geometry(self):
         lay = self.cfg["layout"]
+        d = self.dpi
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        margin = int(lay["margin"])
-        self.panel_w = min(int(lay["panel_width"]), sw - 2 * margin)
-        self.panel_h = max(480, sh - 2 * margin)
-        x = sw - self.panel_w - margin
+        margin = int(round(lay["margin"] * d))
+        self.panel_w = min(int(lay["panel_width"]), max(320, int((sw - 2 * margin) / d)))
+        self.panel_h = max(480, int((sh - 2 * margin) / d))
+        pw, ph = int(round(self.panel_w * d)), int(round(self.panel_h * d))
+        x = sw - pw - margin
         y = margin
-        self.root.geometry(f"{self.panel_w}x{self.panel_h}+{x}+{y}")
-        self.canvas.configure(width=self.panel_w, height=self.panel_h)
+        self.root.geometry(f"{pw}x{ph}+{x}+{y}")
+        self.canvas.configure(width=pw, height=ph)
         try:
             self.root.attributes("-alpha", max(0.55, min(1.0, float(lay["opacity"]) + 0.05)))
         except Exception:  # noqa: BLE001
@@ -266,44 +429,116 @@ class WinOverlay:
                 self.render()
 
     # ------------------------------------------------------------- Win32
-    def _hwnd(self):
+    def _hwnd(self) -> int:
         if not IS_WIN:
             return 0
         try:
-            return user32.GetParent(self.root.winfo_id()) or self.root.winfo_id()
+            wid = int(self.root.winfo_id())
+            parent = _GetParent(wid)
+            return int(parent or 0) or wid
         except Exception:  # noqa: BLE001
             return 0
 
+    def _desired_through(self) -> bool:
+        return not (self.mouse_mode or self.search_active)
+
     def _set_click_through(self, through: bool):
+        """WS_EX_TRANSPARENT (клики проходят в игру) + topmost. Не трогает окно,
+        если набор флагов не изменился."""
         if not IS_WIN:
             return
+        desired = (bool(through), bool(self.search_active))
+        if getattr(self, "_last_ex", None) == desired:
+            return
         hwnd = self._hwnd()
+        if not hwnd:
+            return
+        self._last_ex = desired
         try:
-            GWL_EXSTYLE = -20
-            WS_EX_LAYERED = 0x00080000
-            WS_EX_TRANSPARENT = 0x00000020
-            WS_EX_TOOLWINDOW = 0x00000080
-            WS_EX_NOACTIVATE = 0x08000000
-            get = user32.GetWindowLongPtrW
-            setl = user32.SetWindowLongPtrW
-            get.restype = ctypes.c_long
-            setl.restype = ctypes.c_long
-            ex = get(hwnd, GWL_EXSTYLE) & 0xFFFFFFFF
-            base = ex | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+            ex = int(_GetWindowLong(hwnd, GWL_EXSTYLE)) & 0xFFFFFFFF
+            base = ex | WS_EX_LAYERED | WS_EX_TOOLWINDOW
+            base = (base & ~WS_EX_NOACTIVATE) if self.search_active else (base | WS_EX_NOACTIVATE)
             ex = (base | WS_EX_TRANSPARENT) if through else (base & ~WS_EX_TRANSPARENT)
-            setl(hwnd, GWL_EXSTYLE, ctypes.c_long(ex))
-            user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+            _SetWindowLong(hwnd, GWL_EXSTYLE, ex)
+            _SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
         except Exception:  # noqa: BLE001
             pass
 
     def _update_click_through(self):
-        through = not (self.mouse_mode or self.search_active)
-        self._set_click_through(through)
+        self._set_click_through(self._desired_through())
+
+    def _raise_topmost(self):
+        if not IS_WIN or not self.visible:
+            return
+        hwnd = self._hwnd()
+        if hwnd:
+            try:
+                _SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _cursor_logical(self):
+        """Позиция курсора в логических координатах окна (или None)."""
+        if not IS_WIN:
+            return None
+        pt = wintypes.POINT()
+        if not _GetCursorPos(ctypes.byref(pt)):
+            return None
+        try:
+            ox, oy = self.root.winfo_rootx(), self.root.winfo_rooty()
+        except Exception:  # noqa: BLE001
+            return None
+        return ((pt.x - ox) / self.dpi, (pt.y - oy) / self.dpi)
+
+    def _poll_cursor(self):
+        """В обычном режиме окно прозрачно для мыши везде, КРОМЕ интерактивных
+        элементов (чипы, звёзды, поиск, кнопки): тогда клики по ним работают без
+        включения режима мыши, а остальные клики уходят в игру. Заодно hover и
+        периодический topmost."""
+        try:
+            if IS_WIN and self.visible and not self.mouse_mode and not self.search_active:
+                pos = self._cursor_logical()
+                rec = self._hit_at(pos[0], pos[1]) if pos else None
+                self._set_click_through(rec is None)
+                self._set_hover(rec["key"] if rec else None)
+                self._ticks += 1
+                if self._ticks % 40 == 0:
+                    self._raise_topmost()
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            try:
+                self.root.after(40, self._poll_cursor)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _activate_for_search(self):
+        """Временно сделать окно активным, чтобы поле поиска реально получало ввод
+        (WS_EX_NOACTIVATE снимается в _set_click_through, здесь — передний план)."""
+        try:
+            hwnd = self._hwnd()
+            if not hwnd:
+                return
+            fg = _GetForegroundWindow()
+            tid_fg = int(_GetWindowThreadProcessId(fg, None)) if fg else 0
+            tid_me = int(kernel32.GetCurrentThreadId())
+            attached = False
+            if tid_fg and tid_fg != tid_me:
+                attached = bool(_AttachThreadInput(tid_me, tid_fg, True))
+            try:
+                _BringWindowToTop(hwnd)
+                _SetForegroundWindow(hwnd)
+                _SetFocus(hwnd)
+            finally:
+                if attached:
+                    _AttachThreadInput(tid_me, tid_fg, False)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _install_keyboard_hook(self):
         if not IS_WIN:
             return
-        HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_longlong, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+        HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
 
         class KBDLLHOOKSTRUCT(ctypes.Structure):
             _fields_ = [("vkCode", wintypes.DWORD), ("scanCode", wintypes.DWORD),
@@ -312,10 +547,10 @@ class WinOverlay:
 
         user32.SetWindowsHookExW.restype = ctypes.c_void_p
         user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, ctypes.c_void_p, wintypes.DWORD]
-        user32.CallNextHookEx.restype = ctypes.c_longlong
+        user32.CallNextHookEx.restype = ctypes.c_ssize_t
         user32.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
-        user32.UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
         kernel32.GetModuleHandleW.restype = ctypes.c_void_p
+        kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
 
         def proc(nCode, wParam, lParam):
             if nCode == 0:
@@ -323,38 +558,50 @@ class WinOverlay:
                     kb = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
                     vk = int(kb.vkCode)
                     if wParam in (0x100, 0x104):
+                        if vk in _WIN_VKS:
+                            self._win_used = False
                         if vk not in self._pressed:
                             self._pressed.add(vk)
-                            aid = self._match_hotkey(vk)
-                            if aid:
+                            m = self._match_hotkey(vk)
+                            if m:
+                                aid, has_super = m
+                                if has_super:
+                                    # Комбинация Win+…: чтобы Windows не открыла «Пуск»
+                                    # на отпускании Win, проглотим и его key-up.
+                                    self._win_used = True
                                 self.root.after(0, lambda a=aid: self._do_action(a))
                                 return 1
                     elif wParam in (0x101, 0x105):
                         self._pressed.discard(vk)
+                        if vk in _WIN_VKS and self._win_used:
+                            self._win_used = False
+                            return 1
                 except Exception:  # noqa: BLE001
                     pass
             return user32.CallNextHookEx(None, nCode, wParam, lParam)
 
         self._hook_proc = HOOKPROC(proc)
         self._hook = user32.SetWindowsHookExW(13, self._hook_proc, kernel32.GetModuleHandleW(None), 0)
+        if not self._hook:
+            _log_error("overlay-error.log", f"SetWindowsHookExW failed: {ctypes.get_last_error()}")
 
-    def _match_hotkey(self, vk: int) -> str | None:
+    def _match_hotkey(self, vk: int):
         mods = set()
         try:
-            if user32.GetAsyncKeyState(0x5B) < 0 or user32.GetAsyncKeyState(0x5C) < 0:
+            if _GetAsyncKeyState(0x5B) < 0 or _GetAsyncKeyState(0x5C) < 0:
                 mods.add("Super")
-            if user32.GetAsyncKeyState(0x11) < 0:
+            if _GetAsyncKeyState(0x11) < 0:
                 mods.add("Ctrl")
-            if user32.GetAsyncKeyState(0x12) < 0:
+            if _GetAsyncKeyState(0x12) < 0:
                 mods.add("Alt")
-            if user32.GetAsyncKeyState(0x10) < 0:
+            if _GetAsyncKeyState(0x10) < 0:
                 mods.add("Shift")
         except Exception:  # noqa: BLE001
             return None
         fm = frozenset(mods)
         for m, code, aid in self._hotkeys:
             if code == vk and m == fm:
-                return aid
+                return aid, ("Super" in m)
         return None
 
     @staticmethod
@@ -533,7 +780,9 @@ class WinOverlay:
         return self.cfg["keybinds"].get(aid, ncfg.DEFAULT_BINDS.get(aid, ""))
 
     def _kb_short(self, aid):
-        return ncfg.short_binding(self._kb(aid))
+        # На Windows подсказки должны показывать «Win+F1», а не «F1» (как в Sway).
+        b = ncfg.normalize_binding(self._kb(aid)) or self._kb(aid)
+        return b.replace("Super+", "Win+")
 
     # ----------------------------------------------------------- commands
     def status(self):
@@ -735,8 +984,10 @@ class WinOverlay:
         self.visible = True
         self.root.deiconify()
         self._apply_geometry()
-        self.root.after(50, lambda: self._set_click_through(not (self.mouse_mode or self.search_active)))
-        self.root.after(60, lambda: self.root.attributes("-topmost", True))
+        self._last_ex = None
+        self.root.after(50, self._update_click_through)
+        self.root.after(60, self._raise_topmost)
+        self.root.after(120, self.render)
 
     def hide(self):
         self.help_open = False
@@ -793,12 +1044,14 @@ class WinOverlay:
         self.search_active = True
         try:
             if IS_WIN:
-                self._prev_fg = user32.GetForegroundWindow()
+                self._prev_fg = _GetForegroundWindow() or 0
         except Exception:  # noqa: BLE001
             self._prev_fg = 0
         self._update_click_through()
         self.query_var.set(self.query)
         self.render()
+        if IS_WIN:
+            self._activate_for_search()
         self.entry.focus_force()
         self.entry.icursor("end")
 
@@ -810,7 +1063,8 @@ class WinOverlay:
         self._update_click_through()
         try:
             if IS_WIN and self._prev_fg:
-                user32.SetForegroundWindow(self._prev_fg)
+                _SetForegroundWindow(self._prev_fg)
+                self._prev_fg = 0
         except Exception:  # noqa: BLE001
             pass
         if render:
@@ -845,13 +1099,20 @@ class WinOverlay:
                              insertbackground=self.cfg["theme"]["accent"], font=self.f_sub)
 
     def reload_all(self):
+        keep = (self.map_slug, self.gtype, self.side, self.page)
         old_show = self.cfg["layout"].get("show_images")
         self.reload_config_only()
         if self.cfg["layout"].get("show_images") != old_show:
             self.images = bool(self.cfg["layout"].get("show_images", True))
         self._load_data()
+        # _load_data сбрасывает выбор на первую карту — возвращаем текущее место,
+        # чтобы Win+F8 / «reload» из Студии не выкидывал с выбранной карты и фильтров.
+        if keep[0] in {m["slug"] for m in self.maps}:
+            self.map_slug = keep[0]
+        self.gtype, self.side = keep[1], keep[2]
         self._load_favorites()
         self._validate()
+        self.page = keep[3]
         self._img_cache.clear()
         self.render()
 
@@ -864,8 +1125,10 @@ class WinOverlay:
 
     def _get_photo(self, rid, w, h):
         key = f"{rid}:{w}x{h}"
-        if key in self._img_cache:
-            return self._img_cache[key]
+        cache = self._img_cache
+        if key in cache:
+            cache.move_to_end(key)
+            return cache[key]
         if Image is None or ImageTk is None:
             return None
         p = self._img_path(rid)
@@ -874,7 +1137,9 @@ class WinOverlay:
         try:
             im = Image.open(p).convert("RGB").resize((int(w), int(h)), Image.LANCZOS)
             ph = ImageTk.PhotoImage(im)
-            self._img_cache[key] = ph
+            cache[key] = ph
+            while len(cache) > getattr(self, "_img_cache_max", 96):
+                cache.popitem(last=False)
             return ph
         except Exception:  # noqa: BLE001
             return None
@@ -892,13 +1157,15 @@ class WinOverlay:
         if justify:
             kw["justify"] = justify
         if width:
-            kw["width"] = int(width)
+            # width у create_text — в пикселях canvas, а координаты мы масштабируем
+            # целиком в конце render, поэтому ширину переноса задаём сразу в физических.
+            kw["width"] = int(round(width * self.dpi))
         return self.canvas.create_text(x, y, text=text, **kw)
 
     def _wrap_lines(self, text, font, width):
         if not text:
             return 0
-        cw = max(4.0, float(font.measure("0")))
+        cw = max(4.0, float(font.measure("0")) / self.dpi)
         cpl = max(8, int(width / cw))
         lines = 0
         for para in str(text).split("\n"):
@@ -910,10 +1177,11 @@ class WinOverlay:
         cw = self.panel_w - 44 - 2 * pad
         thumb_w = min(float(self.cfg["layout"]["thumb_width"]), cw * 0.5)
         thumb_h = thumb_w * 9.0 / 16.0
-        use_img = self.images and (self._img_path(r["id"]).is_file())
+        use_img = (self.images and Image is not None and ImageTk is not None
+                   and self._img_path(r["id"]).is_file())
         title = f"{r.get('titleFrom') or ''}  →  {r.get('titleTo') or ''}".strip(" →") or "Раскидка"
         title_lines = min(3, self._wrap_lines(title, self.f_card_title, cw - 70))
-        title_h = title_lines * (self.f_card_title.metrics("linespace") + 1)
+        title_h = title_lines * (self._lh(self.f_card_title) + 1)
         bits = []
         if r.get("technique"):
             bits.append(TECH_RU.get(r["technique"], r["technique"]))
@@ -933,16 +1201,16 @@ class WinOverlay:
         if not use_img and len(desc) > 280:
             desc = desc[:277].rstrip() + "…"
         col_w = cw - thumb_w - 12 if use_img else cw
-        lh = self.f_meta.metrics("linespace")
+        lh = self._lh(self.f_meta)
         meta_h = self._wrap_lines(meta, self.f_meta, col_w) * lh if meta else 0
         cons_lines = self._wrap_lines(console, self.f_mono, col_w - 16) if console else 0
-        cons_h = cons_lines * self.f_mono.metrics("linespace") + 14 if console else 0
+        cons_h = cons_lines * self._lh(self.f_mono) + 14 if console else 0
         desc_h = 0
         if desc:
             desc_font = self.f_small
-            max_lines = 6 if not use_img else max(1, int((thumb_h - meta_h - cons_h - 12) / max(1, desc_font.metrics("linespace"))))
+            max_lines = 6 if not use_img else max(1, int((thumb_h - meta_h - cons_h - 12) / max(1, self._lh(desc_font))))
             dl = min(max_lines, self._wrap_lines("▸ " + desc, desc_font, col_w))
-            desc_h = dl * desc_font.metrics("linespace") if dl > 0 else 0
+            desc_h = dl * self._lh(desc_font) if dl > 0 else 0
         text_h = meta_h + (cons_h + 5 if console else 0) + (desc_h + 4 if desc else 0)
         body_h = max(thumb_h if use_img else 0.0, text_h)
         if not use_img and desc:
@@ -962,7 +1230,7 @@ class WinOverlay:
         # карта
         def chip(label, key, cmd, arg, active, accent, tip, count=None, x=None):
             txt = f"{label}  {count}" if count is not None else label
-            tw = self.f_chip.measure(txt)
+            tw = self._ms(self.f_chip, txt)
             cw, ch = tw + 20.0, 25.0
             rec = {"key": key, "rect": (x, yy, cw, ch), "label": label, "text": txt,
                    "active": active, "accent": accent, "cmd": cmd, "arg": arg,
@@ -975,7 +1243,7 @@ class WinOverlay:
         x = x_start
         yy = y
         for m in self.maps:
-            tw = self.f_chip.measure(f"{m['name']}  {m['count']}") + 20.0
+            tw = self._ms(self.f_chip, f"{m['name']}  {m['count']}") + 20.0
             if x + tw > PAD + inner + 0.5 and x > x_start:
                 x = x_start
                 yy += 31.0
@@ -992,7 +1260,7 @@ class WinOverlay:
             cnt = self._count(self.map_slug, self.side, key)
             label = "Все" if key == "all" else {"smoke": "Дым", "flash": "Флеш", "molotov": "Молотов", "he": "ХЕ"}[key]
             accent = th["accent"] if key == "all" else {"smoke": "#9cc4f5", "flash": "#ffd866", "molotov": "#ff9a62", "he": "#ff6b7a"}[key]
-            tw = self.f_chip.measure(f"{label}  {cnt}") + 20.0
+            tw = self._ms(self.f_chip, f"{label}  {cnt}") + 20.0
             if x + tw > PAD + inner:
                 break
             chip(label, f"type:{key}", "set_type", key, self.gtype == key, accent,
@@ -1005,12 +1273,12 @@ class WinOverlay:
         for key, label in (("all", "Все"), ("t", "T"), ("ct", "CT")):
             cnt = self._count(self.map_slug, key, "all")
             accent = {"all": th["accent"], "t": "#ffb86c", "ct": "#89b4fa"}[key]
-            tw = self.f_chip.measure(f"{label}  {cnt}") + 20.0
+            tw = self._ms(self.f_chip, f"{label}  {cnt}") + 20.0
             chip(label, f"side:{key}", "set_side", key, self.side == key, accent,
                  (f"Сторона: {label}", "ЛКМ — фильтр по стороне · " + self._kb("next_side")), cnt, x)
             x += tw + 6.0
         fav_cnt = len(self._fav_ids())
-        tw = self.f_chip.measure(f"★ Избранное  {fav_cnt}") + 20.0
+        tw = self._ms(self.f_chip, f"★ Избранное  {fav_cnt}") + 20.0
         if x + tw <= PAD + inner + 0.5:
             chip("★ Избранное", "fav_filter", "toggle_fav_only", None, self.fav_only, th["warn"],
                  ("Только избранные" if not self.fav_only else "Показать все",
@@ -1026,7 +1294,7 @@ class WinOverlay:
               ("toggle_images", None, "Фото: вкл" if self.images else "Фото: выкл"),
               ("toggle_mouse", None, "Мышь: вкл" if self.mouse_mode else "Мышь: выкл"),
               ("toggle_help", None, "Помощь ?"), ("hide", None, "Скрыть")]
-        widths = [self.f_small.measure(lbl) + 18.0 for _, _, lbl in fb]
+        widths = [self._ms(self.f_small, lbl) + 18.0 for _, _, lbl in fb]
         total = sum(widths) + 6.0 * (len(fb) - 1)
         fx = PAD + inner - total
         self._footer_buttons = []
@@ -1144,7 +1412,8 @@ class WinOverlay:
                 self._text(cx + cw / 2, cy + ch / 2, "×", self.f_chip, th["text"], anchor="center")
         else:
             self.entry.configure(bg=th["console_bg"], fg=th["text"], font=self.f_sub)
-            self.entry.place(x=sx + 8, y=sy + 4, width=sw - 16, height=sh - 8)
+            self.entry.place(x=int((sx + 8) * self.dpi), y=int((sy + 4) * self.dpi),
+                             width=int((sw - 16) * self.dpi), height=int((sh - 8) * self.dpi))
         # чипы/кнопки hits — рисуем по типам
         for rec in self.hits:
             key = rec["key"]
@@ -1191,7 +1460,7 @@ class WinOverlay:
             else:
                 hint = f"ЛКМ — кнопки · {self._kb_short('toggle_mouse')} мышь · {self._kb_short('toggle_search')} поиск"
             avail_w = self._footer_buttons[0]["rect"][0] - PAD - 10.0
-            while hint and self.f_small.measure(hint) > avail_w:
+            while hint and self._ms(self.f_small, hint) > avail_w:
                 hint = hint[:-2].rstrip() + "…"
             self._text(PAD, fy + fh / 2, hint, self.f_small, th["dim"], anchor="w")
             for b in self._footer_buttons:
@@ -1203,6 +1472,10 @@ class WinOverlay:
                 self._text(x + w / 2, y + h / 2, b["label"], self.f_small,
                            th["text"] if not hov else "#fff", anchor="center")
         self._draw_hover_tip()
+        if abs(self.dpi - 1.0) > 1e-6:
+            # Вся вёрстка выше — в логических пикселях (96 dpi); переносим её в
+            # физические пиксели окна одним масштабированием.
+            c.scale("all", 0, 0, self.dpi, self.dpi)
         if self.search_active:
             self.entry.lift()
 
@@ -1224,7 +1497,8 @@ class WinOverlay:
             self._text(cx, cy - 10, msg, self.f_card_title, th["muted"], anchor="center")
             self._text(cx, cy + 14, hint, self.f_small, th["dim"], anchor="center")
             return
-        for r, m, cy, card_rect, fav_rect, active in self._page_rects:
+        base_index = sum(len(p) for p in self._pages[:self.page])
+        for i, (r, m, cy, card_rect, fav_rect, active) in enumerate(self._page_rects):
             x, y, w, h = card_rect
             self._round_rect(x, y, w, h, 10, fill=th["card_bg"], outline=th["card_border"], width=1)
             tc = {"smoke": "#9cc4f5", "flash": "#ffd866", "molotov": "#ff9a62", "he": "#ff6b7a"}.get(r.get("type"), th["accent"])
@@ -1234,7 +1508,7 @@ class WinOverlay:
             px = cx
             for txt, col in [(TYPE_LABEL.get(r.get("type"), "?"), tc),
                              (SIDE_RU.get(r.get("side"), "T/CT"), {"t": "#ffb86c", "ct": "#89b4fa", "any": "#cba6f7"}.get(r.get("side"), "#cba6f7"))]:
-                tw = self.f_small.measure(txt) + 16
+                tw = self._ms(self.f_small, txt) + 16
                 self._round_rect(px, cyy, tw, 19, 6, fill=col, outline=col, width=1)
                 self._text(px + tw / 2, cyy + 9.5, txt, self.f_small, "#1c111a", anchor="center")
                 px += tw + 5
@@ -1248,12 +1522,12 @@ class WinOverlay:
                 bt = ""
                 bcol = tc
             if bt:
-                tw = self.f_small.measure(bt) + 16
+                tw = self._ms(self.f_small, bt) + 16
                 if px + tw < x + w - 80:
                     self._round_rect(px, cyy, tw, 19, 6, fill=th["chip_bg"], outline=bcol, width=1)
                     self._text(px + tw / 2, cyy + 9.5, bt, self.f_small, bcol, anchor="center")
             # индекс и звезда
-            idx_txt = f"#{self._page_rects.index((r, m, cy, card_rect, fav_rect, active)) + 1 + sum(len(p) for p in self._pages[:self.page])}"
+            idx_txt = f"#{base_index + i + 1}"
             fx, fy, fw, fh = fav_rect
             self._text(fx - 4, cyy + 9.5, idx_txt, self.f_small, th["dim"], anchor="e")
             hov = self.hover == f"fav:{r['id']}"
@@ -1263,13 +1537,13 @@ class WinOverlay:
             self._text(fx + fw / 2, fy + fh / 2, "★" if active else "☆", self.f_star,
                        (th["warn"] if active else (th["text"] if hov else th["muted"])), anchor="center")
             cyy += 21 + 6
-            title_h = self._wrap_lines(m["title"], self.f_card_title, m["cw"] - 70) * (self.f_card_title.metrics("linespace") + 1)
+            title_h = self._wrap_lines(m["title"], self.f_card_title, m["cw"] - 70) * (self._lh(self.f_card_title) + 1)
             self._text(cx, cyy, m["title"], self.f_card_title, th["text"], width=m["cw"])
             cyy += title_h + 7
             body_x = cx
             if m["use_img"]:
                 tw, th_h = int(m["thumb_w"]), int(m["thumb_h"])
-                photo = self._get_photo(r["id"], tw, th_h)
+                photo = self._get_photo(r["id"], int(round(tw * self.dpi)), int(round(th_h * self.dpi)))
                 if photo is not None:
                     c.create_image(body_x, cyy, image=photo, anchor="nw")
                     c.create_rectangle(body_x, cyy, body_x + tw, cyy + th_h, outline=th["panel_border"])
@@ -1287,10 +1561,10 @@ class WinOverlay:
             ty = cyy
             if m["meta"]:
                 self._text(col_x, ty, m["meta"], self.f_meta, th["muted"], width=col_w)
-                ty += self._wrap_lines(m["meta"], self.f_meta, col_w) * self.f_meta.metrics("linespace") + 3
+                ty += self._wrap_lines(m["meta"], self.f_meta, col_w) * self._lh(self.f_meta) + 3
             if m["console"]:
                 cons_lines = self._wrap_lines(m["console"], self.f_mono, col_w - 16)
-                ch = cons_lines * self.f_mono.metrics("linespace") + 14
+                ch = cons_lines * self._lh(self.f_mono) + 14
                 self._round_rect(col_x, ty, col_w, ch, 6, fill=th["console_bg"], outline=th["chip_border"], width=1)
                 self._text(col_x + 8, ty + 7, m["console"], self.f_mono, "#ffe6f3", width=col_w - 16)
                 ty += ch + 5
@@ -1320,7 +1594,7 @@ class WinOverlay:
             rx = PAD + col * (col_w + 14)
             ry = list_y + row * row_h
             bind = self._kb(a["id"])
-            bw = min(self.f_chip.measure(bind) + 10, col_w * 0.46)
+            bw = min(self._ms(self.f_chip, bind) + 10, col_w * 0.46)
             self._round_rect(rx, ry + 2, bw, 18, 5, fill=th["chip_bg"], outline=th["chip_border"])
             self._text(rx + 5, ry + 10.5, bind, self.f_small, th["accent"])
             tx = rx + bw + 8
@@ -1355,7 +1629,7 @@ class WinOverlay:
         th = self._theme()
         title = rec["tip_title"]
         hint = rec.get("tip_hint") or ""
-        tw = max(self.f_chip.measure(title), self.f_small.measure(hint) if hint else 0) + 22
+        tw = max(self._ms(self.f_chip, title), self._ms(self.f_small, hint) if hint else 0) + 22
         bw = min(self.panel_w - 20, max(140, tw))
         bh = 20 + (30 if hint else 0)
         x, y, w, h = rec["rect"]
@@ -1380,7 +1654,11 @@ class WinOverlay:
         c.bind("<Button-4>", lambda e: self.mouse_mode and self.handle_command({"cmd": "prev_page"}))
         c.bind("<Button-5>", lambda e: self.mouse_mode and self.handle_command({"cmd": "next_page"}))
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
-        self.root.bind("<Map>", lambda e: self.root.after(30, lambda: self._set_click_through(not (self.mouse_mode or self.search_active))))
+        self.root.bind("<Map>", lambda e: self.root.after(30, self._on_map))
+
+    def _on_map(self):
+        self._last_ex = None
+        self._update_click_through()
 
     def _on_wheel(self, event):
         if not self.mouse_mode or self.search_active:
@@ -1406,15 +1684,18 @@ class WinOverlay:
         self.render()
 
     def _on_motion(self, event):
-        if not (self.mouse_mode or self.search_active):
+        if not self.visible:
             return
-        rec = self._hit_at(event.x, event.y)
+        rec = self._hit_at(event.x / self.dpi, event.y / self.dpi)
         self._set_hover(rec["key"] if rec else None)
 
     def _on_click(self, event):
-        if not (self.mouse_mode or self.search_active):
+        if not self.visible:
             return
-        rec = self._hit_at(event.x, event.y)
+        # Клик приходит только когда окно не прозрачно (режим мыши, поиск или
+        # курсор над интерактивным элементом — см. _poll_cursor), поэтому
+        # отдельная проверка mouse_mode здесь не нужна.
+        rec = self._hit_at(event.x / self.dpi, event.y / self.dpi)
         if not rec:
             return
         cmd, arg = rec["cmd"], rec.get("arg")
@@ -1427,7 +1708,8 @@ class WinOverlay:
         try:
             self._ipc = None
             if IS_WIN and getattr(self, "_hook", None):
-                user32.UnhookWindowsHookEx(self._hook)
+                _UnhookWindowsHookEx(self._hook)
+                self._hook = None
         except Exception:  # noqa: BLE001
             pass
         try:
@@ -1446,8 +1728,12 @@ def main() -> int:
     if tk is None:
         print("Не найден tkinter (установи Python для Windows с официального сайта).", file=sys.stderr)
         return 2
-    ov = WinOverlay()
-    ov.run()
+    try:
+        ov = WinOverlay()
+        ov.run()
+    except Exception:  # noqa: BLE001
+        _log_error("overlay-error.log", traceback.format_exc())
+        raise
     return 0
 
 

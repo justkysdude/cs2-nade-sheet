@@ -35,12 +35,29 @@ os.environ.setdefault("NADE_SHEET_HOME", str(BASE_DIR))
 import nade_config as ncfg  # noqa: E402
 import updater  # noqa: E402
 
-# В Windows .exe без консоли stdout может быть None или в cp1251/cp1252 —
-# принудительно UTF-8, чтобы русские сообщения не роняли запуск Studio.
+# В Windows .exe/pythonw без консоли stdout/stderr могут быть None, а в
+# cp1251/cp1252 — принудительно UTF-8, чтобы русские сообщения не роняли запуск.
+for _stream_name in ("stdout", "stderr"):
+    if getattr(sys, _stream_name, None) is None:
+        try:
+            setattr(sys, _stream_name, open(os.devnull, "w", encoding="utf-8"))
+        except OSError:
+            pass
 for _stream in (sys.stdout, sys.stderr):
     try:
         if _stream is not None and hasattr(_stream, "reconfigure"):
             _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def log_error(name: str, text: str) -> None:
+    """Ошибки запуска/сервера — в data/<name>: у .exe и pythonw нет консоли."""
+    try:
+        p = ncfg.DATA_DIR / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("a", encoding="utf-8") as fh:
+            fh.write(f"\n[{time.strftime('%Y-%m-%d %H:%M:%S')}]\n{text}\n")
     except Exception:  # noqa: BLE001
         pass
 
@@ -558,7 +575,11 @@ class Handler(BaseHTTPRequestHandler):
             sys.stderr.write("[studio] " + (fmt % args) + "\n")
 
     def _host_ok(self) -> bool:
-        host = (self.headers.get("Host") or "").split(":")[0].strip("[]").lower()
+        host = (self.headers.get("Host") or "").strip().lower()
+        if host.startswith("["):  # IPv6: [::1]:8765
+            host = host[1:].split("]", 1)[0]
+        else:
+            host = host.split(":", 1)[0]
         return host in ("127.0.0.1", "localhost", "::1")
 
     def _token_ok(self) -> bool:
@@ -686,6 +707,20 @@ class Handler(BaseHTTPRequestHandler):
                    .replace("{{VERSION}}", ncfg.APP_VERSION))
 
 
+class StudioHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    # На Windows SO_REUSEADDR (его ставит HTTPServer) позволяет второму процессу
+    # занять тот же порт — отключаем, чтобы два экземпляра Studio не конфликтовали.
+    if os.name == "nt":
+        allow_reuse_address = False
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionResetError, BrokenPipeError, ConnectionAbortedError)):
+            return
+        log_error("studio-error.log", traceback.format_exc())
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="CS2 Nade Sheet Studio — конструктор оверлея")
     ap.add_argument("--port", type=int, default=int(os.environ.get("NADE_SHEET_STUDIO_PORT") or 8765),
@@ -704,7 +739,7 @@ def main(argv: list[str] | None = None) -> int:
     last_err = None
     for port in [args.port] + [p for p in range(args.port + 1, args.port + 20) if p > 0]:
         try:
-            httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+            httpd = StudioHTTPServer(("127.0.0.1", port), Handler)
             break
         except OSError as e:
             last_err = e
@@ -719,6 +754,15 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[studio] CS2 Nade Sheet Studio {ncfg.APP_VERSION} ({updater.platform_key()})", flush=True)
     print(f"STUDIO_URL={url}", flush=True)
     print(f"[studio] токен сессии: {token}", flush=True)
+    # У .exe/pythonw нет консоли: если браузер не открылся, ссылку можно взять здесь.
+    link_path = None
+    if os.name == "nt" or getattr(sys, "frozen", False):
+        try:
+            link_path = ncfg.DATA_DIR / "studio-url.txt"
+            link_path.parent.mkdir(parents=True, exist_ok=True)
+            link_path.write_text(url + "\n", encoding="utf-8")
+        except OSError:
+            link_path = None
     if not (args.no_browser or args.headless):
         def _open():
             time.sleep(0.35)
@@ -751,8 +795,20 @@ def main(argv: list[str] | None = None) -> int:
         pass
     httpd.shutdown()
     httpd.server_close()
+    if link_path is not None:
+        try:
+            if link_path.read_text(encoding="utf-8").strip() == url:
+                link_path.unlink()
+        except OSError:
+            pass
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except SystemExit:
+        raise
+    except Exception:  # noqa: BLE001
+        log_error("studio-error.log", traceback.format_exc())
+        raise
