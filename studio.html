@@ -157,7 +157,7 @@ footer.foot{max-width:1280px;margin:0 auto;padding:0 22px 26px;color:var(--dim);
         <p class="sub">Короткая экскурсия по Studio — займёт полминуты. Этот блок можно закрыть, он больше не появится.</p>
         <ol class="small muted" style="padding-left:20px;margin:8px 0 0;line-height:1.7">
           <li><b>Бинды</b> — проверь горячие клавиши (по умолчанию <code>Super+F1</code> показывает/скрывает панель и <code>Super+F8</code> перечитывает базу). На Linux они пишутся в Sway и применяются сразу.</li>
-          <li><b>Авторежим CS2</b> — включи приёмник GSI и установи конфиг в CS2: оверлей сам переключит карту и сторону и покажет расстояние до точки броска.</li>
+          <li><b>Авторежим CS2</b> — включи приёмник GSI и установи конфиг в CS2: оверлей сам переключит карту и сторону, а в режиме наблюдателя (GOTV/демо) ещё и покажет расстояние до точки броска.</li>
           <li><b>Оформление</b> — выбери монитор, сторону панели, цвета и размер шрифта. Всё применяется на лету.</li>
           <li><b>Профиль</b> — сохрани настройки, избранное и свои раскидки в zip или перенеси их на другой компьютер.</li>
         </ol>
@@ -329,13 +329,13 @@ footer.foot{max-width:1280px;margin:0 auto;padding:0 22px 26px;color:var(--dim);
       <div>
         <div class="card">
           <h2>Авторежим CS2 · Game State Integration</h2>
-          <p class="sub">CS2 сам присылает оверлею карту, сторону и позицию игрока на локальный HTTP-приёмник <code>127.0.0.1</code>. Оверлей переключает карту и сторону, показывает расстояние до точки броска и может сортировать раскидки по близости. В процесс игры ничего не внедряется, файлы игры не меняются — в папку <code>game/csgo/cfg</code> кладётся только отдельный конфиг GSI по твоей кнопке.</p>
+          <p class="sub">CS2 сам присылает оверлею карту и сторону (а в режиме наблюдателя — ещё и позицию) на локальный HTTP-приёмник <code>127.0.0.1</code>. Оверлей переключает карту и сторону, а когда приходит позиция — показывает расстояние до точки броска и сортирует раскидки по близости. Важно: в обычной игре CS2 не отправляет позицию игрока, она доступна только наблюдателю (GOTV/демо). В процесс игры ничего не внедряется, файлы игры не меняются — в папку <code>game/csgo/cfg</code> кладётся только отдельный конфиг GSI по твоей кнопке.</p>
           <div class="row" style="margin-bottom:12px">
             <label class="check"><input type="checkbox" id="gsiEnabled"> включить авторежим</label>
             <label class="check"><input type="checkbox" id="gsiAutoMap"> авто-карта</label>
             <label class="check"><input type="checkbox" id="gsiAutoSide"> авто-сторона</label>
-            <label class="check"><input type="checkbox" id="gsiSortNear"> сортировать по близости</label>
-            <label class="check"><input type="checkbox" id="gsiShowDistance"> расстояние до точки</label>
+            <label class="check"><input type="checkbox" id="gsiSortNear"> сортировать по близости <span class="muted">(наблюдатель/GOTV)</span></label>
+            <label class="check"><input type="checkbox" id="gsiShowDistance"> расстояние до точки <span class="muted">(наблюдатель/GOTV)</span></label>
           </div>
           <div class="frow">
             <div class="field"><label class="f">Порт на 127.0.0.1</label><input type="number" id="gsiPort" min="1024" max="65535" step="1"></div>
@@ -1045,7 +1045,8 @@ function renderGsi(){
   if (st.mapRaw || st.mapSlug) lines.push("Карта от CS2: " + (st.mapRaw || "") + (st.mapSlug ? " → " + st.mapSlug : ""));
   if (st.team) lines.push("Сторона от CS2: " + String(st.team).toUpperCase());
   if (st.phase) lines.push("Фаза раунда: " + st.phase);
-  if (st.hasPosition) lines.push("Позиция игрока: получена");
+  if (st.hasPosition) lines.push("Позиция игрока: получена — расстояние и сортировка активны");
+  else if (st.connected) lines.push("Позиция игрока: недоступна (CS2 передаёт позицию только наблюдателю: GOTV/демо)");
   lines.push("Конфиг GSI в CS2: " + (gi.installed ? "установлен ✓" : "не установлен"));
   $("gsiStatus").textContent = lines.join("\n");
   const dirs = gi.cfgDirs || [];
