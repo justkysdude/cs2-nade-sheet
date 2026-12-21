@@ -11,12 +11,22 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk
 
 # В CI может не быть typelib GtkLayerShell — для тестов клавиш он не нужен.
-try:
-    gi.require_version("GtkLayerShell", "0.1")
-except ValueError:
-    import types as _types
-    import gi.repository as _girepo
-    _girepo.GtkLayerShell = _types.ModuleType("gi.repository.GtkLayerShell")
+_orig_require_version = gi.require_version
+
+
+def _require_version(ns: str, ver: str) -> None:
+    if ns == "GtkLayerShell":
+        try:
+            _orig_require_version(ns, ver)
+        except ValueError:
+            import types as _types
+            import gi.repository as _girepo
+            _girepo.GtkLayerShell = _types.ModuleType("gi.repository.GtkLayerShell")
+        return
+    _orig_require_version(ns, ver)
+
+
+gi.require_version = _require_version
 
 import overlay as ol
 import nade_config as ncfg
