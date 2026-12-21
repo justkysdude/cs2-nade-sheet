@@ -344,8 +344,69 @@ def render_sway_conf(cfg: dict | None = None, run_script: str | None = None) -> 
     return "\n".join(lines) + "\n"
 
 
+def _sway_dir() -> Path:
+    cfg_home = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    return cfg_home / "sway"
+
+
 def default_sway_conf_path() -> Path:
-    return Path.home() / ".config" / "sway" / "nade-sheet.conf"
+    return _sway_dir() / "nade-sheet.conf"
+
+
+def default_sway_config_path() -> Path:
+    return _sway_dir() / "config"
+
+
+def ensure_sway_include(config_path: str | Path | None = None,
+                        conf_path: str | Path | None = None) -> dict:
+    """Один раз добавляет в конец ~/.config/sway/config строку include для
+    nade-sheet.conf, если её там ещё нет. Перед правкой — резервная копия
+    config.bak-nade-sheet (создаётся один раз, не перезаписывается)."""
+    conf_p = Path(conf_path).expanduser() if conf_path else default_sway_conf_path()
+    cfg_p = Path(config_path).expanduser() if config_path else default_sway_config_path()
+    try:
+        text = cfg_p.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {"ok": False, "changed": False, "path": str(cfg_p),
+                "error": "конфиг Sway не найден"}
+    except OSError as e:
+        return {"ok": False, "changed": False, "path": str(cfg_p), "error": str(e)}
+    try:
+        conf_res = conf_p.resolve()
+    except OSError:
+        conf_res = conf_p
+    for raw in text.splitlines():
+        s = raw.strip()
+        if not s or s.startswith("#") or not s.startswith("include "):
+            continue
+        target = s[len("include "):].strip().strip('"\'')
+        try:
+            t_res = Path(target).expanduser().resolve()
+        except OSError:
+            continue
+        if t_res == conf_res:
+            return {"ok": True, "changed": False, "path": str(cfg_p), "backup": None}
+    backup = cfg_p.with_name(cfg_p.name + ".bak-nade-sheet")
+    backup_path = None
+    try:
+        if not backup.exists():
+            shutil.copy2(cfg_p, backup)
+        backup_path = str(backup)
+        sep = "" if (not text or text.endswith("\n")) else "\n"
+        new_text = (text + sep
+                    + "\n# CS2 Nade Sheet overlay (шпаргалка по раскидкам)\n"
+                    + f"include {conf_p}\n")
+        tmp = cfg_p.with_name(cfg_p.name + ".tmp-nade-sheet")
+        tmp.write_text(new_text, encoding="utf-8")
+        try:
+            os.chmod(tmp, cfg_p.stat().st_mode & 0o777)
+        except OSError:
+            pass
+        os.replace(tmp, cfg_p)
+    except OSError as e:
+        return {"ok": False, "changed": False, "path": str(cfg_p),
+                "backup": backup_path, "error": str(e)}
+    return {"ok": True, "changed": True, "path": str(cfg_p), "backup": backup_path}
 
 
 def write_sway_conf(cfg: dict | None = None, path: str | Path | None = None,

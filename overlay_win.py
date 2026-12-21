@@ -170,7 +170,7 @@ def _log_error(name: str, text: str) -> None:
         pass
 
 if not IS_WIN:
-    if __name__ == "__main__":
+    if __name__ == "__main__" and "--version" not in sys.argv[1:]:
         print("overlay_win.py предназначен для Windows. На Linux используй overlay.py (Wayland/Sway).",
               file=sys.stderr)
     # Всё равно импортируем модуль без падения, чтобы py_compile/тесты работали.
@@ -229,6 +229,7 @@ class WinOverlay:
         self.root.configure(bg=self.cfg["theme"]["bg"])
         self.canvas = tk.Canvas(self.root, highlightthickness=0, bd=0, bg=self.cfg["theme"]["bg"])
         self.canvas.pack(fill="both", expand=True)
+        self._card_cache: dict = {}
         self.scale = float(self.cfg["layout"]["font_scale"])
         self._init_dpi()
         self._init_fonts()
@@ -243,7 +244,7 @@ class WinOverlay:
         self.hover = None
         self.hits: list[dict] = []
         self._img_cache: "OrderedDict[str, object]" = OrderedDict()
-        self._img_cache_max = 96
+        self._img_cache_max = 32
         self._pressed = set()
         self._hotkeys: list[tuple[frozenset, int, str]] = []
         self._prev_fg = 0
@@ -278,10 +279,20 @@ class WinOverlay:
         пикселях, шрифты Tk масштабируются сами; canvas в конце render умножается на dpi."""
         dpi = 0
         if IS_WIN:
+            # DPI монитора, на котором стоит окно (на мультимониторных системах
+            # надёжнее, чем GetDpiForSystem), с откатом к системному DPI.
             try:
-                dpi = int(user32.GetDpiForSystem())
+                fn = user32.GetDpiForWindow
+                fn.argtypes = [wintypes.HWND]
+                fn.restype = wintypes.UINT
+                dpi = int(fn(int(self.root.winfo_id())))
             except Exception:  # noqa: BLE001
                 dpi = 0
+            if not dpi:
+                try:
+                    dpi = int(user32.GetDpiForSystem())
+                except Exception:  # noqa: BLE001
+                    dpi = 0
         if not dpi:
             try:
                 dpi = int(round(float(self.root.winfo_fpixels("1i"))))
@@ -318,6 +329,9 @@ class WinOverlay:
         self.f_mono = tkfont.Font(family="Consolas", size=max(7, int(9 * s)))
         self.f_star = tkfont.Font(family=fam, size=max(9, int(13 * s)), weight="bold")
         self.f_help = tkfont.Font(family=fam, size=max(8, int(10 * s)))
+        cache = getattr(self, "_card_cache", None)
+        if cache is not None:
+            cache.clear()
 
     def _load_data(self):
         try:
@@ -399,8 +413,10 @@ class WinOverlay:
         d = self.dpi
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
         margin = int(round(lay["margin"] * d))
-        self.panel_w = min(int(lay["panel_width"]), max(320, int((sw - 2 * margin) / d)))
-        self.panel_h = max(480, int((sh - 2 * margin) / d))
+        # Не даём панели стать шире/выше логического экрана (маленькие экраны с
+        # масштабом 150–200 %): иначе футер и карточки уезжают за край.
+        self.panel_w = min(int(lay["panel_width"]), max(420, int((sw - 2 * margin) / d)))
+        self.panel_h = max(360, int((sh - 2 * margin) / d))
         pw, ph = int(round(self.panel_w * d)), int(round(self.panel_h * d))
         x = sw - pw - margin
         y = margin
@@ -410,6 +426,9 @@ class WinOverlay:
             self.root.attributes("-alpha", max(0.55, min(1.0, float(lay["opacity"]) + 0.05)))
         except Exception:  # noqa: BLE001
             pass
+        cache = getattr(self, "_card_cache", None)
+        if cache is not None:
+            cache.clear()
 
     def _make_entry(self):
         self.query_var = tk.StringVar(value="")
@@ -418,7 +437,24 @@ class WinOverlay:
                               insertbackground=self.cfg["theme"]["accent"], font=self.f_sub, bd=0)
         self.entry.bind("<Return>", lambda e: self._close_search())
         self.entry.bind("<Escape>", lambda e: self._close_search())
+        self.entry.bind("<Control-u>", lambda e: self._clear_query_from_entry())
+        self.entry.bind("<Control-a>", lambda e: self._select_all_from_entry())
         self.query_var.trace_add("write", self._on_query_changed)
+
+    def _clear_query_from_entry(self):
+        self.query_var.set("")
+        self.query = ""
+        self.page = 0
+        self.render()
+        return "break"
+
+    def _select_all_from_entry(self):
+        try:
+            self.entry.selection_range(0, "end")
+            self.entry.icursor("end")
+        except Exception:  # noqa: BLE001
+            pass
+        return "break"
 
     def _on_query_changed(self, *_a):
         if self.search_active:
@@ -496,19 +532,20 @@ class WinOverlay:
         включения режима мыши, а остальные клики уходят в игру. Заодно hover и
         периодический topmost."""
         try:
-            if IS_WIN and self.visible and not self.mouse_mode and not self.search_active:
-                pos = self._cursor_logical()
-                rec = self._hit_at(pos[0], pos[1]) if pos else None
-                self._set_click_through(rec is None)
-                self._set_hover(rec["key"] if rec else None)
+            if IS_WIN and self.visible:
                 self._ticks += 1
+                if not self.mouse_mode and not self.search_active:
+                    pos = self._cursor_logical()
+                    rec = self._hit_at(pos[0], pos[1]) if pos else None
+                    self._set_click_through(rec is None)
+                    self._set_hover(rec["key"] if rec else None)
                 if self._ticks % 40 == 0:
                     self._raise_topmost()
         except Exception:  # noqa: BLE001
             pass
         finally:
             try:
-                self.root.after(40, self._poll_cursor)
+                self.root.after(30, self._poll_cursor)
             except Exception:  # noqa: BLE001
                 pass
 
@@ -607,7 +644,9 @@ class WinOverlay:
     @staticmethod
     def _vk_for_key(key: str) -> int | None:
         k = key.upper()
-        if len(k) == 1 and (k.isalpha() or k.isdigit()):
+        # Только латиница/цифры: ord('Ф') дал бы бессмысленный VK; не-ASCII буквы
+        # не привязаны к физической клавише.
+        if len(k) == 1 and (("A" <= k <= "Z") or ("0" <= k <= "9")):
             return ord(k)
         if k.startswith("F") and k[1:].isdigit() and 1 <= int(k[1:]) <= 24:
             return 0x70 + int(k[1:]) - 1
@@ -616,8 +655,24 @@ class WinOverlay:
                  "UP": 0x26, "DOWN": 0x28, "LEFT": 0x25, "RIGHT": 0x27, "HOME": 0x24,
                  "END": 0x23, "PAGE_UP": 0x21, "PAGE_DOWN": 0x22, "MINUS": 0xBD,
                  "EQUAL": 0xBB, "COMMA": 0xBC, "PERIOD": 0xBE, "SLASH": 0xBF,
-                 "BACKSLASH": 0xDC, "PRINT": 0x2C}
-        return table.get(k)
+                 "BACKSLASH": 0xDC, "PRINT": 0x2C, "SEMICOLON": 0xBA, "APOSTROPHE": 0xDE,
+                 "GRAVE": 0xC0, "BRACKET_LEFT": 0xDB, "BRACKET_RIGHT": 0xDD,
+                 "BRACKETLEFT": 0xDB, "BRACKETRIGHT": 0xDD, "PLUS": 0xBB}
+        if k in table:
+            return table[k]
+        if len(key) == 1 and IS_WIN:
+            # Пунктуация и прочие одиночные символы — через раскладку Windows.
+            try:
+                fn = user32.VkKeyScanW
+                fn.argtypes = [ctypes.c_wchar]
+                fn.restype = ctypes.c_short
+                scan = int(fn(key))
+                vk = scan & 0xFF
+                if vk not in (0, 0xFF):
+                    return vk
+            except Exception:  # noqa: BLE001
+                pass
+        return None
 
     def _build_hotkeys(self):
         out = []
@@ -810,7 +865,8 @@ class WinOverlay:
                                                "toggle_search", "set_query", "clear_search", "set_favorite"):
             self._close_search(render=False)
         if self.help_open and cmd not in ("status", "ping", "toggle_help", "open_help",
-                                           "close_help", "set_help", "reload", "hide", "toggle"):
+                                           "close_help", "set_help", "open_studio",
+                                           "reload", "hide", "toggle"):
             self.help_open = False
         if cmd in ("status", "ping"):
             return self.status()
@@ -823,14 +879,22 @@ class WinOverlay:
                               Path(sys.executable).resolve().parent / "CS2NadeSheetStudio.exe"]
                 for exe in candidates:
                     if exe.is_file():
-                        subprocess.Popen([str(exe)], cwd=str(exe.parent),
-                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        try:
+                            subprocess.Popen([str(exe)], cwd=str(exe.parent),
+                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        except OSError as e:
+                            return {"ok": False, "error": f"не удалось запустить {exe.name}: {e}"}
+                        self.render()
                         return self.status()
                 return {"ok": False, "error": "CS2NadeSheetStudio.exe не найден рядом с оверлеем"}
             app = BASE_DIR / "nade_sheet_app.py"
             if app.is_file():
-                subprocess.Popen([sys.executable, str(app)], cwd=str(BASE_DIR),
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                try:
+                    subprocess.Popen([sys.executable, str(app)], cwd=str(BASE_DIR),
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except OSError as e:
+                    return {"ok": False, "error": f"не удалось запустить Studio: {e}"}
+                self.render()
                 return self.status()
             return {"ok": False, "error": "nade_sheet_app.py не найден"}
         if cmd in ("toggle_help", "open_help", "close_help", "set_help"):
@@ -1100,6 +1164,9 @@ class WinOverlay:
 
     def reload_all(self):
         keep = (self.map_slug, self.gtype, self.side, self.page)
+        cache = getattr(self, "_card_cache", None)
+        if cache is not None:
+            cache.clear()
         old_show = self.cfg["layout"].get("show_images")
         self.reload_config_only()
         if self.cfg["layout"].get("show_images") != old_show:
@@ -1163,16 +1230,71 @@ class WinOverlay:
         return self.canvas.create_text(x, y, text=text, **kw)
 
     def _wrap_lines(self, text, font, width):
+        """Сколько строк займёт текст при переносе по словам в колонке width
+        (логические px). Повторяет перенос Tk create_text: слова целиком, а слишком
+        длинные слова режутся по символам."""
         if not text:
             return 0
-        cw = max(4.0, float(font.measure("0")) / self.dpi)
-        cpl = max(8, int(width / cw))
-        lines = 0
+        max_px = max(1.0, float(width) * self.dpi)
+        total = 0
         for para in str(text).split("\n"):
-            lines += max(1, math.ceil(len(para) / cpl))
-        return lines
+            words = para.split(" ")
+            n = 1
+            cur = ""
+            for w in words:
+                trial = w if not cur else cur + " " + w
+                if font.measure(trial) <= max_px:
+                    cur = trial
+                    continue
+                if cur:
+                    n += 1
+                    cur = w
+                else:
+                    cur = w
+                while cur and font.measure(cur) > max_px:
+                    lo, hi, fit = 1, len(cur), 0
+                    while lo <= hi:
+                        mid = (lo + hi) // 2
+                        if font.measure(cur[:mid]) <= max_px:
+                            fit = mid
+                            lo = mid + 1
+                        else:
+                            hi = mid - 1
+                    fit = max(1, fit)
+                    if fit >= len(cur):
+                        break
+                    n += 1
+                    cur = cur[fit:]
+            total += n
+        return max(1, total)
+
+    def _fit_lines(self, text, font, width, max_lines):
+        """Обрезает текст с «…», чтобы он занял не больше max_lines строк
+        (иначе длинное описание вылезало бы за высоту карточки)."""
+        text = str(text or "")
+        if max_lines <= 0 or not text:
+            return ""
+        if self._wrap_lines(text, font, width) <= max_lines:
+            return text
+        lo, hi, best = 0, len(text) - 1, "…"
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            cand = text[:mid].rstrip() + "…"
+            if self._wrap_lines(cand, font, width) <= max_lines:
+                best = cand
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        return best
 
     def _card_metrics(self, r):
+        cache = getattr(self, "_card_cache", None)
+        ckey = (r.get("id"), bool(self.images), self.panel_w, self.dpi,
+                round(float(getattr(self, "scale", 1.0)), 3))
+        if cache is not None:
+            hit = cache.get(ckey)
+            if hit is not None:
+                return hit
         pad = 16
         cw = self.panel_w - 44 - 2 * pad
         thumb_w = min(float(self.cfg["layout"]["thumb_width"]), cw * 0.5)
@@ -1180,7 +1302,8 @@ class WinOverlay:
         use_img = (self.images and Image is not None and ImageTk is not None
                    and self._img_path(r["id"]).is_file())
         title = f"{r.get('titleFrom') or ''}  →  {r.get('titleTo') or ''}".strip(" →") or "Раскидка"
-        title_lines = min(3, self._wrap_lines(title, self.f_card_title, cw - 70))
+        title = self._fit_lines(title, self.f_card_title, cw, 3)
+        title_lines = self._wrap_lines(title, self.f_card_title, cw)
         title_h = title_lines * (self._lh(self.f_card_title) + 1)
         bits = []
         if r.get("technique"):
@@ -1198,131 +1321,186 @@ class WinOverlay:
         if console and not console.startswith("setpos"):
             console = ""
         desc = (r.get("description") or "").strip()
-        if not use_img and len(desc) > 280:
-            desc = desc[:277].rstrip() + "…"
         col_w = cw - thumb_w - 12 if use_img else cw
         lh = self._lh(self.f_meta)
         meta_h = self._wrap_lines(meta, self.f_meta, col_w) * lh if meta else 0
         cons_lines = self._wrap_lines(console, self.f_mono, col_w - 16) if console else 0
         cons_h = cons_lines * self._lh(self.f_mono) + 14 if console else 0
+        overhead = (meta_h + 3 if meta else 0) + (cons_h + 5 if console else 0)
         desc_h = 0
+        desc_text = ""
         if desc:
             desc_font = self.f_small
-            max_lines = 6 if not use_img else max(1, int((thumb_h - meta_h - cons_h - 12) / max(1, self._lh(desc_font))))
-            dl = min(max_lines, self._wrap_lines("▸ " + desc, desc_font, col_w))
-            desc_h = dl * self._lh(desc_font) if dl > 0 else 0
-        text_h = meta_h + (cons_h + 5 if console else 0) + (desc_h + 4 if desc else 0)
+            if use_img:
+                room = max(1.0, thumb_h - overhead)
+                max_lines = max(1, int(room // max(1.0, self._lh(desc_font))))
+            else:
+                max_lines = 6
+            desc_text = self._fit_lines("▸ " + desc, desc_font, col_w, max_lines)
+            if desc_text:
+                desc_h = self._wrap_lines(desc_text, desc_font, col_w) * self._lh(desc_font)
+        text_h = overhead + desc_h
         body_h = max(thumb_h if use_img else 0.0, text_h)
-        if not use_img and desc:
-            # без картинки описание идёт на всю ширину — пересчёт не критичен для точности
-            pass
         h = 11 + 21 + 6 + title_h + 7 + body_h + 11
-        return {"height": h + 4, "use_img": use_img, "thumb_w": thumb_w, "thumb_h": thumb_h,
-                "title": title, "title_h": title_h, "meta": meta, "console": console,
-                "desc": desc, "col_w": col_w, "cw": cw, "pad": pad}
+        m = {"height": h + 4, "use_img": use_img, "thumb_w": thumb_w, "thumb_h": thumb_h,
+             "title": title, "title_h": title_h, "meta": meta, "console": console,
+             "desc": desc_text, "col_w": col_w, "cw": cw, "pad": pad}
+        if cache is not None:
+            cache[ckey] = m
+        return m
 
     def _layout_for_width(self, filtered):
         """Собирает геометрию чипов, кнопок и страниц (без рисования)."""
         th, PAD = self._theme(), 22.0
         inner = self.panel_w - 2 * PAD
         hits = []
+        labels = []
         y = 76.0
-        # карта
-        def chip(label, key, cmd, arg, active, accent, tip, count=None, x=None):
-            txt = f"{label}  {count}" if count is not None else label
-            tw = self._ms(self.f_chip, txt)
-            cw, ch = tw + 20.0, 25.0
-            rec = {"key": key, "rect": (x, yy, cw, ch), "label": label, "text": txt,
-                   "active": active, "accent": accent, "cmd": cmd, "arg": arg,
-                   "tip_title": tip[0], "tip_hint": tip[1]}
-            hits.append(rec)
-            return cw
-        lx = PAD
-        self._text(lx, y + 12.0, "КАРТА", self.f_small, th["muted"], anchor="w", tags=("static",))
-        x_start = lx + 52.0
-        x = x_start
-        yy = y
+        chip_h = 25.0
+        gap = 6.0
+        right = PAD + inner
+
+        def pack(items, x_start, x_right, cy):
+            """Раскладка чипов по строкам (с переносом, если не влезают в ширину).
+            items: (label, text, key, cmd, arg, active, accent, (tip_title, tip_hint))."""
+            x = x_start
+            for label, txt, key, cmd, arg, active, accent, tip in items:
+                cw = self._ms(self.f_chip, txt) + 20.0
+                if x + cw > x_right + 0.5 and x > x_start:
+                    x = x_start
+                    cy += chip_h + gap
+                hits.append({"key": key, "rect": (x, cy, cw, chip_h), "label": label,
+                             "text": txt, "active": active, "accent": accent, "cmd": cmd,
+                             "arg": arg, "tip_title": tip[0], "tip_hint": tip[1]})
+                x += cw + gap
+            return cy
+
+        # ---- карта
+        labels.append(("КАРТА", PAD, y + 12.0, "w"))
+        map_items = []
         for m in self.maps:
-            tw = self._ms(self.f_chip, f"{m['name']}  {m['count']}") + 20.0
-            if x + tw > PAD + inner + 0.5 and x > x_start:
-                x = x_start
-                yy += 31.0
-            chip(m["name"], f"map:{m['slug']}", "set_map", m["slug"], m["slug"] == self.map_slug,
-                 th["accent"], (f"Карта: {m['name']}", "ЛКМ — выбрать карту · " + self._kb("next_map") + " / " + self._kb("prev_map")),
-                 m["count"], x)
-            x += tw + 6.0
-        y = yy + 25.0 + 9.0
-        # типы
-        lx = PAD
-        self._text(lx, y + 12, "ТИП", self.f_small, th["muted"], anchor="w", tags=("static",))
-        x = lx + 52.0
+            label = m["name"]
+            map_items.append((
+                label, f"{label}  {m['count']}", f"map:{m['slug']}", "set_map", m["slug"],
+                m["slug"] == self.map_slug, th["accent"],
+                (f"Карта: {label}", "ЛКМ — выбрать карту · "
+                 + self._kb_short("next_map") + " / " + self._kb_short("prev_map")),
+            ))
+        y = pack(map_items, PAD + 52.0, right, y) + chip_h + 9.0
+
+        # ---- типы
+        labels.append(("ТИП", PAD, y + 12.0, "w"))
+        type_names = {"smoke": "Дым", "flash": "Флеш", "molotov": "Молотов", "he": "ХЕ"}
+        type_accent = {"smoke": "#9cc4f5", "flash": "#ffd866", "molotov": "#ff9a62", "he": "#ff6b7a"}
+        type_items = []
         for key in ["all"] + TYPE_ORDER:
             cnt = self._count(self.map_slug, self.side, key)
-            label = "Все" if key == "all" else {"smoke": "Дым", "flash": "Флеш", "molotov": "Молотов", "he": "ХЕ"}[key]
-            accent = th["accent"] if key == "all" else {"smoke": "#9cc4f5", "flash": "#ffd866", "molotov": "#ff9a62", "he": "#ff6b7a"}[key]
-            tw = self._ms(self.f_chip, f"{label}  {cnt}") + 20.0
-            if x + tw > PAD + inner:
-                break
-            chip(label, f"type:{key}", "set_type", key, self.gtype == key, accent,
-                 (f"Тип: {label}", "ЛКМ — фильтр по типу · " + self._kb("next_type")), cnt, x)
-            x += tw + 6.0
-        y += 25.0 + 8.0
-        # сторона + избранное
-        self._text(PAD, y + 12, "СТОРОНА", self.f_small, th["muted"], anchor="w", tags=("static",))
-        x = PAD + 70.0
+            label = "Все" if key == "all" else type_names[key]
+            accent = th["accent"] if key == "all" else type_accent[key]
+            type_items.append((
+                label, f"{label}  {cnt}", f"type:{key}", "set_type", key, self.gtype == key,
+                accent, (f"Тип: {label}", "ЛКМ — фильтр по типу · " + self._kb_short("next_type")),
+            ))
+        y = pack(type_items, PAD + 52.0, right, y) + chip_h + 8.0
+
+        # ---- сторона + избранное; справа на строке стороны — «Найдено: N»
+        found_text = f"Найдено: {len(filtered)}"
+        found_w = self._ms(self.f_sub, found_text)
+        side_right = right - found_w - 14.0
+        labels.append(("СТОРОНА", PAD, y + 12.0, "w"))
+        side_accent = {"all": th["accent"], "t": "#ffb86c", "ct": "#89b4fa"}
+        side_items = []
         for key, label in (("all", "Все"), ("t", "T"), ("ct", "CT")):
             cnt = self._count(self.map_slug, key, "all")
-            accent = {"all": th["accent"], "t": "#ffb86c", "ct": "#89b4fa"}[key]
-            tw = self._ms(self.f_chip, f"{label}  {cnt}") + 20.0
-            chip(label, f"side:{key}", "set_side", key, self.side == key, accent,
-                 (f"Сторона: {label}", "ЛКМ — фильтр по стороне · " + self._kb("next_side")), cnt, x)
-            x += tw + 6.0
+            side_items.append((
+                label, f"{label}  {cnt}", f"side:{key}", "set_side", key, self.side == key,
+                side_accent[key],
+                (f"Сторона: {label}", "ЛКМ — фильтр по стороне · " + self._kb_short("next_side")),
+            ))
         fav_cnt = len(self._fav_ids())
-        tw = self._ms(self.f_chip, f"★ Избранное  {fav_cnt}") + 20.0
-        if x + tw <= PAD + inner + 0.5:
-            chip("★ Избранное", "fav_filter", "toggle_fav_only", None, self.fav_only, th["warn"],
-                 ("Только избранные" if not self.fav_only else "Показать все",
-                  "ЛКМ — фильтр по избранным ★ · " + self._kb("toggle_fav_only")), fav_cnt, x)
-        y += 25.0 + 9.0
+        fav_label = "★ Избранное"
+        side_items.append((
+            fav_label, f"{fav_label}  {fav_cnt}", "fav_filter", "toggle_fav_only", None,
+            self.fav_only, th["warn"],
+            ("Только избранные" if not self.fav_only else "Показать все",
+             "ЛКМ — фильтр по избранным ★ · " + self._kb_short("toggle_fav_only")),
+        ))
+        side_last_y = pack(side_items, PAD + 70.0, side_right, y)
+        self._found_pos = (right, y + chip_h / 2.0, found_text)
+        y = side_last_y + chip_h + 9.0
+        self._labels = labels
         self._hline_y = y
         y += 10.0
         cards_top = y
-        # подвал
+        # подвал: кнопки справа; на узкой панели переносятся на несколько строк
         fbtn_h = 24.0
-        fy = self.panel_h - 34.0
-        fb = [("prev_page", None, "‹ Стр."), ("next_page", None, "Стр. ›"),
-              ("toggle_images", None, "Фото: вкл" if self.images else "Фото: выкл"),
-              ("toggle_mouse", None, "Мышь: вкл" if self.mouse_mode else "Мышь: выкл"),
-              ("toggle_help", None, "Помощь ?"), ("hide", None, "Скрыть")]
-        widths = [self._ms(self.f_small, lbl) + 18.0 for _, _, lbl in fb]
-        total = sum(widths) + 6.0 * (len(fb) - 1)
-        fx = PAD + inner - total
+        fb = [
+            ("prev_page", None, "‹ Стр.", "Предыдущая страница",
+             "ЛКМ — листать назад · " + self._kb_short("prev_page")),
+            ("next_page", None, "Стр. ›", "Следующая страница",
+             "ЛКМ — листать вперёд · " + self._kb_short("next_page")),
+            ("toggle_images", None, "Фото: вкл" if self.images else "Фото: выкл",
+             "Фото-подсказки: " + ("вкл" if self.images else "выкл"),
+             "ЛКМ — скрыть/показать фото · " + self._kb_short("toggle_images")),
+            ("toggle_mouse", None, "Мышь: вкл" if self.mouse_mode else "Мышь: выкл",
+             "Режим мыши: " + ("вкл" if self.mouse_mode else "выкл"),
+             "ЛКМ — вся панель ловит мышь и колесо · " + self._kb_short("toggle_mouse")),
+            ("toggle_help", None, "Помощь ?", "Все горячие клавиши",
+             "ЛКМ — показать/скрыть помощь · " + self._kb_short("toggle_help")),
+            ("hide", None, "Скрыть", "Скрыть панель",
+             "ЛКМ — спрятать оверлей · " + self._kb_short("toggle") + " — показать"),
+        ]
+        gap_f = 6.0
+        sized = [(cmd, arg, lbl, title, hint, self._ms(self.f_small, lbl) + 18.0)
+                 for cmd, arg, lbl, title, hint in fb]
+        frows: list[list] = []
+        cur_row: list = []
+        cur_w = 0.0
+        for item in sized:
+            bw = item[5]
+            add = bw if not cur_row else bw + gap_f
+            if cur_row and cur_w + add > inner + 0.5:
+                frows.append(cur_row)
+                cur_row, cur_w, add = [], 0.0, bw
+            cur_row.append(item)
+            cur_w += add
+        if cur_row:
+            frows.append(cur_row)
+        footer_top = self.panel_h - 34.0 - (len(frows) - 1) * (fbtn_h + 5.0)
         self._footer_buttons = []
-        for (cmd, arg, lbl), bw in zip(fb, widths):
-            r = (fx, fy, bw, fbtn_h)
-            rec = {"key": f"footer:{cmd}", "rect": r, "label": lbl, "cmd": cmd, "arg": arg,
-                   "tip_title": lbl, "tip_hint": "ЛКМ — " + lbl.lower()}
-            self._footer_buttons.append(rec)
-            fx += bw + 6.0
+        for ri, row in enumerate(frows):
+            row_w = sum(it[5] for it in row) + gap_f * (len(row) - 1)
+            fx = right - row_w
+            fy = footer_top + ri * (fbtn_h + 5.0)
+            for cmd, arg, lbl, title, hint, bw in row:
+                rec = {"key": f"footer:{cmd}", "rect": (fx, fy, bw, fbtn_h), "label": lbl,
+                       "cmd": cmd, "arg": arg, "tip_title": title, "tip_hint": hint}
+                self._footer_buttons.append(rec)
+                fx += bw + gap_f
         hits.extend(self._footer_buttons)
+        self._footer_top = footer_top
         # ? и поиск
         self._help_rect = (PAD + inner - 25.0, 14.5, 25.0, 22.0)
         hits.append({"key": "help_btn", "rect": self._help_rect, "cmd": "toggle_help", "arg": None,
-                     "tip_title": "Все горячие клавиши", "tip_hint": "ЛКМ — показать/скрыть помощь · " + self._kb("toggle_help")})
+                     "tip_title": "Все горячие клавиши",
+                     "tip_hint": "ЛКМ — показать/скрыть помощь · " + self._kb_short("toggle_help")})
         self._search_rect = (PAD + inner - 300.0, 38.5, 300.0, 27.0)
         if self._search_rect[0] < PAD + 230:
             self._search_rect = (PAD + inner - 250.0, 38.5, 250.0, 27.0)
+        if self._search_rect[2] > inner:
+            self._search_rect = (PAD, 38.5, inner, 27.0)
         hits.append({"key": "search_box", "rect": self._search_rect, "cmd": "open_search", "arg": None,
-                     "tip_title": "Поиск по словам", "tip_hint": "ЛКМ — ввести слова · " + self._kb("toggle_search")})
+                     "tip_title": "Поиск по словам",
+                     "tip_hint": "ЛКМ — ввести слова · " + self._kb_short("toggle_search")})
         self._clear_rect = None
         if self.query:
             cw = 21.0
             self._clear_rect = (self._search_rect[0] + self._search_rect[2] - cw - 4.0,
                                 self._search_rect[1] + 3.5, cw, 20.0)
             hits.append({"key": "search_clear", "rect": self._clear_rect, "cmd": "clear_search", "arg": None,
-                         "tip_title": "Очистить поиск", "tip_hint": "ЛКМ — стереть запрос"})
+                         "tip_title": "Очистить поиск", "tip_hint": "ЛКМ — стереть запрос · Ctrl+U в поле ввода"})
         self._cards_top = cards_top
-        self._cards_bottom = self.panel_h - 38.0
+        self._cards_bottom = footer_top - 4.0
         # пагинация
         avail = max(80.0, self._cards_bottom - cards_top)
         pages, cur, cur_h = [], [], 0.0
@@ -1384,6 +1562,8 @@ class WinOverlay:
         # панель
         c.create_rectangle(0, 0, W, H, fill=th["bg"], outline=th["panel_border"], width=1)
         c.create_rectangle(PAD, 18, PAD + 4, 60, fill=th["accent"], outline="")
+        for txt, lx, ly, anch in getattr(self, "_labels", ()):
+            self._text(lx, ly, txt, self.f_small, th["muted"], anchor=anch)
         self._text(PAD + 14, 16, self.cfg["texts"]["title"], self.f_title, th["text"])
         sub = (f"{self.total} раскидок · {len(self.maps)} карт · csnades.gg"
                + (f" · своих: {sum(1 for r in self.lineups if r.get('custom'))}" if any(r.get('custom') for r in self.lineups) else ""))
@@ -1437,9 +1617,9 @@ class WinOverlay:
         # горизонтальная линия
         yline = self._hline_y
         c.create_line(PAD, yline, PAD + inner, yline, fill=th["panel_border"])
-        # найдено
-        found = f"Найдено: {len(flt)}"
-        self._text(PAD + inner, yline - 17, found, self.f_sub, th["muted"], anchor="e")
+        # найдено (справа на строке «СТОРОНА», место под него зарезервировано в раскладке)
+        fx_, fy_, found = self._found_pos
+        self._text(fx_, fy_, found, self.f_sub, th["muted"], anchor="e")
         # карточки или помощь
         if self.help_open:
             self._draw_help()
@@ -1460,9 +1640,10 @@ class WinOverlay:
             else:
                 hint = f"ЛКМ — кнопки · {self._kb_short('toggle_mouse')} мышь · {self._kb_short('toggle_search')} поиск"
             avail_w = self._footer_buttons[0]["rect"][0] - PAD - 10.0
-            while hint and self._ms(self.f_small, hint) > avail_w:
-                hint = hint[:-2].rstrip() + "…"
-            self._text(PAD, fy + fh / 2, hint, self.f_small, th["dim"], anchor="w")
+            if avail_w > 24.0:
+                while hint and self._ms(self.f_small, hint) > avail_w:
+                    hint = hint[:-2].rstrip() + "…"
+                self._text(PAD, fy + fh / 2, hint, self.f_small, th["dim"], anchor="w")
             for b in self._footer_buttons:
                 x, y, w, h = b["rect"]
                 hov = self.hover == b["key"]
@@ -1537,7 +1718,7 @@ class WinOverlay:
             self._text(fx + fw / 2, fy + fh / 2, "★" if active else "☆", self.f_star,
                        (th["warn"] if active else (th["text"] if hov else th["muted"])), anchor="center")
             cyy += 21 + 6
-            title_h = self._wrap_lines(m["title"], self.f_card_title, m["cw"] - 70) * (self._lh(self.f_card_title) + 1)
+            title_h = m["title_h"]
             self._text(cx, cyy, m["title"], self.f_card_title, th["text"], width=m["cw"])
             cyy += title_h + 7
             body_x = cx
@@ -1552,7 +1733,7 @@ class WinOverlay:
                                        fill=th["console_bg"], outline=th["panel_border"])
                     self._text(body_x + tw / 2, cyy + th_h / 2, "ФОТО-ПОДСКАЗКА",
                                self.f_small, th["dim"], anchor="center")
-                    self._text(body_x + tw / 2, cyy + th_h / 2 + 15, "(нужен Pillow: pip install pillow)",
+                    self._text(body_x + tw / 2, cyy + th_h / 2 + 15, "не удалось загрузить фото",
                                self.f_small, th["dim"], anchor="center")
                 col_x = body_x + tw + 12
                 col_w = m["col_w"]
@@ -1569,7 +1750,7 @@ class WinOverlay:
                 self._text(col_x + 8, ty + 7, m["console"], self.f_mono, "#ffe6f3", width=col_w - 16)
                 ty += ch + 5
             if m["desc"]:
-                self._text(col_x, ty, "▸ " + m["desc"], self.f_small, "#c9b1c3", width=col_w)
+                self._text(col_x, ty, m["desc"], self.f_small, "#c9b1c3", width=col_w)
 
     def _draw_help(self):
         th = self._theme()
@@ -1580,7 +1761,7 @@ class WinOverlay:
         compact = avail < 520
         row_h = 25.0 if compact else 34.0
         self._text(PAD + 2, top + 6, "Все горячие клавиши", self.f_card_title, th["accent"])
-        self._text(PAD + 2, top + 26, "Бинды меняются в Студии: «Открыть Студию» ниже или " + self._kb("open_studio"),
+        self._text(PAD + 2, top + 26, "Бинды меняются в Студии: «Открыть Студию» ниже или " + self._kb_short("open_studio"),
                    self.f_small, th["muted"])
         hx, hy, hw, hh = self._help_close_rect
         self._round_rect(hx, hy, hw, hh, 7, fill=th["chip_bg"], outline=th["chip_border"])
@@ -1593,7 +1774,7 @@ class WinOverlay:
             col, row = i // per_col, i % per_col
             rx = PAD + col * (col_w + 14)
             ry = list_y + row * row_h
-            bind = self._kb(a["id"])
+            bind = self._kb_short(a["id"])
             bw = min(self._ms(self.f_chip, bind) + 10, col_w * 0.46)
             self._round_rect(rx, ry + 2, bw, 18, 5, fill=th["chip_bg"], outline=th["chip_border"])
             self._text(rx + 5, ry + 10.5, bind, self.f_small, th["accent"])
@@ -1722,6 +1903,9 @@ class WinOverlay:
 
 
 def main() -> int:
+    if "--version" in sys.argv[1:]:
+        print(f"CS2 Nade Sheet {ncfg.APP_VERSION}")
+        return 0
     if not IS_WIN:
         print("overlay_win.py — версия для Windows. На Linux запусти overlay.py.", file=sys.stderr)
         return 2

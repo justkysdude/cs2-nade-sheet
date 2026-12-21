@@ -182,7 +182,7 @@ def search_norm(text: str) -> str:
 class ImageStore:
     """LRU-кэш превью-подсказок data/img/<id>.jpg → cairo surface."""
 
-    def __init__(self, img_dir: str, max_items: int = 200):
+    def __init__(self, img_dir: str, max_items: int = 64):
         self.img_dir = img_dir
         self.max_items = max_items
         self._surf: OrderedDict[str, object] = OrderedDict()
@@ -344,9 +344,10 @@ class NadeOverlay:
             except Exception:  # noqa: BLE001
                 pass
         changed = (old_w, old_h) != (self.panel_w, self.panel_h)
+        # Подписи/звёзды кэшируются раскладками Pango, а они зависят от font_scale.
+        self._tag_cache = {}
         if changed:
             self.partials = {}
-            self._tag_cache = {}
             self.chrome = None
             self.dirty = True
         return changed
@@ -806,6 +807,35 @@ class NadeOverlay:
         self.page = 0
         self.invalidate()
 
+    def _binding_matches_event(self, action_id: str, event) -> bool:
+        """Совпадает ли нажатие с текущим биндом действия (нужно, пока клавиатура
+        в EXCLUSIVE-режиме поиска и бинды Sway не срабатывают)."""
+        b = ncfg.normalize_binding(self._kb(action_id))
+        if not b:
+            return False
+        parts = b.split("+")
+        key = parts[-1].lower()
+        mods = set(parts[:-1])
+        try:
+            name = (Gdk.keyval_name(int(event.keyval)) or "").lower()
+        except Exception:  # noqa: BLE001
+            return False
+        if name != key:
+            return False
+        st = event.state
+        want = set()
+        if st & Gdk.ModifierType.CONTROL_MASK:
+            want.add("Ctrl")
+        if st & Gdk.ModifierType.MOD1_MASK:
+            want.add("Alt")
+        if st & Gdk.ModifierType.SHIFT_MASK:
+            want.add("Shift")
+        super_mask = int(getattr(Gdk.ModifierType, "SUPER_MASK", 0))
+        mod4_mask = int(getattr(Gdk.ModifierType, "MOD4_MASK", 0))
+        if (super_mask and st & super_mask) or (mod4_mask and st & mod4_mask):
+            want.add("Super")
+        return want == mods
+
     def _on_key_press(self, _widget, event) -> bool:
         if not self.search_active or not self.visible:
             return False
@@ -813,6 +843,15 @@ class NadeOverlay:
             kv = int(event.keyval)
             name = Gdk.keyval_name(kv) or ""
             ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
+            # Пока идёт ввод, клавиатура у оверлея (keyboard_mode=EXCLUSIVE), поэтому
+            # бинд Sway «поиск»/«показать-скрыть» сюда не доходит — обрабатываем сами.
+            if self._binding_matches_event("toggle_search", event):
+                self._set_search_active(False)
+                self.win.queue_draw()
+                return True
+            if self._binding_matches_event("toggle", event):
+                self.handle_command({"cmd": "toggle"})
+                return True
             if name in ("Escape", "Return", "KP_Enter"):
                 self._set_search_active(False)
                 return True
@@ -1789,13 +1828,21 @@ class NadeOverlay:
             GLib.idle_add(self._prefetch_images, token, ids)
 
     def _prefetch_images(self, token: int, ids: list[str]) -> bool:
+        # Грузим по 2 картинки за проход, чтобы первая отрисовка страницы не
+        # подвисала на чтении всех превью текущей и следующей страниц.
         if token != self._prefetch_token or not self.images:
             return False
-        for rid in ids:
-            if token != self._prefetch_token:
+        done = 0
+        while ids and done < 2:
+            rid = ids.pop(0)
+            if token != self._prefetch_token or not self.images:
                 return False
-            self.imgstore.get(rid)
-        if self.visible:
+            if self.imgstore.has(rid):
+                self.imgstore.get(rid)
+                done += 1
+        if ids:
+            GLib.idle_add(self._prefetch_images, token, ids)
+        elif self.visible:
             self.win.queue_draw()
         return False
 
@@ -1927,12 +1974,12 @@ class NadeOverlay:
                               chrome["cards_top"] + 80.0 + eh + 10.0, DIM)
 
         # ---- подвал: подсказка слева, кнопки управления мышью справа
-        if self._custom_footer:
-            hint = self._custom_footer
-        elif self.search_active:
+        if self.search_active:
             hint = "Enter — ок · Esc — выйти"
         elif self.query:
             hint = f"× — очистить · {self._kb_short('toggle_search')} — изменить"
+        elif self._custom_footer:
+            hint = self._custom_footer
         elif self.mouse_mode:
             hint = (f"Мышь вкл: колесо — стр. · "
                     f"{self._kb_short('toggle_mouse')} — выкл")
@@ -2455,6 +2502,8 @@ def main() -> int:
     ap.add_argument("--monitor", type=int, default=None, help="индекс монитора GDK")
     ap.add_argument("--no-images", action="store_true",
                     help="запустить без фото-подсказок")
+    ap.add_argument("--version", action="version",
+                    version=f"CS2 Nade Sheet {ncfg.APP_VERSION}")
     args = ap.parse_args()
     ov = NadeOverlay(hidden=args.hidden, monitor_index=args.monitor,
                      images=not args.no_images)

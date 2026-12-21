@@ -210,6 +210,15 @@ def api_save_binds(payload: dict) -> tuple[int, dict]:
             notes.append(f"Записан {w['path']}" + (f" (резервная копия: {w['backup']})" if w.get("backup") else ""))
         except Exception as e:  # noqa: BLE001
             return 500, {"ok": False, "error": f"конфиг сохранён, но не удалось записать sway-конфиг: {e}"}
+        try:
+            inc = ncfg.ensure_sway_include()
+            if inc.get("changed"):
+                notes.append("include добавлен в " + inc["path"]
+                             + (f" (резервная копия: {inc['backup']})" if inc.get("backup") else ""))
+            elif not inc.get("ok"):
+                notes.append("include в конфиг Sway не добавлен: " + str(inc.get("error", "?")))
+        except Exception as e:  # noqa: BLE001
+            notes.append(f"include в конфиг Sway не добавлен: {e}")
         ok_r, msg_r = ncfg.reload_sway()
         notes.append("Sway: " + (("перечитан — " + msg_r) if ok_r else ("не перечитан — " + msg_r)))
     ov = ncfg.overlay_request({"cmd": "reload"}, timeout=2.0)
@@ -247,6 +256,12 @@ def api_reset(payload: dict) -> tuple[int, dict]:
     if section in ("binds", "all") and os.name != "nt" and os.environ.get("NADE_SHEET_SKIP_SWAY") != "1":
         try:
             ncfg.write_sway_conf(cfg)
+            try:
+                inc = ncfg.ensure_sway_include()
+                if inc.get("changed"):
+                    notes.append("include добавлен в " + inc["path"])
+            except Exception:  # noqa: BLE001
+                pass
             ok_r, msg_r = ncfg.reload_sway()
             notes.append("Sway: " + ("перечитан" if ok_r else msg_r))
         except Exception as e:  # noqa: BLE001
