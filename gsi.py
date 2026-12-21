@@ -389,17 +389,20 @@ def find_cs2_gsi_dirs() -> list[Path]:
     cands: list[Path] = []
     env = os.environ.get("NADE_SHEET_CS2_DIR")
     if env:
+        # Явный путь полностью заменяет авто-поиск (в т.ч. в тестах, чтобы
+        # remove_gsi_cfg() не трогал реальную установку CS2).
         p = Path(env).expanduser()
         cands.append(p if p.name.lower() == "cfg" else p / "game" / "csgo" / "cfg")
         cands.append(p / "csgo" / "cfg")
-    for root in _steam_roots():
-        libs = [root]
-        for vdf in (root / "steamapps" / "libraryfolders.vdf",
-                    root / "SteamApps" / "libraryfolders.vdf"):
-            libs += _vdf_library_paths(vdf)
-        for lib in libs:
-            cands.append(lib / "steamapps" / "common" / "Counter-Strike Global Offensive"
-                         / "game" / "csgo" / "cfg")
+    else:
+        for root in _steam_roots():
+            libs = [root]
+            for vdf in (root / "steamapps" / "libraryfolders.vdf",
+                        root / "SteamApps" / "libraryfolders.vdf"):
+                libs += _vdf_library_paths(vdf)
+            for lib in libs:
+                cands.append(lib / "steamapps" / "common" / "Counter-Strike Global Offensive"
+                             / "game" / "csgo" / "cfg")
     seen: set[str] = set()
     res: list[Path] = []
     for p in cands:

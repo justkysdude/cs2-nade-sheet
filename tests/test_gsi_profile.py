@@ -77,7 +77,7 @@ check("install_gsi_cfg writes file", res.get("ok") and written.is_file()
       and "32199" in written.read_text(encoding="utf-8"), str(res))
 os.environ["NADE_SHEET_CS2_DIR"] = str(TMP / "game")
 found = gs.find_cs2_gsi_dirs()
-check("find_cs2_gsi_dirs respects NADE_SHEET_CS2_DIR", str(cfg_dir.resolve()) in [str(p.resolve()) for p in found],
+check("find_cs2_gsi_dirs respects NADE_SHEET_CS2_DIR", [str(p.resolve()) for p in found] == [str(cfg_dir.resolve())],
       str(found))
 os.environ["NADE_SHEET_CS2_DIR"] = str(cfg_dir)
 res = gs.remove_gsi_cfg()
