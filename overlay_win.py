@@ -71,6 +71,7 @@ HWND_TOPMOST = -1
 SWP_NOSIZE = 0x0001
 SWP_NOMOVE = 0x0002
 SWP_NOACTIVATE = 0x0010
+LWA_ALPHA = 0x0002
 _WIN_VKS = (0x5B, 0x5C)  # VK_LWIN, VK_RWIN
 
 if IS_WIN:
@@ -126,6 +127,11 @@ if IS_WIN:
     _UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
     _UnhookWindowsHookEx.restype = wintypes.BOOL
 
+    _SetLayeredWindowAttributes = user32.SetLayeredWindowAttributes
+    _SetLayeredWindowAttributes.argtypes = [wintypes.HWND, wintypes.DWORD,
+                                            wintypes.BYTE, wintypes.DWORD]
+    _SetLayeredWindowAttributes.restype = wintypes.BOOL
+
     try:
         user32.GetDpiForSystem.restype = wintypes.UINT
     except Exception:  # noqa: BLE001
@@ -167,6 +173,19 @@ def _log_error(name: str, text: str) -> None:
         p.parent.mkdir(parents=True, exist_ok=True)
         with p.open("a", encoding="utf-8") as fh:
             fh.write(f"\n[{time.strftime('%Y-%m-%d %H:%M:%S')}]\n{text}\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _log_startup(text: str) -> None:
+    """Короткий журнал запуска: помогает понять, где именно падает оверлей."""
+    try:
+        p = ncfg.DATA_DIR / "overlay-startup.log"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if p.exists() and p.stat().st_size > 200_000:
+            p.write_text("", encoding="utf-8")
+        with p.open("a", encoding="utf-8") as fh:
+            fh.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {text}\n")
     except Exception:  # noqa: BLE001
         pass
 
@@ -254,12 +273,15 @@ def _search_blob(r: dict) -> str:
 
 class WinOverlay:
     def __init__(self):
+        self.safe_mode = "--safe" in sys.argv[1:] or os.environ.get("NADE_SHEET_SAFE") == "1"
         _enable_dpi_awareness()
         self.cfg = ncfg.load_config()
         self.root = tk.Tk()
         self.root.report_callback_exception = self._report_cb_exception
-        self.root.title("CS2 Nade Sheet")
-        self.root.overrideredirect(True)
+        self.root.title("CS2 Nade Sheet" + (" — безопасный режим" if self.safe_mode else ""))
+        # В безопасном режиме — обычное окно с заголовком: его видно и можно
+        # закрыть, даже если слоистые стили/click-through на системе не работают.
+        self.root.overrideredirect(not self.safe_mode)
         try:
             self.root.attributes("-topmost", True)
         except Exception:  # noqa: BLE001
@@ -276,8 +298,8 @@ class WinOverlay:
         self.search_active = False
         self.help_open = False
         self.fav_only = False
-        self.images = bool(self.cfg["layout"].get("show_images", True))
-        self.minimap = bool(self.cfg["layout"].get("show_minimap", True))
+        self.images = bool(self.cfg["layout"].get("show_images", True)) and not self.safe_mode
+        self.minimap = bool(self.cfg["layout"].get("show_minimap", True)) and not self.safe_mode
         self.query = ""
         self.page = 0
         self.hover = None
@@ -303,6 +325,15 @@ class WinOverlay:
         self._start_ipc()
         self.reload_config_only()
         self.render()
+        # Явно показать и поднять окно: на некоторых системах overrideredirect
+        # + WS_EX_NOACTIVATE оставляет окно за другими или без отрисовки.
+        try:
+            self.root.deiconify()
+            self.root.update_idletasks()
+            self.root.lift()
+        except Exception:  # noqa: BLE001
+            pass
+        self._raise_topmost()
         self._poll_cursor()
 
     def _report_cb_exception(self, exc, val, tb):
@@ -482,10 +513,16 @@ class WinOverlay:
         pw, ph = int(round(self.panel_w * d)), int(round(self.panel_h * d))
         x = (ox + margin) if side == "left" else (ox + sw - pw - margin)
         y = oy + margin
+        # Не даём окну уехать за монитор: на высоком DPI/маленьком экране
+        # правая панель могла получить отрицательный x и «не открыться».
+        x = max(ox, min(x, ox + max(0, sw - pw)))
+        y = max(oy, min(y, oy + max(0, sh - ph)))
         self.root.geometry(f"{pw}x{ph}+{x}+{y}")
         self.canvas.configure(width=pw, height=ph)
         try:
-            self.root.attributes("-alpha", max(0.55, min(1.0, float(lay["opacity"]) + 0.05)))
+            alpha = 1.0 if getattr(self, "safe_mode", False) else max(
+                0.55, min(1.0, float(lay["opacity"]) + 0.05))
+            self.root.attributes("-alpha", alpha)
         except Exception:  # noqa: BLE001
             pass
         cache = getattr(self, "_card_cache", None)
@@ -543,7 +580,7 @@ class WinOverlay:
     def _set_click_through(self, through: bool):
         """WS_EX_TRANSPARENT (клики проходят в игру) + topmost. Не трогает окно,
         если набор флагов не изменился."""
-        if not IS_WIN:
+        if not IS_WIN or getattr(self, "safe_mode", False):
             return
         desired = (bool(through), bool(self.search_active))
         if getattr(self, "_last_ex", None) == desired:
@@ -554,10 +591,22 @@ class WinOverlay:
         self._last_ex = desired
         try:
             ex = int(_GetWindowLong(hwnd, GWL_EXSTYLE)) & 0xFFFFFFFF
-            base = ex | WS_EX_LAYERED | WS_EX_TOOLWINDOW
+            # WS_EX_LAYERED не добавляем сами: его ставит Tk для -alpha. Если
+            # layered-режим в системе недоступен, окно с этим флагом без
+            # атрибутов становится невидимым — а для click-through он не нужен.
+            base = ex | WS_EX_TOOLWINDOW
             base = (base & ~WS_EX_NOACTIVATE) if self.search_active else (base | WS_EX_NOACTIVATE)
             ex = (base | WS_EX_TRANSPARENT) if through else (base & ~WS_EX_TRANSPARENT)
             _SetWindowLong(hwnd, GWL_EXSTYLE, ex)
+            # Если окно всё-таки слоистое (Tk -alpha), подстрахуем атрибуты:
+            # после ручного SetWindowLong они иногда сбрасываются.
+            if base & WS_EX_LAYERED:
+                try:
+                    alpha = int(round(255 * max(0.55, min(1.0, float(
+                        self.cfg["layout"].get("opacity", 0.88)) + 0.05))))
+                    _SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA)
+                except Exception:  # noqa: BLE001
+                    pass
             _SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
         except Exception:  # noqa: BLE001
             pass
@@ -635,7 +684,7 @@ class WinOverlay:
             pass
 
     def _install_keyboard_hook(self):
-        if not IS_WIN:
+        if not IS_WIN or getattr(self, "safe_mode", False):
             return
         HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
 
@@ -2089,35 +2138,105 @@ class WinOverlay:
         self.root.mainloop()
 
 
+def _safe_launch() -> bool:
+    """Запустить оверлей в безопасном режиме отдельным процессом."""
+    try:
+        if getattr(sys, "frozen", False):
+            cmd = [sys.executable, "--safe"]
+        else:
+            cmd = [ncfg.python_executable(), str(Path(__file__).resolve()), "--safe"]
+        subprocess.Popen(cmd, cwd=str(BASE_DIR))
+        return True
+    except Exception:  # noqa: BLE001
+        _log_error("overlay-error.log", traceback.format_exc())
+        return False
+
+
 def main() -> int:
     if "--version" in sys.argv[1:]:
-        print(f"CS2 Nade Sheet {ncfg.APP_VERSION}")
+        try:
+            print(f"CS2 Nade Sheet {ncfg.APP_VERSION}")
+        except Exception:  # noqa: BLE001
+            pass
         return 0
     if not IS_WIN:
         print("overlay_win.py — версия для Windows. На Linux запусти overlay.py.", file=sys.stderr)
         return 2
     if tk is None:
         msg = "Не найден tkinter (установи Python для Windows с официального сайта)."
-        print(msg, file=sys.stderr)
+        try:
+            print(msg, file=sys.stderr)
+        except Exception:  # noqa: BLE001
+            pass
         ncfg.show_fatal_error("CS2 Nade Sheet — оверлей", msg)
         return 2
+
+    safe = "--safe" in sys.argv[1:] or os.environ.get("NADE_SHEET_SAFE") == "1"
+    _log_startup(
+        f"start v{ncfg.APP_VERSION} argv={sys.argv[1:]} safe={safe} "
+        f"frozen={getattr(sys, 'frozen', False)} base={BASE_DIR} "
+        f"data={ncfg.DATA_DIR} radars={mmap.RADAR_DIR}")
+
+    if "--selftest" in sys.argv[1:]:
+        # Проверка, что Tk и данные реально работают в этой сборке (для CI):
+        # ловит и «Tk не стартует», и неверные пути к радарам/базе в .exe.
+        try:
+            root = tk.Tk()
+            root.withdraw()
+            root.update_idletasks()
+            root.destroy()
+        except Exception:  # noqa: BLE001
+            tb = traceback.format_exc()
+            _log_error("overlay-error.log", "selftest: tk failed:\n" + tb)
+            _log_startup("selftest failed: tk")
+            return 3
+        idx = mmap.radar_index()
+        if not idx:
+            _log_error("overlay-error.log",
+                       f"selftest: radar index пуст ({mmap.INDEX_PATH})")
+            _log_startup(f"selftest failed: radars={mmap.INDEX_PATH}")
+            return 4
+        missing = [slug for slug in idx if mmap.radar_for(slug, 1) is None]
+        if missing:
+            _log_error("overlay-error.log",
+                       f"selftest: нет файлов радаров для {missing} в {mmap.RADAR_DIR}")
+            _log_startup(f"selftest failed: radar files {missing}")
+            return 5
+        if not (ncfg.DATA_DIR / "lineups.json").is_file():
+            _log_error("overlay-error.log",
+                       f"selftest: нет базы {ncfg.DATA_DIR / 'lineups.json'}")
+            _log_startup("selftest failed: lineups.json")
+            return 6
+        _log_startup(f"selftest ok radars={len(idx)} data={ncfg.DATA_DIR}")
+        return 0
+
     try:
         # Защита от второго экземпляра: если оверлей уже запущен, не запускаем
         # второй, а показываем существующий (или просто выходим при --hidden).
-        existing = ncfg.overlay_request(
-            {"cmd": "ping" if "--hidden" in sys.argv[1:] else "show"}, timeout=0.5)
-        if existing.get("ok"):
-            return 0
+        # В безопасном режиме проверку пропускаем: это диагностический запуск.
+        if not safe:
+            existing = ncfg.overlay_request(
+                {"cmd": "ping" if "--hidden" in sys.argv[1:] else "show"}, timeout=0.5)
+            if existing.get("ok"):
+                _log_startup("existing instance responded; exit")
+                return 0
         ov = WinOverlay()
+        _log_startup(f"init ok safe={ov.safe_mode} dpi={ov.dpi} "
+                     f"panel={ov.panel_w}x{ov.panel_h} total={ov.total}")
         ov.run()
     except Exception:  # noqa: BLE001
         tb = traceback.format_exc()
         _log_error("overlay-error.log", tb)
+        _log_startup("crash: " + (tb.strip().splitlines()[-1][:200] if tb.strip() else "?"))
+        if not safe and _safe_launch():
+            # Обычный режим упал — пробуем безопасный (обычное окно, без
+            # 2D/фото/click-through/хука клавиатуры), не показывая ошибку.
+            return 0
         ncfg.show_fatal_error(
             "CS2 Nade Sheet — оверлей не запустился",
-            "Подробности в файле overlay-error.log рядом с приложением.\n\n"
-            + tb.strip().splitlines()[-1][:300])
-        raise
+            "Подробности в файлах overlay-error.log и overlay-startup.log рядом с приложением.\n\n"
+            + (tb.strip().splitlines()[-1][:300] if tb.strip() else "неизвестная ошибка"))
+        return 1
     return 0
 
 

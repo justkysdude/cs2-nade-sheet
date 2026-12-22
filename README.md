@@ -367,9 +367,16 @@ cd ~/cs2-nade-sheet
   `Super+F9`/`Win+F9`); при запуске из исходников также нужен установленный
   Pillow.
 - **Оверлей или Studio не запустились** — на Windows появится окно с причиной,
-  а подробности будут в `data\overlay-error.log` и `data\studio-error.log`;
-  на Linux — лог `$XDG_RUNTIME_DIR/cs2-nade-sheet.log` (обычно
+  а подробности будут в `data\overlay-error.log`, `data\overlay-startup.log`
+  (короткий журнал запуска оверлея) и `data\studio-error.log`; если не
+  запускается даже лаунчер, рядом с `.exe` появится `startup-error.log`.
+  На Linux — лог `$XDG_RUNTIME_DIR/cs2-nade-sheet.log` (обычно
   `/run/user/<uid>/`).
+- **Оверлей не открывается совсем (Windows)** — запусти `OverlayWindows.bat
+  --safe`: это обычное окно с заголовком, без прозрачности, click-through,
+  2D-схемы и фото. Если в безопасном режиме всё видно, приложи к отчёту
+  `data\overlay-startup.log` и `data\overlay-error.log`. Обычный режим сам
+  переключается на безопасный, если первый запуск упал.
 - **Битый `data\config.json`** — настройки не стираются молча: рядом
   сохраняется копия `config.json.bad-<дата>`, приложение стартует с настройками
   по умолчанию.

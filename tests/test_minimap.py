@@ -34,6 +34,14 @@ check("show_minimap can be turned off", cfg2["layout"]["show_minimap"] is False)
 # --- радары
 idx = mm.radar_index()
 check("radar index is not empty", bool(idx), str(len(idx)))
+old_home = os.environ.get("NADE_SHEET_HOME")
+os.environ["NADE_SHEET_HOME"] = "/tmp/nade-home-test"
+check("minimap honours NADE_SHEET_HOME for frozen exe",
+      str(mm._base_dir()) == "/tmp/nade-home-test", str(mm._base_dir()))
+if old_home is None:
+    os.environ.pop("NADE_SHEET_HOME", None)
+else:
+    os.environ["NADE_SHEET_HOME"] = old_home
 mm.reset_cache()
 check("radar index reloads after reset", mm.radar_index().get("mirage") is not None)
 check("radar index has 13 maps", len(idx) == 13, str(sorted(idx)))

@@ -154,7 +154,13 @@ GitHub Issues с подставленной версией и ОС; там же 
   фото и подсказку про бросок. В соревновательном режиме setpos/setang
   недоступны.
 - Оверлей или Studio не запускаются / что-то не рисуется — загляни в
-  data\overlay-error.log и data\studio-error.log и приложи их к отчёту.
+  data\overlay-error.log, data\overlay-startup.log и data\studio-error.log и
+  приложи их к отчёту. Если не запускается даже лаунчер, рядом с .exe будет
+  startup-error.log.
+- Оверлей не открывается совсем — запусти OverlayWindows.bat --safe: обычное
+  окно с заголовком, без прозрачности, click-through, 2D-схемы и фото. Если
+  так работает, пришли data\overlay-startup.log и data\overlay-error.log.
+  Обычный режим сам уходит в безопасный, если первый запуск упал.
 
 Обновления из исходников (Python)
 ----------------------------------

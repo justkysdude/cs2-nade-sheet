@@ -57,6 +57,19 @@ jobs:
           if (-not (Test-Path "dist\CS2NadeSheet\data\img")) { throw "В пакет не попали data\img" }
           Get-Item $studio, $overlay, $zip | Select-Object Name, Length
 
+      - name: Smoke-test overlay exe
+        shell: pwsh
+        run: |
+          $overlay = (Resolve-Path "dist\CS2NadeSheet\CS2NadeSheetOverlay.exe").Path
+          $p = Start-Process -FilePath $overlay -ArgumentList "--version" -Wait -PassThru
+          Write-Host "overlay --version exit: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "Оверлей не импортируется: --version вернул $($p.ExitCode)" }
+          $p = Start-Process -FilePath $overlay -ArgumentList "--selftest" -Wait -PassThru
+          Write-Host "overlay --selftest exit: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "Tk не работает в сборке: --selftest вернул $($p.ExitCode)" }
+          $log = "dist\CS2NadeSheet\data\overlay-startup.log"
+          if (Test-Path $log) { Get-Content $log -Tail 10 }
+
       - name: Upload ZIP artifact
         uses: actions/upload-artifact@v4
         with:

@@ -6,9 +6,20 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
-BASE_DIR = Path(__file__).resolve().parent
+
+def _base_dir() -> Path:
+    """Каталог приложения. В .exe (PyInstaller) данные лежат рядом с exe,
+    поэтому уважаем NADE_SHEET_HOME, а не путь внутри _internal."""
+    env = os.environ.get("NADE_SHEET_HOME")
+    if env:
+        return Path(env).expanduser().resolve()
+    return Path(__file__).resolve().parent
+
+
+BASE_DIR = _base_dir()
 RADAR_DIR = BASE_DIR / "data" / "radars"
 INDEX_PATH = RADAR_DIR / "index.json"
 

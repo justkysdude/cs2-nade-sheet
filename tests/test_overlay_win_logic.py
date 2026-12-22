@@ -177,6 +177,32 @@ cur["x"], cur["y"] = 115, 65
 ov7._poll_cursor()
 check("poll: mouse_mode -> poll doesn't touch click-through", len(seen) == 3, str(seen))
 
+# ---------- 9. безопасный режим: fallback запускается как <exe> --safe ----------
+_launched = []
+_RealPopen = ow.subprocess.Popen
+
+
+class _FakePopen:
+    def __init__(self, cmd, **kw):
+        _launched.append((list(cmd), dict(kw)))
+
+
+ow.subprocess.Popen = _FakePopen
+_had_frozen = hasattr(sys, "frozen")
+_old_frozen = getattr(sys, "frozen", None)
+sys.frozen = True
+try:
+    _ok = ow._safe_launch()
+finally:
+    ow.subprocess.Popen = _RealPopen
+    if _had_frozen:
+        sys.frozen = _old_frozen
+    else:
+        del sys.frozen
+check("safe_launch uses <exe> --safe",
+      bool(_ok and _launched and _launched[0][0][-1] == "--safe"), str(_launched))
+check("safe_launch keeps cwd", bool(_launched and _launched[0][1].get("cwd")), str(_launched))
+
 print()
 print("RESULT:", "ALL PASS" if not fails else f"FAILED: {fails}")
 sys.exit(1 if fails else 0)
