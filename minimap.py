@@ -27,6 +27,12 @@ def radar_index() -> dict:
     return _INDEX
 
 
+def reset_cache() -> None:
+    """Сбрасывает кэш индекса (после reload/обновления data/radars)."""
+    global _INDEX
+    _INDEX = None
+
+
 def radar_for(map_slug: str, level: int = 1) -> dict | None:
     """Возвращает описание радара для карты и уровня (1 — верх, 2 — низ)."""
     info = radar_index().get(str(map_slug or ""))

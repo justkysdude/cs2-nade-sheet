@@ -1116,6 +1116,8 @@ class NadeOverlay:
         if cmd == "reload":
             old_show = self.cfg["layout"].get("show_images")
             old_mm = self.cfg["layout"].get("show_minimap")
+            mmap.reset_cache()
+            self._radar_cache.clear()
             self._reload_config()
             if self.cfg["layout"].get("show_images") != old_show:
                 self.images = bool(self.cfg["layout"].get("show_images", True))

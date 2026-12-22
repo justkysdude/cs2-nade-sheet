@@ -1243,6 +1243,9 @@ class WinOverlay:
             cache.clear()
         old_show = self.cfg["layout"].get("show_images")
         old_mm = self.cfg["layout"].get("show_minimap")
+        mmap.reset_cache()
+        for key in [k for k in self._img_cache if str(k).startswith("radar:")]:
+            self._img_cache.pop(key, None)
         self.reload_config_only()
         if self.cfg["layout"].get("show_images") != old_show:
             self.images = bool(self.cfg["layout"].get("show_images", True))

@@ -51,7 +51,7 @@ jobs:
           $studio = "dist\CS2NadeSheet\CS2NadeSheetStudio.exe"
           $overlay = "dist\CS2NadeSheet\CS2NadeSheetOverlay.exe"
           $zip = "dist\CS2NadeSheet-$v-windows-x86_64-exe.zip"
-          foreach ($f in @($studio, $overlay, $zip, "dist\CS2NadeSheet\data\lineups.json", "dist\CS2NadeSheet\VERSION")) {
+          foreach ($f in @($studio, $overlay, $zip, "dist\CS2NadeSheet\data\lineups.json", "dist\CS2NadeSheet\data\radars\index.json", "dist\CS2NadeSheet\minimap.py", "dist\CS2NadeSheet\VERSION")) {
             if (-not (Test-Path $f)) { throw "Не найден результат сборки: $f" }
           }
           if (-not (Test-Path "dist\CS2NadeSheet\data\img")) { throw "В пакет не попали data\img" }

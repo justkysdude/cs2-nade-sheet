@@ -34,6 +34,8 @@ check("show_minimap can be turned off", cfg2["layout"]["show_minimap"] is False)
 # --- радары
 idx = mm.radar_index()
 check("radar index is not empty", bool(idx), str(len(idx)))
+mm.reset_cache()
+check("radar index reloads after reset", mm.radar_index().get("mirage") is not None)
 check("radar index has 18 maps", len(idx) == 18, str(sorted(idx)))
 for slug in ("mirage", "dust2", "inferno", "nuke", "vertigo", "thera", "mills",
              "contact", "grail", "jura"):
