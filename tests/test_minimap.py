@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from pathlib import Path
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
@@ -37,7 +38,7 @@ check("radar index is not empty", bool(idx), str(len(idx)))
 old_home = os.environ.get("NADE_SHEET_HOME")
 os.environ["NADE_SHEET_HOME"] = "/tmp/nade-home-test"
 check("minimap honours NADE_SHEET_HOME for frozen exe",
-      str(mm._base_dir()) == "/tmp/nade-home-test", str(mm._base_dir()))
+      mm._base_dir() == Path("/tmp/nade-home-test").resolve(), str(mm._base_dir()))
 if old_home is None:
     os.environ.pop("NADE_SHEET_HOME", None)
 else:

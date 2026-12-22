@@ -331,6 +331,14 @@ class WinOverlay:
             self.root.deiconify()
             self.root.update_idletasks()
             self.root.lift()
+            if not self.root.winfo_viewable():
+                # Окно создано, но не отображено (встречается при overrideredirect
+                # на некоторых драйверах): повторно маппим и пишем в журнал.
+                self.root.withdraw()
+                self.root.update_idletasks()
+                self.root.deiconify()
+                self.root.update_idletasks()
+                _log_startup("window was not viewable; remapped")
         except Exception:  # noqa: BLE001
             pass
         self._raise_topmost()
