@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import html as htmlmod
 import io
 import json
 import os
@@ -13,6 +14,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
 import zipfile
 from pathlib import Path
@@ -161,19 +165,12 @@ TECH_ACTION = {
     "jump": "прыгни",
 }
 MOVE_HOW = {
-    "stationary": "стоя на месте",
+    "stationary": "с места",
     "crouched_stationary": "из приседа",
-    "walking": "шагом",
-    "crouched_walking": "шагом в приседе",
-    "running": "бегом",
+    "walking": "на ходу",
+    "crouched_walking": "на ходу в приседе",
+    "running": "на бегу",
 }
-PREC_HOW = {
-    "loose": "точность не критична",
-    "precise": "нужен точный прицел",
-    "very_precise": "нужен очень точный прицел",
-}
-
-
 def lineup_throw(r: dict) -> str:
     """«Стоя на месте: прыгни и нажми ЛКМ» — без английских терминов."""
     move = MOVE_HOW.get(str(r.get("movement") or ""), "")
@@ -184,53 +181,18 @@ def lineup_throw(r: dict) -> str:
 
 
 def lineup_guide(r: dict) -> list[str]:
-    """Пошаговая инструкция: откуда встать, куда навестись и как кинуть.
+    """Короткая подсказка только про бросок: движение + кнопка/прыжок.
 
-    Координаты setpos/setang остаются отдельной строкой в карточке — здесь
-    только понятный порядок действий, в том числе для раскидок без setpos.
+    Куда встать и куда кидать уже видно в заголовке карточки и на фото,
+    поэтому дублировать это текстом не нужно.
     """
-    src = str(r.get("titleFrom") or "").strip().rstrip(".")
-    dst = str(r.get("titleTo") or "").strip().rstrip(".")
-    has_pos = bool(r.get("hasSetpos") and str(r.get("setpos") or "").strip())
-    has_ang = bool(str(r.get("setang") or "").strip())
-    community = bool(r.get("community"))
-    steps: list[str] = []
-
-    if src:
-        if has_pos:
-            steps.append(f"Встань в точку «{src}» — setpos ниже или как на фото справа.")
-        elif community:
-            steps.append(f"Встань в точку «{src}» — смотри превью и видео.")
-        else:
-            steps.append(f"Встань в точку «{src}» — как на фото справа.")
-    elif has_pos:
-        steps.append("Встань по координатам setpos ниже.")
-    else:
-        steps.append("Встань как на фото справа.")
-
-    if has_ang:
-        aim = "Наведи прицел по setang ниже — как на фото справа"
-    elif community:
-        aim = "Наведись так, как показано в видео"
-    else:
-        aim = "Наведи прицел как на фото справа"
-    prec = PREC_HOW.get(str(r.get("precision") or ""), "")
-    if prec:
-        aim += f" ({prec})"
-    steps.append(aim + ".")
-
     throw = lineup_throw(r)
-    if throw:
-        steps.append(throw[:1].upper() + throw[1:] + ".")
-
-    if dst:
-        air = r.get("airTime")
-        tail = f" (полёт ~{air:g} с)" if isinstance(air, (int, float)) and air > 0 else ""
-        steps.append(f"Граната должна упасть в «{dst}»{tail}.")
-    return steps
+    if not throw:
+        return []
+    return [throw[:1].upper() + throw[1:] + "."]
 
 
-def lineup_guide_text(r: dict, numbered: bool = True) -> str:
+def lineup_guide_text(r: dict, numbered: bool = False) -> str:
     steps = lineup_guide(r)
     if numbered:
         return "\n".join(f"{i}. {t}" for i, t in enumerate(steps, 1))
@@ -999,6 +961,207 @@ def normalize_custom_lineup(data: dict, existing: dict | None = None) -> dict:
     return out
 
 
+# ---------------------------------------------------------- импорт по ссылке
+CSNADES_HOSTS = {"csnades.gg", "www.csnades.gg"}
+CSNADES_TYPE_PLURAL = {
+    "smoke": "smokes", "flash": "flashbangs",
+    "molotov": "molotovs", "he": "hegrenades",
+}
+CSNADES_TYPE_NORM = {
+    "smoke": "smoke", "flashbang": "flash", "flash": "flash",
+    "molotov": "molotov", "he": "he", "hegrenade": "he",
+}
+CSNADES_UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/131.0 Safari/537.36")
+
+
+def parse_csnades_url(url: str) -> dict:
+    """Разбирает ссылку csnades.gg. Возвращает kind/map/type/slug/plural."""
+    raw = str(url or "").strip()
+    if not raw:
+        raise ValueError("вставь ссылку на раскидку csnades.gg")
+    u = urllib.parse.urlsplit(raw)
+    if u.scheme != "https":
+        raise ValueError("нужна ссылка https://csnades.gg/…")
+    if (u.hostname or "").lower() not in CSNADES_HOSTS:
+        raise ValueError("поддерживаются только ссылки csnades.gg")
+    path = u.path.rstrip("/")
+    m = re.fullmatch(
+        r"/([a-z0-9_]+)/community/(smokes|flashbangs|molotovs|hegrenades)/([^/]+)",
+        path)
+    kind = "community"
+    if not m:
+        m = re.fullmatch(
+            r"/([a-z0-9_]+)/(smokes|flashbangs|molotovs|hegrenades)/([^/]+)",
+            path)
+        kind = "official"
+    if not m:
+        raise ValueError("не похоже на ссылку раскидки csnades.gg")
+    return {"kind": kind, "map": m.group(1), "plural": m.group(2),
+            "type": CSNADES_TYPE_NORM.get(m.group(2), "smoke"),
+            "slug": urllib.parse.unquote(m.group(3))}
+
+
+def _http_get(url: str, timeout: float = 15.0, max_bytes: int = 12 * 1024 * 1024) -> bytes:
+    req = urllib.request.Request(url, headers={
+        "User-Agent": CSNADES_UA,
+        "Accept": "text/html,application/json,image/*;q=0.8,*/*;q=0.5",
+        "Accept-Language": "en-US,en;q=0.8",
+    })
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = r.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError("ответ слишком большой")
+    return data
+
+
+def _extract_official_nade(page: str) -> dict | None:
+    """Достаёт объект nade из Next.js flight-данных страницы csnades.gg."""
+    dec = json.JSONDecoder()
+    for m in re.finditer(r'<script>self\.__next_f\.push\((\[1,".*?"\])\)</script>',
+                         page, re.S):
+        try:
+            txt = json.loads(m.group(1))[1]
+        except Exception:  # noqa: BLE001
+            continue
+        i = txt.find('"nade":{')
+        if i < 0:
+            continue
+        try:
+            obj, _ = dec.raw_decode(txt[i + 7:])
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(obj, dict) and "console" in obj and "titleTo" in obj:
+            return obj
+    return None
+
+
+def _official_to_lineup(url: str, p: dict, obj: dict) -> dict:
+    console = str(obj.get("console") or "").strip()
+    if not re.match(r"^setpos\b", console):
+        console = ""
+    setpos, setang = _parse_console(console)
+    timings = obj.get("timings") or {}
+    air = timings.get("airTime") if isinstance(timings, dict) else None
+    if isinstance(air, dict):
+        air = air.get("value")
+    try:
+        air = max(0.0, min(30.0, float(air))) if air is not None else 0.0
+    except (TypeError, ValueError):
+        air = 0.0
+    assets = obj.get("assets") or {}
+    image_urls = [assets.get("thumbnail"), assets.get("thumbnailSmall")]
+    return {
+        "sourceUrl": url,
+        "map": p["map"],
+        "type": CSNADES_TYPE_NORM.get(str(obj.get("type") or ""), p["type"]),
+        "side": str(obj.get("team") or "any").lower(),
+        "titleFrom": htmlmod.unescape(str(obj.get("titleFrom") or "").strip()),
+        "titleTo": htmlmod.unescape(str(obj.get("titleTo") or "").strip()),
+        "technique": str(obj.get("technique") or ""),
+        "movement": str(obj.get("movement") or ""),
+        "precision": str(obj.get("precision") or ""),
+        "airTime": air,
+        "description": htmlmod.unescape(str(obj.get("description") or "").strip()),
+        "console": console,
+        "setpos": setpos,
+        "setang": setang,
+        "hasSetpos": bool(setpos and setang),
+        "slug": str(obj.get("slug") or p["slug"]),
+        "youtube": "",
+        "author": "",
+        "imageUrls": [u for u in image_urls if u],
+    }
+
+
+def _community_to_lineup(url: str, p: dict, obj: dict) -> dict:
+    videos = obj.get("videos") or []
+    yt = ""
+    author = ""
+    for v in videos:
+        if isinstance(v, dict) and v.get("youtubeId"):
+            yt = str(v["youtubeId"])
+            author = str(v.get("author") or "")
+            break
+    image_urls = []
+    if yt:
+        image_urls = [f"https://i.ytimg.com/vi/{yt}/maxresdefault.jpg",
+                      f"https://i.ytimg.com/vi/{yt}/hqdefault.jpg",
+                      f"https://i.ytimg.com/vi/{yt}/mqdefault.jpg"]
+    return {
+        "sourceUrl": url,
+        "map": p["map"],
+        "type": CSNADES_TYPE_NORM.get(str(obj.get("type") or ""), p["type"]),
+        "side": str(obj.get("team") or "any").lower(),
+        "titleFrom": htmlmod.unescape(str(obj.get("titleFrom") or "").strip()),
+        "titleTo": htmlmod.unescape(str(obj.get("titleTo") or "").strip()),
+        "technique": str(obj.get("technique") or ""),
+        "movement": str(obj.get("movement") or ""),
+        "precision": str(obj.get("precision") or ""),
+        "airTime": 0,
+        "description": htmlmod.unescape(str(obj.get("description") or "").strip()),
+        "console": "",
+        "setpos": "",
+        "setang": "",
+        "hasSetpos": False,
+        "slug": str(obj.get("slug") or p["slug"]),
+        "youtube": yt,
+        "author": author,
+        "imageUrls": image_urls,
+    }
+
+
+def lineup_from_url(url: str, timeout: float = 15.0) -> dict:
+    """Загружает раскидку с csnades.gg и возвращает поля для custom_lineups."""
+    p = parse_csnades_url(url)
+    if p["kind"] == "official":
+        page = _http_get(url, timeout=timeout).decode("utf-8", "replace")
+        obj = _extract_official_nade(page)
+        if not obj:
+            raise ValueError("на странице csnades.gg не найдена раскидка")
+        rec = _official_to_lineup(url, p, obj)
+    else:
+        api = (f"https://csnades.gg/api/server/community/{p['map']}/"
+               f"{p['plural']}/{urllib.parse.quote(p['slug'], safe='.')}")
+        obj = json.loads(_http_get(api, timeout=timeout).decode("utf-8", "replace"))
+        if not isinstance(obj, dict) or obj.get("titleTo") is None:
+            raise ValueError("csnades.gg вернул неожиданный ответ")
+        rec = _community_to_lineup(url, p, obj)
+    if not rec.get("titleFrom") or not rec.get("titleTo"):
+        raise ValueError("в раскидке нет названий «откуда/куда»")
+    return rec
+
+
+def download_lineup_image(urls: list[str], rid: str, timeout: float = 15.0) -> str:
+    """Скачивает первую доступную картинку и сохраняет как data/img/<rid>.jpg."""
+    try:
+        import PIL  # noqa: F401
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError("для импорта фото нужен Pillow") from e
+    last: Exception | None = None
+    for u in urls or []:
+        try:
+            raw = _http_get(u, timeout=timeout, max_bytes=15 * 1024 * 1024)
+            tmp_dir = Path(os.environ.get("TEMP") or os.environ.get("TMP")
+                           or tempfile.gettempdir()) / "nade-sheet-imports"
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            tmp = tmp_dir / f"{rid}_{secrets_token()}.img"
+            tmp.write_bytes(raw)
+            try:
+                return import_custom_image(str(tmp), rid, crop_16_9=True)
+            finally:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+        except Exception as e:  # noqa: BLE001
+            last = e
+            continue
+    if last is not None:
+        raise last
+    return ""
+
+
 def load_custom_lineups() -> list[dict]:
     try:
         raw = json.loads(CUSTOM_PATH.read_text(encoding="utf-8"))
@@ -1067,7 +1230,7 @@ def delete_custom_lineup(rid: str) -> bool:
     return True
 
 
-def import_custom_image(src: str, rid: str) -> str:
+def import_custom_image(src: str, rid: str, crop_16_9: bool = False) -> str:
     """Копирует/конвертирует картинку в data/img/<rid>.jpg. Возвращает путь или ''."""
     srcp = Path(src).expanduser()
     if not srcp.is_file():
@@ -1078,6 +1241,11 @@ def import_custom_image(src: str, rid: str) -> str:
         from PIL import Image  # type: ignore
         im = Image.open(srcp)
         im = im.convert("RGB")
+        if crop_16_9:
+            target = max(1, round(im.width * 9 / 16))
+            if im.height > target:
+                top = (im.height - target) // 2
+                im = im.crop((0, top, im.width, top + target))
         max_w = 1280
         if im.width > max_w:
             im = im.resize((max_w, int(im.height * max_w / im.width)), Image.LANCZOS)

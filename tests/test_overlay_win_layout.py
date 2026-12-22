@@ -173,7 +173,9 @@ m2 = ov._card_metrics(dict(r, id="x2"))
 desc_lines = ov._wrap_lines(m2["desc"], ov.f_small, m2["col_w"])
 overhead = (ov._wrap_lines(m2["guide"], ov.f_small, m2["col_w"]) * 12 + 4
             + (ov._wrap_lines(m2["console"], ov.f_mono, m2["col_w"] - 16) * 13 + 14 + 5))
-check("image card has step guide", bool(m2.get("guide")) and "Встань" in m2["guide"], m2.get("guide"))
+check("image card shows only the throw line",
+      bool(m2.get("guide")) and "На бегу" in m2["guide"] and "Встань" not in m2["guide"],
+      m2.get("guide"))
 check("images on -> uses image column", m2["use_img"] and m2["title_h"] > 0 and m2["col_w"] < m2["cw"])
 check("image card grows to fit full guide when needed",
       m2["height"] >= 11 + 21 + 6 + m2["title_h"] + 7 + max(m2["thumb_h"], overhead) + 11,

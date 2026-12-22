@@ -74,6 +74,15 @@ try:
     code, body = req("/api/custom/save", "POST", {})
     check("custom validation 400", code == 400, (code, body[:200]))
 
+    # --- v2.2: импорт раскидки по ссылке ---
+    code, body = req("/api/custom/import_url", "POST", {"url": ""})
+    check("import url empty rejected 400", code == 400, (code, body[:160]))
+    code, body = req("/api/custom/import_url", "POST", {"url": "https://evil.example/nade"})
+    check("import url foreign host rejected 400", code == 400
+          and "csnades.gg" in body, (code, body[:160]))
+    code, body = req("/api/custom/import_url", "POST", {"url": "http://csnades.gg/mirage/smokes/x"})
+    check("import url http rejected 400", code == 400, (code, body[:160]))
+
     # --- v2.2: авторежим GSI удалён полностью ---
     code, body = req("/api/state")
     st = json.loads(body) if code == 200 else {}

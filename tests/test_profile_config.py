@@ -35,22 +35,56 @@ def check(name, cond, extra=""):
         fails.append(name)
 
 
-# ---------------- 0. Пошаговые подсказки к раскидкам ----------------
+# ---------------- 0. Подсказка только про бросок ----------------
 r = {"titleFrom": "A Ramp", "titleTo": "Jungle", "hasSetpos": True,
-     "setpos": "1 2 3", "setang": "4 5 6", "movement": "stationary",
+     "setpos": "1 2 3", "setang": "4 5 6", "movement": "running",
      "technique": "left_jump", "precision": "precise", "airTime": 8.1}
 steps = ncfg.lineup_guide(r)
-check("guide has 4 clear steps", len(steps) == 4, steps)
-check("guide says where to stand", "Встань" in steps[0] and "A Ramp" in steps[0], steps)
-check("guide says how to aim", "setang" in steps[1] and "точный прицел" in steps[1], steps)
-check("guide says how to throw", "прыгни" in steps[2] and "ЛКМ" in steps[2], steps)
-check("guide says where it lands", "Jungle" in steps[3] and "8.1" in steps[3], steps)
-check("guide numbered text", ncfg.lineup_guide_text(r).startswith("1. "), ncfg.lineup_guide_text(r))
-r2 = {"titleFrom": "T spawn", "titleTo": "B", "community": True, "hasSetpos": False}
-s2 = ncfg.lineup_guide(r2)
-check("community guide points to video", "видео" in s2[0] and "видео" in s2[1], s2)
+check("guide is one short throw line", len(steps) == 1, steps)
+check("guide says running + jump + LMB",
+      steps[0] == "На бегу: прыгни и нажми ЛКМ.", steps)
+check("guide has no stand/aim/landing filler",
+      not any(w in steps[0] for w in ("Встань", "setang", "упасть", "прицел")), steps)
+check("guide text is not numbered", ncfg.lineup_guide_text(r) == steps[0],
+      ncfg.lineup_guide_text(r))
+check("stationary guide uses 'с места'",
+      ncfg.lineup_guide_text({"movement": "stationary", "technique": "left"})
+      == "С места: нажми ЛКМ.")
+check("guide empty without data", ncfg.lineup_guide({}) == [])
 check("lineup_note drops $undefined", ncfg.lineup_note({"description": "$undefined"}) == "")
 check("lineup_note keeps real text", ncfg.lineup_note({"description": "  Stand  still "}) == "Stand still")
+
+# ---------------- 0b. Импорт по ссылке: разбор URL и нормализация ----------------
+p_off = ncfg.parse_csnades_url("https://csnades.gg/mirage/smokes/jungle-from-a-ramp")
+check("parse official csnades url", p_off["kind"] == "official" and p_off["map"] == "mirage"
+      and p_off["type"] == "smoke", p_off)
+p_com = ncfg.parse_csnades_url(
+    "https://csnades.gg/mirage/community/smokes/c873505bdb56-market-door-from-apts-ramp/")
+check("parse community csnades url", p_com["kind"] == "community"
+      and p_com["slug"].startswith("c873505bdb56"), p_com)
+for bad in ("http://csnades.gg/mirage/smokes/x", "https://evil.example/x",
+            "https://csnades.gg/foo"):
+    try:
+        ncfg.parse_csnades_url(bad)
+        check("reject bad url " + bad, False)
+    except ValueError:
+        check("reject bad url " + bad, True)
+fake = {"console": "setpos 1 2 3; setang 4 5 6", "titleFrom": "A", "titleTo": "B",
+        "type": "flashbang", "team": "CT", "technique": "left", "movement": "walking",
+        "precision": "precise", "timings": {"airTime": {"value": 2.5}},
+        "assets": {"thumbnail": "https://assets.csnades.gg/x/thumbnail.webp"}}
+rec = ncfg._official_to_lineup("https://csnades.gg/x/flashbangs/y", p_off, fake)
+check("official import normalizes fields",
+      rec["type"] == "flash" and rec["side"] == "ct" and rec["airTime"] == 2.5
+      and rec["hasSetpos"] and rec["setpos"] == "1 2 3" and rec["setang"] == "4 5 6"
+      and rec["imageUrls"][0].endswith("thumbnail.webp"), rec)
+fake_c = {"titleFrom": "C", "titleTo": "D", "type": "molotov", "team": "t",
+          "technique": "left_jump", "movement": "running", "precision": "loose",
+          "videos": [{"youtubeId": "abc123", "author": "nick"}]}
+rec_c = ncfg._community_to_lineup("https://csnades.gg/x/community/molotovs/z", p_com, fake_c)
+check("community import uses youtube thumb + author",
+      rec_c["youtube"] == "abc123" and rec_c["author"] == "nick"
+      and rec_c["imageUrls"][0].startswith("https://i.ytimg.com/vi/abc123/"), rec_c)
 
 # ---------------- 1. normalize_config: layout и миграция GSI ----------------
 c = ncfg.normalize_config({"gsi": {"enabled": True, "token": "old"}, "layout": {"side": "weird", "monitor": -5}})

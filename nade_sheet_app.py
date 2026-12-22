@@ -325,6 +325,38 @@ def _decode_image_data(data_url: str) -> tuple[bytes, str]:
     return raw, ext
 
 
+def api_import_custom_url(payload: dict) -> tuple[int, dict]:
+    url = str((payload or {}).get("url") or "").strip()
+    try:
+        rec = ncfg.lineup_from_url(url)
+    except ValueError as e:
+        return 400, {"ok": False, "error": str(e)}
+    except Exception as e:  # noqa: BLE001
+        return 502, {"ok": False, "error": f"не удалось загрузить ссылку: {e}"}
+    image_urls = rec.pop("imageUrls", [])
+    existing = next((x for x in ncfg.load_custom_lineups()
+                     if str(x.get("sourceUrl") or "") == url), None)
+    if existing is not None:
+        return 200, {"ok": True, "id": existing["id"], "existing": True,
+                     "notes": ["Эта раскидка уже импортирована — открыл её для правки"],
+                     "warnings": [], "state": api_state()}
+    rid = "custom_import_" + ncfg.secrets_token()
+    rec["id"] = rid
+    ncfg.upsert_custom_lineup(rec)
+    warnings = []
+    if image_urls:
+        try:
+            ncfg.download_lineup_image(image_urls, rid)
+        except Exception as e:  # noqa: BLE001
+            warnings.append(f"раскидка импортирована, но картинка не скачалась: {e}")
+    ov = ncfg.overlay_request({"cmd": "reload"}, timeout=2.0)
+    notes = ["Импортировано с csnades.gg"]
+    notes.append("Оверлей обновлён и показывает раскидку" if ov.get("ok")
+                 else "Оверлей не запущен — раскидка появится при запуске")
+    return 200, {"ok": True, "id": rid, "notes": notes, "warnings": warnings,
+                 "state": api_state()}
+
+
 def api_save_custom(payload: dict) -> tuple[int, dict]:
     d = dict(payload or {})
     d.pop("imageData", None)
@@ -741,6 +773,8 @@ class Handler(BaseHTTPRequestHandler):
                 code, obj = api_save_appearance(payload)
             elif path == "/api/reset":
                 code, obj = api_reset(payload)
+            elif path == "/api/custom/import_url":
+                code, obj = api_import_custom_url(payload)
             elif path == "/api/custom/save":
                 code, obj = api_save_custom(payload)
             elif path == "/api/custom/delete":

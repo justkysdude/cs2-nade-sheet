@@ -158,7 +158,7 @@ footer.foot{max-width:1280px;margin:0 auto;padding:0 22px 26px;color:var(--dim);
         <p class="sub">Короткая экскурсия по Studio — займёт полминуты. Этот блок можно закрыть, он больше не появится.</p>
         <ol class="small muted" style="padding-left:20px;margin:8px 0 0;line-height:1.7">
           <li><b>Бинды</b> — проверь горячие клавиши (по умолчанию <code>Super+F1</code> показывает/скрывает панель и <code>Super+F8</code> перечитывает базу). На Linux они пишутся в Sway и применяются сразу.</li>
-          <li><b>Свои раскидки</b> — добавь свою точку с фото, координатами и понятной пошаговой инструкцией: она сразу появится в оверлее.</li>
+          <li><b>Свои раскидки</b> — добавь свою точку вручную или импортируй по ссылке csnades.gg вместе с фото: она сразу появится в оверлее.</li>
           <li><b>Оформление</b> — выбери монитор, сторону панели, цвета и размер шрифта. Всё применяется на лету.</li>
           <li><b>Профиль</b> — сохрани настройки, избранное и свои раскидки в zip или перенеси их на другой компьютер.</li>
         </ol>
@@ -265,7 +265,15 @@ footer.foot{max-width:1280px;margin:0 auto;padding:0 22px 26px;color:var(--dim);
       <div>
         <div class="card">
           <h2 id="customFormTitle">Добавить свою раскидку</h2>
-          <p class="sub">Раскидка появится в оверлее на выбранной карте и сохранится в <code>data/custom_lineups.json</code>. Шаги 1–4 («куда встать», «куда навестись», «как кинуть», «куда упадёт») соберутся автоматически из полей ниже. Картинка-подсказка — по желанию (JPG/PNG/WebP, до 15 МБ); она показывается слева от текста, как у официальных раскидок.</p>
+          <p class="sub">Раскидка появится в оверлее на выбранной карте и сохранится в <code>data/custom_lineups.json</code>. В карточке будет короткая подсказка про бросок («на бегу», «с места», «из приседа»). Картинка-подсказка — по желанию (JPG/PNG/WebP, до 15 МБ); она показывается слева от текста, как у официальных раскидок.</p>
+          <div class="field">
+            <label class="f">Импорт по ссылке csnades.gg</label>
+            <div class="row" style="margin-bottom:6px">
+              <input type="text" id="cImportUrl" placeholder="https://csnades.gg/mirage/smokes/…" autocomplete="off" style="flex:1">
+              <button class="small" id="btnImportUrl" title="Загрузить раскидку и фото по ссылке">Импортировать</button>
+            </div>
+            <div class="small dim">Вставь ссылку на официальную или community-раскидку csnades.gg — поля, координаты, видео и фото заполнятся автоматически.</div>
+          </div>
           <input type="hidden" id="cId">
           <div class="frow3">
             <div class="field"><label class="f">Карта *</label><input type="text" id="cMap" list="mapsDatalist" placeholder="mirage" autocomplete="off"><datalist id="mapsDatalist"></datalist></div>
@@ -282,8 +290,8 @@ footer.foot{max-width:1280px;margin:0 auto;padding:0 22px 26px;color:var(--dim);
               <option value="left_jump">Прыжок + ЛКМ</option><option value="right_jump">Прыжок + ПКМ</option>
               <option value="both_jump">Прыжок + ЛКМ+ПКМ</option><option value="jump">Прыжок</option></select></div>
             <div class="field"><label class="f">Движение</label><select id="cMove">
-              <option value="stationary">стоя</option><option value="crouched_stationary">из приседа</option>
-              <option value="walking">шагом</option><option value="crouched_walking">шагом в приседе</option>
+              <option value="stationary">с места</option><option value="crouched_stationary">из приседа</option>
+              <option value="walking">на ходу</option><option value="crouched_walking">на ходу в приседе</option>
               <option value="running">на бегу</option></select></div>
             <div class="field"><label class="f">Точность</label><select id="cPrec">
               <option value="precise">точно</option><option value="loose">свободно</option><option value="very_precise">очень точно</option></select></div>
@@ -295,7 +303,7 @@ footer.foot{max-width:1280px;margin:0 auto;padding:0 22px 26px;color:var(--dim);
             </div>
             <textarea id="cConsole" placeholder="setpos -1234.5 678.9 100.0; setang 12.3 -45.6 0.0"></textarea>
             <div class="small dim" style="margin-top:4px">В соревновательном режиме setpos недоступен — это ориентир координат; в оверлее карточка покажет команду, если она задана. Если вставлена строка вида <code>setpos X Y Z; setang …</code>, поле «setpos» в карточке появится автоматически.</div></div>
-          <div class="field"><label class="f">Описание / как кидать</label><textarea id="cDesc" placeholder="Встань в угол у ящика, прицелься в стык плит над аркой, ЛКМ без задержки…"></textarea></div>
+          <div class="field"><label class="f">Описание / как кидать</label><textarea id="cDesc" placeholder="Например: кидай с угла у ящика, ЛКМ без задержки…"></textarea></div>
           <div class="frow3">
             <div class="field"><label class="f">Автор</label><input type="text" id="cAuthor" maxlength="120" placeholder="твой ник"></div>
             <div class="field"><label class="f">YouTube ID (необязательно)</label><input type="text" id="cYoutube" maxlength="40" placeholder="dQw4w9WgXcQ"></div>
@@ -920,6 +928,31 @@ $("cImage").addEventListener("change", () => {
   };
   rd.readAsDataURL(f);
 });
+async function importCustomUrl(){
+  const url = $("cImportUrl").value.trim();
+  if (!url){ toast("Вставь ссылку csnades.gg", "err"); return; }
+  const btn = $("btnImportUrl");
+  btn.disabled = true; btn.textContent = "Загружаю…";
+  $("customNotice").innerHTML = "";
+  try {
+    const res = await api("/api/custom/import_url", "POST", {url});
+    STATE = res.state; renderAll();
+    if (res.id) editCustom(res.id);
+    $("cImportUrl").value = "";
+    toast(res.existing ? "Раскидка уже была импортирована" : "Импортировано с csnades.gg", "ok");
+    const lines = (res.notes || []).concat((res.warnings || []).map(w => "⚠ " + w));
+    showNotice("customNotice", lines, (res.warnings && res.warnings.length) ? "warn" : "ok");
+  } catch(e){
+    showNotice("customNotice", [e.message], "err");
+  } finally {
+    btn.disabled = false; btn.textContent = "Импортировать";
+  }
+}
+$("btnImportUrl").addEventListener("click", importCustomUrl);
+$("cImportUrl").addEventListener("keydown", (e) => {
+  if (e.key === "Enter"){ e.preventDefault(); importCustomUrl(); }
+});
+
 async function saveCustom(){
   const payload = {
     id: $("cId").value.trim(),
