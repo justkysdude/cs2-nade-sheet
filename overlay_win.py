@@ -1282,7 +1282,11 @@ class WinOverlay:
         if not p.is_file():
             return None
         try:
-            im = Image.open(p).convert("RGB").resize((int(w), int(h)), Image.LANCZOS)
+            im = Image.open(p)
+            # JPEG декодируется сразу в уменьшенном масштабе (1/2, 1/4, 1/8):
+            # на Windows это в разы быстрее и не занимает лишнюю память.
+            im.draft("RGB", (max(1, int(w)), max(1, int(h))))
+            im = im.convert("RGB").resize((max(1, int(w)), max(1, int(h))), Image.LANCZOS)
             ph = ImageTk.PhotoImage(im)
             cache[key] = ph
             while len(cache) > getattr(self, "_img_cache_max", 96):
@@ -1301,7 +1305,9 @@ class WinOverlay:
         if Image is None or ImageTk is None:
             return None
         try:
-            im = Image.open(path).convert("RGB").resize((int(w), int(h)), Image.LANCZOS)
+            im = Image.open(path)
+            im.draft("RGB", (max(1, int(w)), max(1, int(h))))
+            im = im.convert("RGB").resize((max(1, int(w)), max(1, int(h))), Image.LANCZOS)
             ph = ImageTk.PhotoImage(im)
             cache[key] = ph
             while len(cache) > getattr(self, "_img_cache_max", 96):
@@ -1919,31 +1925,49 @@ class WinOverlay:
         inner = self.panel_w - 2 * PAD
         top, bottom = self._cards_top, self._cards_bottom
         avail = bottom - top
-        compact = avail < 520
-        row_h = 25.0 if compact else 34.0
+        compact = avail < 620
+
+        # Фон панели: текст не должен читаться поверх игры/видео.
+        self._round_rect(PAD - 6, top - 4, inner + 12, avail + 8, 10,
+                         fill=th["card_bg"], outline=th["panel_border"])
         self._text(PAD + 2, top + 6, "Все горячие клавиши", self.f_card_title, th["accent"])
-        self._text(PAD + 2, top + 26, "Бинды меняются в Студии: «Открыть Студию» ниже или " + self._kb_short("open_studio"),
-                   self.f_small, th["muted"])
+        sub = "Бинды меняются в Студии: «Открыть Студию» ниже или " + self._kb_short("open_studio")
+        sub_lines = max(1, self._wrap_lines(sub, self.f_small, inner - 100))
+        self._text(PAD + 2, top + 26, sub, self.f_small, th["muted"], width=inner - 100)
         hx, hy, hw, hh = self._help_close_rect
         self._round_rect(hx, hy, hw, hh, 7, fill=th["chip_bg"], outline=th["chip_border"])
         self._text(hx + hw / 2, hy + hh / 2, "× Закрыть", self.f_small, th["text"], anchor="center")
-        cols, col_w = 2, (inner - 14) / 2
-        list_y = top + (38 if compact else 48)
-        n = len(ncfg.ACTIONS)
-        per_col = (n + 1) // 2
-        for i, a in enumerate(ncfg.ACTIONS):
-            col, row = i // per_col, i % per_col
-            rx = PAD + col * (col_w + 14)
-            ry = list_y + row * row_h
+
+        # Одна колонка с динамической высотой строк: подписи и подсказки
+        # переносятся внутри своей ширины и не наезжают друг на друга.
+        list_y = top + 26 + sub_lines * self._lh(self.f_small) + 10
+        list_bottom = bottom - (86 if compact else 98)
+        ry = list_y
+        lh_label = self._lh(self.f_help)
+        lh_hint = self._lh(self.f_small)
+        for a in ncfg.ACTIONS:
             bind = self._kb_short(a["id"])
-            bw = min(self._ms(self.f_chip, bind) + 10, col_w * 0.46)
-            self._round_rect(rx, ry + 2, bw, 18, 5, fill=th["chip_bg"], outline=th["chip_border"])
-            self._text(rx + 5, ry + 10.5, bind, self.f_small, th["accent"])
-            tx = rx + bw + 8
-            self._text(tx, ry + 3, a["label"], self.f_help, th["text"], width=col_w - bw - 8)
+            bw = min(self._ms(self.f_chip, bind) + 10, inner * 0.38)
+            tx = PAD + bw + 10
+            tw = max(60, inner - bw - 12)
+            label_lines = max(1, self._wrap_lines(a["label"], self.f_help, tw))
+            hint_lines = 0
             if not compact and a.get("hint"):
-                self._text(tx, ry + 19, a["hint"], self.f_small, th["dim"], width=col_w - bw - 8)
-        ly = list_y + per_col * row_h + 4
+                hint_lines = self._wrap_lines(a["hint"], self.f_small, tw)
+            row_h = max(20.0, label_lines * lh_label) + 5.0
+            if hint_lines:
+                row_h += hint_lines * lh_hint + 2.0
+            if ry + row_h > list_bottom:
+                break
+            self._round_rect(PAD, ry + 2, bw, 18, 5, fill=th["chip_bg"], outline=th["chip_border"])
+            self._text(PAD + 5, ry + 10.5, bind, self.f_small, th["accent"])
+            self._text(tx, ry + 2, a["label"], self.f_help, th["text"], width=tw)
+            if hint_lines:
+                self._text(tx, ry + 2 + label_lines * lh_label + 2,
+                           a["hint"], self.f_small, th["dim"], width=tw)
+            ry += row_h
+
+        ly = ry + 4
         self.canvas.create_line(PAD, ly, PAD + inner, ly, fill=th["panel_border"])
         ly += 6
         lines = [
@@ -1953,10 +1977,12 @@ class WinOverlay:
             f"Избранное — {self._kb_short('toggle_fav_only')}.",
         ]
         for ln in lines:
-            if ly > bottom - 34:
+            nl = max(1, self._wrap_lines(ln, self.f_small, inner))
+            h = nl * lh_hint
+            if ly + h > bottom - 34:
                 break
             self._text(PAD + 2, ly, ln, self.f_small, th["muted"], width=inner)
-            ly += 26 if compact else 20
+            ly += h + 3
         sx, sy, sw, sh = self._help_studio_rect
         self._round_rect(sx, sy, sw, sh, 7, fill=th["chip_bg"], outline=th["chip_border"])
         self._text(sx + sw / 2, sy + sh / 2, "Открыть Студию", self.f_small, th["text"], anchor="center")

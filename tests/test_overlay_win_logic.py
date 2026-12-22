@@ -61,6 +61,7 @@ check("reload unknown map -> fallback", ov2.map_slug == "mirage", ov2.map_slug)
 class FakePath:
     def is_file(self): return True
 class FakeIm:
+    def draft(self, m, sz): return self
     def convert(self, m): return self
     def resize(self, sz, r): return self
 class FakeImage:

@@ -195,19 +195,28 @@ class ImageStore:
     def has(self, rid: str) -> bool:
         return rid not in self._missing and os.path.exists(self.path(rid))
 
-    def get(self, rid: str):
-        if rid in self._surf:
-            self._surf.move_to_end(rid)
-            return self._surf[rid]
+    def get(self, rid: str, w: float | None = None, h: float | None = None):
+        """Surface превью. Если заданы w/h — сразу уменьшает до размера карточки,
+        чтобы не держать в памяти полноразмерные 640×360 копии."""
+        key = rid if w is None or h is None else f"{rid}:{int(w)}x{int(h)}"
+        if key in self._surf:
+            self._surf.move_to_end(key)
+            return self._surf[key]
         if rid in self._missing:
             return None
         try:
-            pix = GdkPixbuf.Pixbuf.new_from_file(self.path(rid))
+            if w is not None and h is not None:
+                tw, th = max(1, int(round(w))), max(1, int(round(h)))
+                # new_from_file_at_scale декодирует сразу в нужный размер:
+                # без полноразмерного 640×360 буфера и ручного scale_simple.
+                pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(self.path(rid), tw, th, False)
+            else:
+                pix = GdkPixbuf.Pixbuf.new_from_file(self.path(rid))
             surf = Gdk.cairo_surface_create_from_pixbuf(pix, 0, None)
         except Exception:  # noqa: BLE001
             self._missing.add(rid)
             return None
-        self._surf[rid] = surf
+        self._surf[key] = surf
         while len(self._surf) > self.max_items:
             self._surf.popitem(last=False)
         return surf
@@ -1920,7 +1929,7 @@ class NadeOverlay:
             if token != self._prefetch_token or not self.images:
                 return False
             if self.imgstore.has(rid):
-                self.imgstore.get(rid)
+                self.imgstore.get(rid, THUMB_W, THUMB_H)
                 done += 1
         if ids:
             GLib.idle_add(self._prefetch_images, token, ids)
@@ -2234,72 +2243,85 @@ class NadeOverlay:
         top = chrome["cards_top"]
         bottom = chrome["cards_bottom"]
         avail = max(240.0, bottom - top)
-        compact = avail < 520.0
-        row_h = 25.0 if compact else 34.0
+        compact = avail < 620.0
+
+        # Фон: без него текст читается поверх игры/видео и выглядит «съехавшим».
+        rounded_rect(cr, x0 - 6.0, top - 4.0, inner + 12.0, avail + 8.0, 10.0)
+        set_color(cr, CARD_BG, 0.97)
+        cr.fill_preserve()
+        set_color(cr, PANEL_BORDER, 0.9)
+        cr.set_line_width(1.0)
+        cr.stroke()
+
         head_lay = self._layout("Все горячие клавиши", "Noto Sans Bold 13")
         self._draw_layout(cr, head_lay, x0 + 2.0, top + 7.0, ACCENT)
         sub = ("Бинды меняются в Студии: «Открыть Студию» ниже или "
                + self._kb("open_studio"))
-        self._draw_layout(cr, self._layout(sub, "Noto Sans 8.5"), x0 + 2.0,
-                          top + 26.0 if not compact else top + 24.0, MUTED)
+        sub_lay = self._layout(sub, "Noto Sans 8.5", width=max(120.0, inner - 100.0))
+        _sw, sub_h = self._pixel_size(sub_lay)
+        self._draw_layout(cr, sub_lay, x0 + 2.0, top + 26.0, MUTED)
         hc = chrome.get("help_close")
         if hc is not None:
             self._draw_footer_button(cr, {
                 "key": hc["key"], "rect": hc["rect"], "layout": hc["layout"],
                 "cmd": "close_help", "arg": None, "label": "Закрыть",
             })
-        cols = 2
-        col_w = (inner - 14.0) / cols
-        list_y = top + (38.0 if compact else 50.0)
-        n = len(ncfg.ACTIONS)
-        per_col = (n + cols - 1) // cols
+
+        # Одна колонка: подписи и подсказки получают всю ширину и не наезжают
+        # на соседнюю колонку при переносе строк.
         bind_font = "JetBrainsMono Nerd Font Bold 8.6"
-        label_font = "Noto Sans 8.4" if compact else "Noto Sans Bold 9.0"
-        hint_font = "Noto Sans 7.8"
-        for i, a in enumerate(ncfg.ACTIONS):
-            col = i // per_col
-            row = i % per_col
-            rx = x0 + col * (col_w + 14.0)
-            ry = list_y + row * row_h
+        label_font = "Noto Sans 8.6" if compact else "Noto Sans Bold 9.2"
+        hint_font = "Noto Sans 7.9"
+        list_y = top + 26.0 + sub_h + 10.0
+        list_bottom = bottom - (86.0 if compact else 98.0)
+        ry = list_y
+        for a in ncfg.ACTIONS:
             bind_txt = self._kb(a["id"])
-            # бинд: акцентная плашка слева
             blay = self._layout(bind_txt, bind_font)
-            bw, bh = self._pixel_size(blay)
-            bw = min(bw, col_w * 0.46 - 8.0)
-            rounded_rect(cr, rx, ry + 2.0, bw + 10.0, 18.0, 5.0)
+            bw, _bh = self._pixel_size(blay)
+            chip_w = min(bw + 10.0, inner * 0.38)
+            tx = x0 + chip_w + 10.0
+            tw_avail = max(60.0, inner - chip_w - 12.0)
+            llay = self._layout(a["label"], label_font, width=tw_avail)
+            _lw, lh = self._pixel_size(llay)
+            hlay = None
+            hh = 0.0
+            if not compact and a.get("hint"):
+                hlay = self._layout(a["hint"], hint_font, width=tw_avail)
+                _hw, hh = self._pixel_size(hlay)
+            row_h = max(20.0, lh + (hh + 2.0 if hlay is not None else 0.0)) + 5.0
+            if ry + row_h > list_bottom:
+                break
+            rounded_rect(cr, x0, ry + 2.0, chip_w, 18.0, 5.0)
             set_color(cr, CHIP_BG, 0.95)
             cr.fill_preserve()
             set_color(cr, CHIP_BORDER, 0.8)
             cr.set_line_width(1.0)
             cr.stroke()
             cr.save()
-            cr.rectangle(rx + 2.0, ry + 2.0, bw + 6.0, 18.0)
+            cr.rectangle(x0 + 2.0, ry + 2.0, chip_w - 4.0, 18.0)
             cr.clip()
-            self._draw_layout(cr, blay, rx + 5.0, ry + 4.0, ACCENT)
+            self._draw_layout(cr, blay, x0 + 5.0, ry + 4.0, ACCENT)
             cr.restore()
-            # название действия
-            tx = rx + bw + 16.0
-            tw_avail = col_w - (bw + 16.0)
-            llay = self._layout(a["label"], label_font, width=tw_avail)
-            self._draw_layout(cr, llay, tx, ry + 3.0, TEXT)
-            if not compact:
-                hlay = self._layout(a.get("hint") or "", hint_font, width=tw_avail)
-                self._draw_layout(cr, hlay, tx, ry + 18.0, DIM)
+            self._draw_layout(cr, llay, tx, ry + 2.0, TEXT)
+            if hlay is not None:
+                self._draw_layout(cr, hlay, tx, ry + 2.0 + lh + 2.0, DIM)
+            ry += row_h
+
         # нижний блок: мышь/кнопки
-        list_end = list_y + per_col * row_h + 6.0
+        ly = ry + 4.0
+        self._hline(cr, x0, x0 + inner, ly, PANEL_BORDER, 0.5)
+        ly += 7.0
         lines = [
             "Мышь: клик по чипам, звёздам ☆/★, полю поиска, кнопкам подвала; наведи — появится подсказка.",
             f"Режим мыши ({self._kb_short('toggle_mouse')}): вся панель ловит мышь и колесо; выкл — клики вне кнопок идут в игру.",
             f"Поиск ({self._kb_short('toggle_search')}): слова через пробел; Enter/Esc — вернуться в игру. "
             f"Избранное — {self._kb_short('toggle_fav_only')} или ★ на карточке.",
         ]
-        ly = list_end + 4.0
-        self._hline(cr, x0, x0 + inner, ly, PANEL_BORDER, 0.5)
-        ly += 7.0
         for ln in lines:
             lay = self._layout(ln, "Noto Sans 8.2", width=inner)
             _lw, lh = self._pixel_size(lay)
-            if ly + lh > bottom - 32.0:
+            if ly + lh > bottom - 34.0:
                 break
             self._draw_layout(cr, lay, x0 + 2.0, ly, MUTED)
             ly += lh + 3.0
@@ -2491,7 +2513,7 @@ class NadeOverlay:
 
     def _draw_thumb(self, cr, thumb: dict, x: float, y: float) -> None:
         w, h = thumb["w"], thumb["h"]
-        surf = self.imgstore.get(thumb["rid"])
+        surf = self.imgstore.get(thumb["rid"], w, h)
         rounded_rect(cr, x, y, w, h, 7.0)
         cr.save()
         cr.clip()
@@ -2516,14 +2538,16 @@ class NadeOverlay:
             self._draw_tag(cr, "КУДА ПАДАЕТ", x + 5.0, y + 5.0)
             self._draw_tag(cr, "ОТКУДА КИДАТЬ", x + w / 2.0 + 5.0, y + 5.0)
 
-    def _radar_surface(self, path: str):
-        key = str(path)
+    def _radar_surface(self, path: str, w: float, h: float):
+        """Радар, уменьшенный до размера схемы: не держим в памяти 1024×1024."""
+        key = f"{path}:{int(w)}x{int(h)}"
         surf = self._radar_cache.get(key)
         if surf is not None:
             self._radar_cache.move_to_end(key)
             return surf
         try:
-            pix = GdkPixbuf.Pixbuf.new_from_file(key)
+            tw, th = max(1, int(round(w))), max(1, int(round(h)))
+            pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), tw, th, False)
             surf = Gdk.cairo_surface_create_from_pixbuf(pix, 0, None)
         except Exception:  # noqa: BLE001
             return None
@@ -2540,19 +2564,17 @@ class NadeOverlay:
         info = mmap.radar_for(str(lineup.get("map") or ""), pts["level"])
         if info is None:
             return
-        surf = self._radar_surface(str(info["path"]))
+        bx, by, bw, bh = mmap.fit_box(int(info["width"]), int(info["height"]), size)
+        box = (x + bx, y + by, bw, bh)
+        surf = self._radar_surface(str(info["path"]), bw, bh)
         if surf is None:
             return
-        bx, by, bw, bh = mmap.fit_box(int(surf.get_width()), int(surf.get_height()), size)
-        box = (x + bx, y + by, bw, bh)
 
         # Радар со скруглением и лёгким затемнением, чтобы точки читались.
         cr.save()
         rounded_rect(cr, box[0], box[1], bw, bh, 7.0)
         cr.clip()
-        cr.translate(box[0], box[1])
-        cr.scale(bw / float(surf.get_width()), bh / float(surf.get_height()))
-        cr.set_source_surface(surf, 0.0, 0.0)
+        cr.set_source_surface(surf, box[0], box[1])
         cr.get_source().set_filter(cairo.FILTER_GOOD)
         cr.paint()
         cr.restore()

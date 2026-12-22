@@ -47,11 +47,6 @@ MAPS = [
     ("cobblestone", "Cobblestone"),
     ("office", "Office"),
     ("italy", "Italy"),
-    ("thera", "Thera"),
-    ("mills", "Mills"),
-    ("contact", "Contact"),
-    ("grail", "Grail"),
-    ("jura", "Jura"),
 ]
 MAP_NAMES = dict(MAPS)
 TYPE_PLURAL = {

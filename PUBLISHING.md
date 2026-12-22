@@ -192,7 +192,7 @@ git push -u origin main
 1. Обнови страницу `https://github.com/ЛОГИН/cs2-nade-sheet`.
 2. Вкладка **Code**: должны быть `README.md`, `overlay.py`, `overlay_win.py`,
    `nade_sheet_app.py`, `studio.html`, `updater.py`, `nade_config.py`,
-   `minimap.py`, `data/lineups.json`, `data/img/...` (~1381 картинка),
+   `minimap.py`, `data/lineups.json`, `data/img/...` (~1258 картинок),
    `data/radars/...` (2D-радары), `packaging/`, `tools/`,
    `.github/workflows/`. Файлов `data/config.json`, `keys/...`, `dist/...` там
    быть **не должно**.
@@ -423,7 +423,7 @@ git push
   `data/img/custom_*` (это данные конкретного пользователя, у каждого свои).
 - Не добавляй большие видео/архивы без необходимости: GitHub предупреждает
   при файлах >50 МБ и блокирует >100 МБ. Картинки в `data/img/` маленькие
-  (~76 МБ всего, каждый файл <100 КБ), Git LFS не нужен.
+  (~69 МБ всего, каждый файл <100 КБ), Git LFS не нужен.
 
 **Обновить базу раскидок и 2D-радары:**
 

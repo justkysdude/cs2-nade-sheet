@@ -36,12 +36,14 @@ idx = mm.radar_index()
 check("radar index is not empty", bool(idx), str(len(idx)))
 mm.reset_cache()
 check("radar index reloads after reset", mm.radar_index().get("mirage") is not None)
-check("radar index has 18 maps", len(idx) == 18, str(sorted(idx)))
-for slug in ("mirage", "dust2", "inferno", "nuke", "vertigo", "thera", "mills",
-             "contact", "grail", "jura"):
+check("radar index has 13 maps", len(idx) == 13, str(sorted(idx)))
+for slug in ("mirage", "dust2", "inferno", "nuke", "vertigo", "train",
+             "cache", "cobblestone", "office", "italy"):
     info = mm.radar_for(slug, 1)
     check(f"radar {slug}", bool(info and info["path"].is_file()),
           str(info))
+for slug in ("thera", "mills", "contact", "grail", "jura"):
+    check(f"removed map {slug} has no radar", slug not in idx)
 nuke_low = mm.radar_for("nuke", 2)
 check("nuke has a lower-level radar", bool(nuke_low and nuke_low["level"] == 2),
       str(nuke_low))
@@ -57,7 +59,7 @@ check("to_pixels maps 0..1000", mm.to_pixels((0, 0), (10, 20, 100, 200)) == (10.
 # --- координаты раскидок
 raw = json.loads(ncfg.DATA_PATH.read_text(encoding="utf-8"))
 lineups = raw.get("lineups") or []
-check("lineups loaded", len(lineups) >= 1390, str(len(lineups)))
+check("lineups loaded", len(lineups) >= 1260, str(len(lineups)))
 by_map: dict[str, int] = {}
 bad = []
 for rec in lineups:
@@ -70,10 +72,10 @@ for rec in lineups:
     for key in ("from", "to"):
         if pts[key] is not None and not (0 <= pts[key][0] <= 1000 and 0 <= pts[key][1] <= 1000):
             bad.append((rec.get("map"), rec.get("id"), key))
-check("most lineups have throw coordinates", sum(by_map.values()) >= 840, str(sum(by_map.values())))
+check("most lineups have throw coordinates", sum(by_map.values()) >= 790, str(sum(by_map.values())))
 check("every coordinated lineup has a radar", not bad, str(bad[:5]))
 for slug in ("thera", "mills", "contact", "grail", "jura"):
-    check(f"new map {slug} present", any(r.get("map") == slug for r in lineups))
+    check(f"removed map {slug} absent", not any(r.get("map") == slug for r in lineups))
 
 # --- парсер координат
 sample = {"map": "mirage", "throwFrom": {"x": 595, "y": 965, "levels": [1]},

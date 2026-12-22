@@ -1,6 +1,6 @@
 {
  "version": 1,
- "generatedAt": "2026-12-22T07:53:00+00:00",
+ "generatedAt": "2026-12-22T08:12:07+00:00",
  "source": "https://csnades.gg (game radar images)",
  "maps": {
   "mirage": {
@@ -170,66 +170,6 @@
      "width": 1024,
      "height": 1024,
      "source": "https://assets.csnades.gg/italy_game_radar_29d34e2a9b.webp"
-    }
-   ]
-  },
-  "thera": {
-   "name": "Thera",
-   "radars": [
-    {
-     "level": 1,
-     "file": "thera_1.jpg",
-     "width": 1024,
-     "height": 1024,
-     "source": "https://assets.csnades.gg/thera_game_radar_8e04680777.webp"
-    }
-   ]
-  },
-  "mills": {
-   "name": "Mills",
-   "radars": [
-    {
-     "level": 1,
-     "file": "mills_1.jpg",
-     "width": 1024,
-     "height": 1024,
-     "source": "https://assets.csnades.gg/mills_game_radar_4e68027bfb.webp"
-    }
-   ]
-  },
-  "contact": {
-   "name": "Contact",
-   "radars": [
-    {
-     "level": 1,
-     "file": "contact_1.jpg",
-     "width": 1024,
-     "height": 1024,
-     "source": "https://assets.csnades.gg/contact_game_radar_11b3d1700d.webp"
-    }
-   ]
-  },
-  "grail": {
-   "name": "Grail",
-   "radars": [
-    {
-     "level": 1,
-     "file": "grail_1.jpg",
-     "width": 1024,
-     "height": 1024,
-     "source": "https://assets.csnades.gg/grail_game_radar_5429082f09.webp"
-    }
-   ]
-  },
-  "jura": {
-   "name": "Jura",
-   "radars": [
-    {
-     "level": 1,
-     "file": "jura_1.jpg",
-     "width": 1024,
-     "height": 1124,
-     "source": "https://assets.csnades.gg/jura_game_radar_0ea9fde0c1.webp"
     }
    ]
   }

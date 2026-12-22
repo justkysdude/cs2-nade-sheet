@@ -11,9 +11,8 @@
 
 ## Что умеет
 
-- **1392 раскидки по 18 картам**: Ancient, Anubis, Cache, Cobblestone, Contact,
-  Dust II, Grail, Inferno, Italy, Jura, Mills, Mirage, Nuke, Office, Overpass,
-  Thera, Train, Vertigo.
+- **1267 раскидок по 13 картам**: Ancient, Anubis, Cache, Cobblestone, Dust II,
+  Inferno, Italy, Mirage, Nuke, Office, Overpass, Train, Vertigo.
 - **Официальные раскидки csnades.gg** — с фото-подсказкой: карточка показывает
   сплит-кадр **«КУДА ПАДАЕТ» / «ОТКУДА КИДАТЬ»**, технику и движение при броске,
   точность, время в воздухе, консольные координаты и описание.
