@@ -132,6 +132,14 @@ if IS_WIN:
                                             wintypes.BYTE, wintypes.DWORD]
     _SetLayeredWindowAttributes.restype = wintypes.BOOL
 
+    _GetWindowRect = user32.GetWindowRect
+    _GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    _GetWindowRect.restype = wintypes.BOOL
+
+    _GetSystemMetrics = user32.GetSystemMetrics
+    _GetSystemMetrics.argtypes = [ctypes.c_int]
+    _GetSystemMetrics.restype = ctypes.c_int
+
     try:
         user32.GetDpiForSystem.restype = wintypes.UINT
     except Exception:  # noqa: BLE001
@@ -188,6 +196,30 @@ def _log_startup(text: str) -> None:
             fh.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {text}\n")
     except Exception:  # noqa: BLE001
         pass
+
+
+def _foreground_window_info() -> str:
+    """Что сейчас на переднем плане и занимает ли оно весь экран.
+
+    Нужно для диагностики «оверлей не видно»: если игра идёт в эксклюзивном
+    полноэкранном режиме, topmost-окно всё равно остаётся под ней.
+    """
+    if not IS_WIN:
+        return ""
+    try:
+        hwnd = int(_GetForegroundWindow() or 0)
+        if not hwnd:
+            return "fg=none"
+        rect = wintypes.RECT()
+        if not _GetWindowRect(hwnd, ctypes.byref(rect)):
+            return "fg=?"
+        sw, sh = int(_GetSystemMetrics(0)), int(_GetSystemMetrics(1))
+        w, h = rect.right - rect.left, rect.bottom - rect.top
+        full = w >= sw and h >= sh
+        return f"fg={w}x{h}{'+' if rect.left <= 0 and rect.top <= 0 else ''} screen={sw}x{sh} fullscreen={full}"
+    except Exception:  # noqa: BLE001
+        return "fg=?"
+
 
 if not IS_WIN:
     if __name__ == "__main__" and "--version" not in sys.argv[1:]:
@@ -2183,7 +2215,7 @@ def main() -> int:
     _log_startup(
         f"start v{ncfg.APP_VERSION} argv={sys.argv[1:]} safe={safe} "
         f"frozen={getattr(sys, 'frozen', False)} base={BASE_DIR} "
-        f"data={ncfg.DATA_DIR} radars={mmap.RADAR_DIR}")
+        f"data={ncfg.DATA_DIR} radars={mmap.RADAR_DIR} {_foreground_window_info()}")
 
     if "--selftest" in sys.argv[1:]:
         # Проверка, что Tk и данные реально работают в этой сборке (для CI):
