@@ -192,7 +192,8 @@ git push -u origin main
 1. Обнови страницу `https://github.com/ЛОГИН/cs2-nade-sheet`.
 2. Вкладка **Code**: должны быть `README.md`, `overlay.py`, `overlay_win.py`,
    `nade_sheet_app.py`, `studio.html`, `updater.py`, `nade_config.py`,
-   `data/lineups.json`, `data/img/...` (~1258 картинок), `packaging/`, `tools/`,
+   `minimap.py`, `data/lineups.json`, `data/img/...` (~1381 картинка),
+   `data/radars/...` (2D-радары), `packaging/`, `tools/`,
    `.github/workflows/`. Файлов `data/config.json`, `keys/...`, `dist/...` там
    быть **не должно**.
 3. Зелёная кнопка **Code** → **Download ZIP** — так проект скачают другие.
@@ -382,8 +383,9 @@ git push
 
 - код и документация сразу обновляются в ветке `main` на GitHub;
 - если затронуты `.py`, `studio.html`, `VERSION`, `data/lineups.json`,
-  `data/img/**` или `packaging/windows/**`, автоматически пересобирается
-  workflow **Build Windows EXE** (результат — в Actions → артефакты);
+  `data/img/**`, `data/radars/**` или `packaging/windows/**`, автоматически
+  пересобирается workflow **Build Windows EXE** (результат — в Actions →
+  артефакты);
 - **Release и уже скачанные пользователями версии от этого не меняются**,
   пока ты не выпустишь новый тег версии (см. следующий раздел).
 
@@ -421,7 +423,18 @@ git push
   `data/img/custom_*` (это данные конкретного пользователя, у каждого свои).
 - Не добавляй большие видео/архивы без необходимости: GitHub предупреждает
   при файлах >50 МБ и блокирует >100 МБ. Картинки в `data/img/` маленькие
-  (~25 МБ всего), Git LFS не нужен.
+  (~76 МБ всего, каждый файл <100 КБ), Git LFS не нужен.
+
+**Обновить базу раскидок и 2D-радары:**
+
+```bash
+python3 tools/fetch_csnades.py     # lineups.json: официальные + community
+python3 tools/fetch_images.py      # докачать новые фото в data/img
+python3 tools/fetch_radars.py      # радары в data/radars + координаты броска
+```
+
+Порядок важен: `fetch_radars.py` дописывает `throwFrom`/`throwTo` в
+`lineups.json`, поэтому запускай его после `fetch_csnades.py`.
 
 ---
 
