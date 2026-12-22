@@ -24,6 +24,7 @@ USAGE = """Использование: nade_sheet_ctl [--json] <команда> 
   next-side | set-side <all|t|ct>
   next-page | prev-page | set-page <N>
   toggle-images | set-images <on|off>
+  toggle-minimap | set-minimap <on|off>
   toggle-mouse | set-mouse <on|off>
   open-search | close-search | toggle-search
   set-query <слова> | clear-search
@@ -64,6 +65,7 @@ def human_status(st: dict) -> str:
         f"сторона: {SIDE_RU.get(st.get('side'), st.get('side'))} | "
         f"стр. {page}/{pages} | найдено: {st.get('total', 0)} | "
         f"фото: {'вкл' if st.get('images', True) else 'выкл'} | "
+        f"2D: {'вкл' if st.get('minimap', True) else 'выкл'} | "
         f"мышь: {'вкл' if st.get('mouseMode') else 'выкл'} | "
         f"избр.: {st.get('favCount', 0)}"
         f"{'★' if st.get('favOnly') else ''} | "

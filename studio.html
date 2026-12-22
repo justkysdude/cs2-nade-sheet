@@ -777,6 +777,8 @@ function renderLook(){
       <div class="val" data-layout-val="${k}">${lay[k]}</div>
     </div>`).join("") +
     `<label class="check" style="margin-top:8px"><input type="checkbox" id="layShowImages" ${lay.show_images ? "checked" : ""}> Фото-подсказки (превью «куда падает / откуда кидать»)</label>
+    <label class="check" style="margin-top:6px"><input type="checkbox" id="layShowMinimap" ${lay.show_minimap !== false ? "checked" : ""}> 2D-схема карты (точка старта и цель на радаре)</label>
+    <div class="small dim" style="margin-top:4px">2D-схема показывается только у раскидок с координатами броска; у community-видео её нет.</div>
     <div class="frow" style="margin-top:12px">
       <div class="field"><label class="f">Сторона экрана</label><select id="laySide">
         <option value="right" ${lay.side === "left" ? "" : "selected"}>справа</option>
@@ -799,7 +801,8 @@ function renderLook(){
 function collectLook(){
   const theme = {};
   document.querySelectorAll("#themeGrid input[type=color]").forEach(inp => { theme[inp.dataset.theme] = inp.value; });
-  const layout = {show_images: $("layShowImages").checked};
+  const layout = {show_images: $("layShowImages").checked,
+                  show_minimap: $("layShowMinimap").checked};
   document.querySelectorAll("#layoutGrid input[type=range]").forEach(inp => {
     const def = LAYOUT_FIELDS.find(f => f[0] === inp.dataset.layout);
     layout[inp.dataset.layout] = def[5] === "int" ? parseInt(inp.value, 10) : parseFloat(inp.value);

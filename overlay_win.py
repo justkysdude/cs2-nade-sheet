@@ -27,6 +27,7 @@ BASE_DIR = Path(os.environ.get("NADE_SHEET_HOME") or Path(__file__).resolve().pa
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 os.environ.setdefault("NADE_SHEET_HOME", str(BASE_DIR))
+import minimap as mmap  # noqa: E402
 import nade_config as ncfg  # noqa: E402
 
 try:
@@ -276,6 +277,7 @@ class WinOverlay:
         self.help_open = False
         self.fav_only = False
         self.images = bool(self.cfg["layout"].get("show_images", True))
+        self.minimap = bool(self.cfg["layout"].get("show_minimap", True))
         self.query = ""
         self.page = 0
         self.hover = None
@@ -437,12 +439,14 @@ class WinOverlay:
             self.side = st["side"]
         if "images" in st:
             self.images = bool(st["images"])
+        if "minimap" in st:
+            self.minimap = bool(st["minimap"])
 
     def _save_state(self):
         try:
             Path(_state_path()).write_text(json.dumps({
                 "map": self.map_slug, "type": self.gtype, "side": self.side,
-                "images": self.images}, ensure_ascii=False), encoding="utf-8")
+                "images": self.images, "minimap": self.minimap}, ensure_ascii=False), encoding="utf-8")
         except OSError:
             pass
 
@@ -907,7 +911,7 @@ class WinOverlay:
                 "type": self.gtype, "side": self.side,
                 "page": (self.page + 1) if pages else 0, "pages": max(1, len(pages)),
                 "total": len(flt), "onPage": len(pages[self.page]) if pages and self.page < len(pages) else 0,
-                "images": self.images, "mouseMode": self.mouse_mode,
+                "images": self.images, "minimap": self.minimap, "mouseMode": self.mouse_mode,
                 "favOnly": self.fav_only, "favCount": len(self._fav_ids()),
                 "favIds": sorted(self._fav_ids()), "query": self.query,
                 "searchActive": self.search_active, "helpOpen": self.help_open,
@@ -1085,6 +1089,16 @@ class WinOverlay:
                 self.images = False
             else:
                 return {"ok": False, "error": "set_images expects on|off"}
+        elif cmd == "toggle_minimap":
+            self.minimap = not self.minimap
+        elif cmd == "set_minimap":
+            val = str(arg or "").lower()
+            if val in ("on", "1", "true", "yes", "вкл"):
+                self.minimap = True
+            elif val in ("off", "0", "false", "no", "выкл"):
+                self.minimap = False
+            else:
+                return {"ok": False, "error": "set_minimap expects on|off"}
         elif cmd == "toggle_mouse":
             self.mouse_mode = not self.mouse_mode
             self._update_click_through()
@@ -1228,9 +1242,12 @@ class WinOverlay:
         if cache is not None:
             cache.clear()
         old_show = self.cfg["layout"].get("show_images")
+        old_mm = self.cfg["layout"].get("show_minimap")
         self.reload_config_only()
         if self.cfg["layout"].get("show_images") != old_show:
             self.images = bool(self.cfg["layout"].get("show_images", True))
+        if self.cfg["layout"].get("show_minimap") != old_mm:
+            self.minimap = bool(self.cfg["layout"].get("show_minimap", True))
         self._load_data()
         # _load_data сбрасывает выбор на первую карту — возвращаем текущее место,
         # чтобы Win+F8 / «reload» из Студии не выкидывал с выбранной карты и фильтров.
@@ -1263,6 +1280,25 @@ class WinOverlay:
             return None
         try:
             im = Image.open(p).convert("RGB").resize((int(w), int(h)), Image.LANCZOS)
+            ph = ImageTk.PhotoImage(im)
+            cache[key] = ph
+            while len(cache) > getattr(self, "_img_cache_max", 96):
+                cache.popitem(last=False)
+            return ph
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _get_radar_photo(self, path, w, h):
+        """Фото радара в физических пикселях, с LRU-кэшем."""
+        key = f"radar:{path}:{w}x{h}"
+        cache = self._img_cache
+        if key in cache:
+            cache.move_to_end(key)
+            return cache[key]
+        if Image is None or ImageTk is None:
+            return None
+        try:
+            im = Image.open(path).convert("RGB").resize((int(w), int(h)), Image.LANCZOS)
             ph = ImageTk.PhotoImage(im)
             cache[key] = ph
             while len(cache) > getattr(self, "_img_cache_max", 96):
@@ -1349,8 +1385,8 @@ class WinOverlay:
 
     def _card_metrics(self, r):
         cache = getattr(self, "_card_cache", None)
-        ckey = (r.get("id"), bool(self.images), self.panel_w, self.dpi,
-                round(float(getattr(self, "scale", 1.0)), 3))
+        ckey = (r.get("id"), bool(self.images), bool(getattr(self, "minimap", True)),
+                self.panel_w, self.dpi, round(float(getattr(self, "scale", 1.0)), 3))
         if cache is not None:
             hit = cache.get(ckey)
             if hit is not None:
@@ -1371,6 +1407,13 @@ class WinOverlay:
             console = ""
         desc = ncfg.lineup_note(r)
         col_w = cw - thumb_w - 12 if use_img else cw
+        use_mm = bool(getattr(self, "minimap", True) and mmap.has_minimap(r))
+        mm_size = 0.0
+        if use_mm:
+            mm_size = min(136.0 if use_img else 160.0, col_w)
+            if mm_size < 96.0:
+                use_mm = False
+                mm_size = 0.0
         lh = self._lh(self.f_small)
         cons_lines = self._wrap_lines(console, self.f_mono, col_w - 16) if console else 0
         cons_h = cons_lines * self._lh(self.f_mono) + 14 if console else 0
@@ -1382,6 +1425,8 @@ class WinOverlay:
             guide_text = self._fit_lines(guide, self.f_small, col_w, max_lines)
         guide_h = self._wrap_lines(guide_text, self.f_small, col_w) * lh if guide_text else 0
         overhead = (guide_h + 4 if guide_text else 0) + (cons_h + 5 if console else 0)
+        if use_mm:
+            overhead += mm_size + 6
         desc_h = 0
         desc_text = ""
         if desc:
@@ -1399,7 +1444,8 @@ class WinOverlay:
         h = 11 + 21 + 6 + title_h + 7 + body_h + 11
         m = {"height": h + 4, "use_img": use_img, "thumb_w": thumb_w, "thumb_h": thumb_h,
              "title": title, "title_h": title_h, "guide": guide_text,
-             "console": console, "desc": desc_text, "col_w": col_w, "cw": cw, "pad": pad}
+             "console": console, "desc": desc_text, "col_w": col_w, "cw": cw, "pad": pad,
+             "use_mm": use_mm, "mm_size": mm_size}
         if cache is not None:
             cache[ckey] = m
         return m
@@ -1798,6 +1844,9 @@ class WinOverlay:
             if m.get("guide"):
                 self._text(col_x, ty, m["guide"], self.f_small, "#e7d4e1", width=col_w)
                 ty += self._wrap_lines(m["guide"], self.f_small, col_w) * self._lh(self.f_small) + 4
+            if m.get("use_mm"):
+                self._draw_minimap_win(r, col_x, ty, m["mm_size"])
+                ty += m["mm_size"] + 6
             if m["console"]:
                 cons_lines = self._wrap_lines(m["console"], self.f_mono, col_w - 16)
                 ch = cons_lines * self._lh(self.f_mono) + 14
@@ -1806,6 +1855,60 @@ class WinOverlay:
                 ty += ch + 5
             if m["desc"]:
                 self._text(col_x, ty, m["desc"], self.f_small, "#c9b1c3", width=col_w)
+
+    def _draw_minimap_win(self, r, x, y, size):
+        pts = mmap.points(r)
+        if pts is None:
+            return
+        info = mmap.radar_for(str(r.get("map") or ""), pts["level"])
+        if info is None:
+            return
+        c = self.canvas
+        bx, by, bw, bh = mmap.fit_box(info["width"], info["height"], size)
+        box = (x + bx, y + by, bw, bh)
+        photo = self._get_radar_photo(str(info["path"]),
+                                      int(round(bw * self.dpi)),
+                                      int(round(bh * self.dpi)))
+        if photo is not None:
+            c.create_image(box[0], box[1], image=photo, anchor="nw")
+        c.create_rectangle(box[0], box[1], box[0] + bw, box[1] + bh,
+                           outline=self._theme()["panel_border"])
+        src = mmap.to_pixels(pts["from"], box) if pts["from"] else None
+        dst = mmap.to_pixels(pts["to"], box) if pts["to"] else None
+        lw = max(1, int(round(2 * self.dpi)))
+        if src and dst:
+            c.create_line(src[0], src[1], dst[0], dst[1],
+                          fill="#0c0810", width=max(2, int(round(5 * self.dpi))))
+            c.create_line(src[0], src[1], dst[0], dst[1],
+                          fill=self._theme()["accent"], width=lw)
+            ang = math.atan2(dst[1] - src[1], dst[0] - src[0])
+            tip = (dst[0] - math.cos(ang) * 7.0, dst[1] - math.sin(ang) * 7.0)
+            for side in (-0.55, 0.55):
+                a2 = ang + math.pi + side
+                c.create_line(tip[0], tip[1],
+                              tip[0] + math.cos(a2) * 7.0,
+                              tip[1] + math.sin(a2) * 7.0,
+                              fill=self._theme()["accent"], width=lw)
+        for b in pts["bounces"]:
+            px, py = mmap.to_pixels(b, box)
+            c.create_oval(px - 2.6, py - 2.6, px + 2.6, py + 2.6,
+                          fill="#ffbe6b", outline="")
+        if src:
+            c.create_oval(src[0] - 6.5, src[1] - 6.5, src[0] + 6.5, src[1] + 6.5,
+                          fill="#0c0810", outline="")
+            c.create_oval(src[0] - 4.4, src[1] - 4.4, src[0] + 4.4, src[1] + 4.4,
+                          fill="#7ee0ff", outline="")
+        if dst:
+            c.create_oval(dst[0] - 7.0, dst[1] - 7.0, dst[0] + 7.0, dst[1] + 7.0,
+                          fill="#0c0810", outline="")
+            c.create_oval(dst[0] - 4.6, dst[1] - 4.6, dst[0] + 4.6, dst[1] + 4.6,
+                          outline=self._theme()["accent"], width=lw)
+        label = "НИЗ" if int(pts["level"]) > 1 else "2D"
+        tw = self._ms(self.f_small, label) + 10
+        th = self._lh(self.f_small) + 2
+        self._round_rect(box[0] + 5.0, box[1] + 5.0, tw, th, 4,
+                         fill="#0c0810", outline="")
+        self._text(box[0] + 10.0, box[1] + 6.0, label, self.f_small, "#ffe6f3")
 
     def _draw_help(self):
         th = self._theme()

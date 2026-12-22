@@ -11,6 +11,7 @@ on:
       - "VERSION"
       - "data/lineups.json"
       - "data/img/**"
+      - "data/radars/**"
       - "packaging/windows/**"
       - "NadeSheet.bat"
       - "OverlayWindows.bat"

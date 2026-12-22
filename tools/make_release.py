@@ -30,7 +30,7 @@ DEFAULT_PLATFORMS = ["linux-x86_64", "windows-x86_64"]
 
 COMMON_FILES = [
     "overlay.py", "overlay_win.py", "nade_config.py", "updater.py",
-    "nade_sheet_app.py", "nade_launcher.py", "studio.html", "nade_sheet_ctl", "run.sh",
+    "nade_sheet_app.py", "nade_launcher.py", "minimap.py", "studio.html", "nade_sheet_ctl", "run.sh",
     "README.md", "PUBLISHING.md", "nade_sheet_public_key.txt", "VERSION",
 ]
 COMMON_DIRS = ["tools"]
@@ -133,6 +133,10 @@ def build_stage(stage: Path, platform: str, no_images: bool, version: str = "") 
             (root / "data" / "img").mkdir(exist_ok=True)
     else:
         (root / "data" / "img").mkdir(exist_ok=True)
+    # 2D-радары нужны оверлею для схемы карты.
+    src_rad = BASE / "data" / "radars"
+    if src_rad.is_dir():
+        shutil.copytree(src_rad, root / "data" / "radars", copy_function=shutil.copy2)
     # исполняемые биты скриптов
     for rel in ("run.sh", "nade_sheet_ctl", "overlay.py", "nade_sheet_app.py"):
         p = root / rel

@@ -36,6 +36,7 @@ try {
         --add-data "$Root\overlay.py;." `
         --add-data "$Root\overlay_win.py;." `
         --add-data "$Root\nade_config.py;." `
+        --add-data "$Root\minimap.py;." `
         --add-data "$Root\nade_launcher.py;." `
         --add-data "$Root\updater.py;." `
         --add-data "$Root\nade_sheet_ctl;." `
@@ -45,6 +46,7 @@ try {
         --hidden-import nade_sheet_app `
         --hidden-import updater `
         --hidden-import nade_config `
+        --hidden-import minimap `
         --hidden-import PIL._tkinter_finder `
         "$Root\nade_launcher.py"
 
@@ -60,10 +62,13 @@ try {
     Copy-Item -Force (Join-Path $Bundle "CS2NadeSheet.exe") (Join-Path $Bundle "CS2NadeSheetOverlay.exe")
 
     New-Item -ItemType Directory -Force -Path (Join-Path $Bundle "data") | Out-Null
-    foreach ($f in @("VERSION", "studio.html", "README.md", "PUBLISHING.md", "nade_sheet_public_key.txt", "run.sh", "overlay.py", "overlay_win.py", "nade_config.py", "nade_launcher.py", "updater.py", "nade_sheet_app.py", "nade_sheet_ctl", "NadeSheet.bat", "OverlayWindows.bat")) {
+    foreach ($f in @("VERSION", "studio.html", "README.md", "PUBLISHING.md", "nade_sheet_public_key.txt", "run.sh", "overlay.py", "overlay_win.py", "nade_config.py", "minimap.py", "nade_launcher.py", "updater.py", "nade_sheet_app.py", "nade_sheet_ctl", "NadeSheet.bat", "OverlayWindows.bat")) {
         if (Test-Path (Join-Path $Root $f)) { Copy-Item -Force (Join-Path $Root $f) $Bundle }
     }
     Copy-Item -Force (Join-Path $Root "data\lineups.json") (Join-Path $Bundle "data")
+    if (Test-Path (Join-Path $Root "data\radars")) {
+        Copy-Item -Recurse -Force (Join-Path $Root "data\radars") (Join-Path $Bundle "data")
+    }
     if (Test-Path (Join-Path $Root "data\img")) {
         Copy-Item -Recurse -Force (Join-Path $Root "data\img") (Join-Path $Bundle "data")
     }

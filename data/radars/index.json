@@ -1,0 +1,237 @@
+{
+ "version": 1,
+ "generatedAt": "2026-12-22T07:53:00+00:00",
+ "source": "https://csnades.gg (game radar images)",
+ "maps": {
+  "mirage": {
+   "name": "Mirage",
+   "radars": [
+    {
+     "level": 1,
+     "file": "mirage_1.jpg",
+     "width": 1024,
+     "height": 891,
+     "source": "https://assets.csnades.gg/mirage_game_radar_dfb164f478.webp"
+    }
+   ]
+  },
+  "dust2": {
+   "name": "Dust II",
+   "radars": [
+    {
+     "level": 1,
+     "file": "dust2_1.jpg",
+     "width": 1024,
+     "height": 1094,
+     "source": "https://assets.csnades.gg/dust2_game_radar_1b998342f2.webp"
+    }
+   ]
+  },
+  "inferno": {
+   "name": "Inferno",
+   "radars": [
+    {
+     "level": 1,
+     "file": "inferno_1.jpg",
+     "width": 1024,
+     "height": 1018,
+     "source": "https://assets.csnades.gg/inferno_game_radar_bbecda6217.webp"
+    }
+   ]
+  },
+  "nuke": {
+   "name": "Nuke",
+   "radars": [
+    {
+     "level": 1,
+     "file": "nuke_1.jpg",
+     "width": 1024,
+     "height": 557,
+     "source": "https://assets.csnades.gg/nuke_game_radar_9276ffd1a4.webp"
+    },
+    {
+     "level": 2,
+     "file": "nuke_2.jpg",
+     "width": 1024,
+     "height": 557,
+     "source": "https://assets.csnades.gg/nuke_game_radar_lower_b42d4863bf.webp"
+    }
+   ]
+  },
+  "ancient": {
+   "name": "Ancient",
+   "radars": [
+    {
+     "level": 1,
+     "file": "ancient_1.jpg",
+     "width": 1024,
+     "height": 1165,
+     "source": "https://assets.csnades.gg/ancient_game_radar_14875e0cb1.webp"
+    }
+   ]
+  },
+  "anubis": {
+   "name": "Anubis",
+   "radars": [
+    {
+     "level": 1,
+     "file": "anubis_1.jpg",
+     "width": 1024,
+     "height": 1024,
+     "source": "https://assets.csnades.gg/anubis_game_radar_7bada7b5e9.webp"
+    }
+   ]
+  },
+  "overpass": {
+   "name": "Overpass",
+   "radars": [
+    {
+     "level": 1,
+     "file": "overpass_1.jpg",
+     "width": 1024,
+     "height": 1312,
+     "source": "https://assets.csnades.gg/overpass_game_radar_454d8227ee.webp"
+    }
+   ]
+  },
+  "vertigo": {
+   "name": "Vertigo",
+   "radars": [
+    {
+     "level": 1,
+     "file": "vertigo_1.jpg",
+     "width": 1024,
+     "height": 1100,
+     "source": "https://assets.csnades.gg/vertigo_game_radar_fdb7e7081d.webp"
+    },
+    {
+     "level": 2,
+     "file": "vertigo_2.jpg",
+     "width": 1024,
+     "height": 1100,
+     "source": "https://assets.csnades.gg/vertigo_game_radar_2_1f01133fe9.webp"
+    }
+   ]
+  },
+  "train": {
+   "name": "Train",
+   "radars": [
+    {
+     "level": 1,
+     "file": "train_1.jpg",
+     "width": 1024,
+     "height": 1024,
+     "source": "https://assets.csnades.gg/train_game_radar_033a7daae1.webp"
+    }
+   ]
+  },
+  "cache": {
+   "name": "Cache",
+   "radars": [
+    {
+     "level": 1,
+     "file": "cache_1.jpg",
+     "width": 1024,
+     "height": 798,
+     "source": "https://assets.csnades.gg/cache_game_radar_78bfffc917.webp"
+    }
+   ]
+  },
+  "cobblestone": {
+   "name": "Cobblestone",
+   "radars": [
+    {
+     "level": 1,
+     "file": "cobblestone_1.jpg",
+     "width": 1024,
+     "height": 1024,
+     "source": "https://assets.csnades.gg/cobblestone_game_radar_564bfc9971.webp"
+    }
+   ]
+  },
+  "office": {
+   "name": "Office",
+   "radars": [
+    {
+     "level": 1,
+     "file": "office_1.jpg",
+     "width": 1024,
+     "height": 912,
+     "source": "https://assets.csnades.gg/office_game_radar_75eb2893fb.webp"
+    }
+   ]
+  },
+  "italy": {
+   "name": "Italy",
+   "radars": [
+    {
+     "level": 1,
+     "file": "italy_1.jpg",
+     "width": 1024,
+     "height": 1024,
+     "source": "https://assets.csnades.gg/italy_game_radar_29d34e2a9b.webp"
+    }
+   ]
+  },
+  "thera": {
+   "name": "Thera",
+   "radars": [
+    {
+     "level": 1,
+     "file": "thera_1.jpg",
+     "width": 1024,
+     "height": 1024,
+     "source": "https://assets.csnades.gg/thera_game_radar_8e04680777.webp"
+    }
+   ]
+  },
+  "mills": {
+   "name": "Mills",
+   "radars": [
+    {
+     "level": 1,
+     "file": "mills_1.jpg",
+     "width": 1024,
+     "height": 1024,
+     "source": "https://assets.csnades.gg/mills_game_radar_4e68027bfb.webp"
+    }
+   ]
+  },
+  "contact": {
+   "name": "Contact",
+   "radars": [
+    {
+     "level": 1,
+     "file": "contact_1.jpg",
+     "width": 1024,
+     "height": 1024,
+     "source": "https://assets.csnades.gg/contact_game_radar_11b3d1700d.webp"
+    }
+   ]
+  },
+  "grail": {
+   "name": "Grail",
+   "radars": [
+    {
+     "level": 1,
+     "file": "grail_1.jpg",
+     "width": 1024,
+     "height": 1024,
+     "source": "https://assets.csnades.gg/grail_game_radar_5429082f09.webp"
+    }
+   ]
+  },
+  "jura": {
+   "name": "Jura",
+   "radars": [
+    {
+     "level": 1,
+     "file": "jura_1.jpg",
+     "width": 1024,
+     "height": 1124,
+     "source": "https://assets.csnades.gg/jura_game_radar_0ea9fde0c1.webp"
+    }
+   ]
+  }
+ }
+}

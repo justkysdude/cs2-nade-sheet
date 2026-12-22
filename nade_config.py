@@ -113,6 +113,7 @@ DEFAULT_LAYOUT = {
     "card_gap": 10,
     "thumb_width": 296,
     "show_images": True,
+    "show_minimap": True,
     "side": "right",
     "monitor": -1,
 }
@@ -261,6 +262,7 @@ def normalize_config(cfg: dict) -> dict:
         "card_gap": int(clamp(lay.get("card_gap"), 4, 24, 10)),
         "thumb_width": int(clamp(lay.get("thumb_width"), 180, 460, 296)),
         "show_images": bool(lay.get("show_images", True)),
+        "show_minimap": bool(lay.get("show_minimap", True)),
         "side": "left" if str(lay.get("side") or "right").strip().lower() == "left" else "right",
         "monitor": int(clamp(lay.get("monitor"), -1, 7, -1)),
     }

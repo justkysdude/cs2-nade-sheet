@@ -43,7 +43,7 @@ USER_FILES = {
     "data/custom_lineups.json",
     "data/update_state.json",
 }
-REQUIRED_FILES = ("nade_sheet_app.py", "overlay.py", "nade_config.py", "VERSION")
+REQUIRED_FILES = ("nade_sheet_app.py", "overlay.py", "nade_config.py", "minimap.py", "VERSION")
 
 
 def current_version() -> str:

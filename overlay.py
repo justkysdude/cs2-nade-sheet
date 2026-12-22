@@ -36,6 +36,7 @@ import cairo  # noqa: E402
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
+import minimap as mmap  # noqa: E402
 import nade_config as ncfg  # noqa: E402
 
 DATA_PATH = os.environ.get("NADE_SHEET_DATA", os.path.join(BASE_DIR, "data", "lineups.json"))
@@ -219,6 +220,7 @@ class NadeOverlay:
         self.monitor_index = monitor_index
         self.visible = not hidden
         self.images = True
+        self.minimap = True
         self.mouse_mode = False
         self.fav_only = False
         self.search_active = False
@@ -235,6 +237,7 @@ class NadeOverlay:
         self.watch_id = None
         self._prefetch_token = 0
         self._tag_cache: dict[str, object] = {}
+        self._radar_cache: OrderedDict[str, object] = OrderedDict()
         self._hit_rects: list[dict] = []
         self._hover_key: str | None = None
         self._cursor_pointer = None
@@ -310,6 +313,7 @@ class NadeOverlay:
         THUMB_H = THUMB_W * 9.0 / 16.0
         self.font_scale = float(lay["font_scale"])
         self.opacity = float(lay["opacity"])
+        self.minimap = bool(lay.get("show_minimap", True))
         self.panel_side = "left" if lay.get("side") == "left" else "right"
         self._title_text = cfg["texts"]["title"]
         self._custom_footer = cfg["texts"]["footer_hint"]
@@ -529,12 +533,14 @@ class NadeOverlay:
             self.side = s
         if "images" in st:
             self.images = bool(st["images"])
+        if "minimap" in st:
+            self.minimap = bool(st["minimap"])
 
     def _save_state(self) -> None:
         try:
             with open(STATE_PATH, "w", encoding="utf-8") as f:
                 json.dump({"map": self.map_slug, "type": self.gtype, "side": self.side,
-                           "images": self.images}, f)
+                           "images": self.images, "minimap": self.minimap}, f)
         except Exception:  # noqa: BLE001
             pass
 
@@ -1073,6 +1079,7 @@ class NadeOverlay:
             "onPage": len(cur_page),
             "withSetpos": self.with_setpos,
             "images": self.images,
+            "minimap": self.minimap,
             "mouseMode": self.mouse_mode,
             "favOnly": self.fav_only,
             "favCount": len(self._favs_for_map()),
@@ -1108,9 +1115,12 @@ class NadeOverlay:
             return self.status()
         if cmd == "reload":
             old_show = self.cfg["layout"].get("show_images")
+            old_mm = self.cfg["layout"].get("show_minimap")
             self._reload_config()
             if self.cfg["layout"].get("show_images") != old_show:
                 self.images = bool(self.cfg["layout"].get("show_images", True))
+            if self.cfg["layout"].get("show_minimap") != old_mm:
+                self.minimap = bool(self.cfg["layout"].get("show_minimap", True))
             self._load_data()
             self._load_favorites()
             self._validate_favorites()
@@ -1286,6 +1296,16 @@ class NadeOverlay:
                 self.images = False
             else:
                 return {"ok": False, "error": "set_images expects on|off"}
+        elif cmd == "toggle_minimap":
+            self.minimap = not self.minimap
+        elif cmd == "set_minimap":
+            val = str(arg or "").strip().lower()
+            if val in ("on", "1", "true", "yes", "вкл"):
+                self.minimap = True
+            elif val in ("off", "0", "false", "no", "выкл"):
+                self.minimap = False
+            else:
+                return {"ok": False, "error": "set_minimap expects on|off"}
         elif cmd == "toggle_mouse":
             self.mouse_mode = not self.mouse_mode
         elif cmd == "set_mouse":
@@ -1750,6 +1770,15 @@ class NadeOverlay:
         use_img = self.images and self.imgstore.has(r["id"])
         col_w = content_w - THUMB_W - THUMB_GAP if use_img else content_w
 
+        # 2D-схема: только если есть радар и координаты броска.
+        use_mm = bool(self.minimap and mmap.has_minimap(r))
+        mm_size = 0.0
+        if use_mm:
+            mm_size = min(136.0 if use_img else 160.0, col_w)
+            if mm_size < 96.0:
+                use_mm = False
+                mm_size = 0.0
+
         # Короткая подсказка только про бросок: движение + кнопка/прыжок.
         guide_txt = ncfg.lineup_guide_text(r)
         guide_lay = self._layout(guide_txt, FONT_DESC, width=col_w) if guide_txt else None
@@ -1786,6 +1815,10 @@ class NadeOverlay:
                     col_items.append({"kind": "guide", "layout": g_lay, "y": yy,
                                       "h": float(gh2)})
                     yy += gh2 + 5.0
+            if use_mm:
+                col_items.append({"kind": "minimap", "y": yy, "size": mm_size,
+                                  "h": mm_size + 6.0})
+                yy += mm_size + 6.0
             if c_lay is not None:
                 box_h = ch + 12.0
                 col_items.append({"kind": "console", "layout": c_lay, "y": yy,
@@ -1810,6 +1843,9 @@ class NadeOverlay:
             if guide_lay is not None:
                 parts["guide"] = guide_lay
                 h += 4.0 + gh
+            if use_mm:
+                parts["minimap"] = {"size": mm_size}
+                h += 6.0 + mm_size
             if c_lay is not None:
                 parts["console"] = c_lay
                 parts["console_h"] = ch + 14.0
@@ -2406,6 +2442,8 @@ class NadeOverlay:
                 iy = cy + item["y"]
                 if item["kind"] == "guide":
                     self._draw_layout(cr, item["layout"], col_x, iy, "#e7d4e1")
+                elif item["kind"] == "minimap":
+                    self._draw_minimap(cr, r, col_x, iy, item["size"])
                 elif item["kind"] == "meta":
                     self._draw_layout(cr, item["layout"], col_x, iy, MUTED)
                 elif item["kind"] == "console":
@@ -2425,6 +2463,10 @@ class NadeOverlay:
             self._draw_layout(cr, part["guide"], cx, cy, "#e7d4e1")
             _gw, gh = self._pixel_size(part["guide"])
             cy += gh
+        if part.get("minimap") is not None:
+            cy += 6.0
+            self._draw_minimap(cr, r, cx, cy, part["minimap"]["size"])
+            cy += part["minimap"]["size"]
         if part.get("meta") is not None:
             cy += 3.0
             self._draw_layout(cr, part["meta"], cx, cy, MUTED)
@@ -2471,6 +2513,106 @@ class NadeOverlay:
         else:
             self._draw_tag(cr, "КУДА ПАДАЕТ", x + 5.0, y + 5.0)
             self._draw_tag(cr, "ОТКУДА КИДАТЬ", x + w / 2.0 + 5.0, y + 5.0)
+
+    def _radar_surface(self, path: str):
+        key = str(path)
+        surf = self._radar_cache.get(key)
+        if surf is not None:
+            self._radar_cache.move_to_end(key)
+            return surf
+        try:
+            pix = GdkPixbuf.Pixbuf.new_from_file(key)
+            surf = Gdk.cairo_surface_create_from_pixbuf(pix, 0, None)
+        except Exception:  # noqa: BLE001
+            return None
+        self._radar_cache[key] = surf
+        while len(self._radar_cache) > 24:
+            self._radar_cache.popitem(last=False)
+        return surf
+
+    def _draw_minimap(self, cr, lineup: dict, x: float, y: float, size: float) -> None:
+        """Радар карты с точкой старта, целью и линией броска (0…1000 → пиксели)."""
+        pts = mmap.points(lineup)
+        if pts is None:
+            return
+        info = mmap.radar_for(str(lineup.get("map") or ""), pts["level"])
+        if info is None:
+            return
+        surf = self._radar_surface(str(info["path"]))
+        if surf is None:
+            return
+        bx, by, bw, bh = mmap.fit_box(int(surf.get_width()), int(surf.get_height()), size)
+        box = (x + bx, y + by, bw, bh)
+
+        # Радар со скруглением и лёгким затемнением, чтобы точки читались.
+        cr.save()
+        rounded_rect(cr, box[0], box[1], bw, bh, 7.0)
+        cr.clip()
+        cr.translate(box[0], box[1])
+        cr.scale(bw / float(surf.get_width()), bh / float(surf.get_height()))
+        cr.set_source_surface(surf, 0.0, 0.0)
+        cr.get_source().set_filter(cairo.FILTER_GOOD)
+        cr.paint()
+        cr.restore()
+        rounded_rect(cr, box[0], box[1], bw, bh, 7.0)
+        cr.set_source_rgba(0.05, 0.03, 0.07, 0.10)
+        cr.fill_preserve()
+        set_color(cr, PANEL_BORDER, 0.9)
+        cr.set_line_width(1.0)
+        cr.stroke()
+
+        src = mmap.to_pixels(pts["from"], box) if pts["from"] else None
+        dst = mmap.to_pixels(pts["to"], box) if pts["to"] else None
+        if src and dst:
+            set_color(cr, "#0c0810", 0.65)
+            cr.set_line_width(5.0)
+            cr.move_to(*src)
+            cr.line_to(*dst)
+            cr.stroke()
+            set_color(cr, ACCENT, 0.95)
+            cr.set_line_width(2.0)
+            cr.move_to(*src)
+            cr.line_to(*dst)
+            cr.stroke()
+            # Маленькая стрелка у цели.
+            ang = math.atan2(dst[1] - src[1], dst[0] - src[0])
+            tip = (dst[0] - math.cos(ang) * 7.0, dst[1] - math.sin(ang) * 7.0)
+            for side in (-0.55, 0.55):
+                a2 = ang + math.pi + side
+                cr.move_to(*tip)
+                cr.line_to(tip[0] + math.cos(a2) * 7.0, tip[1] + math.sin(a2) * 7.0)
+            cr.stroke()
+        for b in pts["bounces"]:
+            px, py = mmap.to_pixels(b, box)
+            set_color(cr, "#ffbe6b", 0.95)
+            cr.arc(px, py, 2.6, 0, 2 * math.pi)
+            cr.fill()
+        if src:
+            set_color(cr, "#0c0810", 0.85)
+            cr.arc(src[0], src[1], 6.5, 0, 2 * math.pi)
+            cr.fill()
+            set_color(cr, "#7ee0ff", 1.0)
+            cr.arc(src[0], src[1], 4.4, 0, 2 * math.pi)
+            cr.fill()
+        if dst:
+            set_color(cr, "#0c0810", 0.85)
+            cr.arc(dst[0], dst[1], 7.0, 0, 2 * math.pi)
+            cr.fill()
+            set_color(cr, ACCENT, 0.95)
+            cr.set_line_width(2.4)
+            cr.arc(dst[0], dst[1], 4.6, 0, 2 * math.pi)
+            cr.stroke()
+
+        label = "НИЗ" if int(pts["level"]) > 1 else "2D"
+        lay = self._tag_cache.get(f"mm:{label}")
+        if lay is None:
+            lay = self._layout(label, FONT_TAG)
+            self._tag_cache[f"mm:{label}"] = lay
+        tw, th = self._pixel_size(lay)
+        rounded_rect(cr, box[0] + 5.0, box[1] + 5.0, tw + 10.0, th + 4.0, 4.0)
+        set_color(cr, "#0c0810", 0.74)
+        cr.fill()
+        self._draw_layout(cr, lay, box[0] + 10.0, box[1] + 7.0, "#ffe6f3")
 
     def _draw_tag(self, cr, text: str, x: float, y: float) -> None:
         lay = self._tag_cache.get(text)

@@ -39,7 +39,7 @@ jobs:
             python3 python3-gi python3-gi-cairo python3-cairo python3-pil gir1.2-gtk-3.0
 
       - name: Compile Python modules
-        run: python3 -m py_compile overlay_win.py overlay.py nade_sheet_app.py nade_config.py updater.py
+        run: python3 -m py_compile overlay_win.py overlay.py nade_sheet_app.py nade_config.py minimap.py updater.py
 
       - name: Run headless tests
         run: |
@@ -65,7 +65,7 @@ jobs:
         run: python -m pip install --upgrade pip pillow cryptography
 
       - name: Compile Python modules
-        run: python -m py_compile overlay_win.py overlay.py nade_sheet_app.py nade_config.py nade_launcher.py updater.py
+        run: python -m py_compile overlay_win.py overlay.py nade_sheet_app.py nade_config.py nade_launcher.py minimap.py updater.py
 
       - name: Run cross-platform tests
         shell: pwsh
@@ -74,6 +74,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           foreach ($t in @("tests/test_launcher_mode.py", "tests/test_profile_config.py",
+                           "tests/test_minimap.py",
                            "tests/test_overlay_win_layout.py", "tests/test_overlay_win_logic.py",
                            "tests/test_overlay_ipc_tcp.py")) {
             Write-Host "::group::$t"
