@@ -1376,8 +1376,9 @@ class WinOverlay:
         cons_h = cons_lines * self._lh(self.f_mono) + 14 if console else 0
         guide_text = guide
         if guide and use_img:
-            room = max(1.0, thumb_h - (cons_h + 5 if console else 0))
-            max_lines = max(1, int(room // max(1.0, lh)))
+            # Не обрезаем инструкцию под высоту фото: карточка может быть
+            # немного выше, зато все шаги остаются на месте.
+            max_lines = max(4, int((thumb_h * 1.8) // max(1.0, lh)))
             guide_text = self._fit_lines(guide, self.f_small, col_w, max_lines)
         guide_h = self._wrap_lines(guide_text, self.f_small, col_w) * lh if guide_text else 0
         overhead = (guide_h + 4 if guide_text else 0) + (cons_h + 5 if console else 0)

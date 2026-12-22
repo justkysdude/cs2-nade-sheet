@@ -1777,11 +1777,10 @@ class NadeOverlay:
             # Картинка-подсказка слева, текст в колонке справа.
             col_items = []
             yy = 0.0
-            guide_budget = THUMB_H
-            if c_lay is not None:
-                guide_budget -= ch + 12.0 + 5.0
             if guide_txt:
-                g_lay = self._layout_clamped(guide_txt, FONT_DESC, col_w, guide_budget)
+                # Не обрезаем инструкцию: карточка может быть выше картинки,
+                # зато все 4 шага остаются читаемыми.
+                g_lay = self._layout_clamped(guide_txt, FONT_DESC, col_w, THUMB_H * 1.8)
                 if g_lay is not None:
                     _gw, gh2 = self._pixel_size(g_lay)
                     col_items.append({"kind": "guide", "layout": g_lay, "y": yy,
