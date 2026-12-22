@@ -33,7 +33,6 @@ if str(BASE_DIR) not in sys.path:
 os.environ.setdefault("NADE_SHEET_HOME", str(BASE_DIR))
 
 import nade_config as ncfg  # noqa: E402
-import gsi as gsimod  # noqa: E402
 import updater  # noqa: E402
 
 # В Windows .exe/pythonw без консоли stdout/stderr могут быть None, а в
@@ -159,23 +158,6 @@ def _backups() -> list[dict]:
     return out
 
 
-def _gsi_dirs() -> list[str]:
-    try:
-        return [str(p) for p in gsimod.find_cs2_gsi_dirs()]
-    except Exception:  # noqa: BLE001
-        return []
-
-
-def _gsi_installed(dirs: list[str]) -> bool:
-    for d in dirs:
-        try:
-            if (Path(d) / gsimod.CFG_NAME).is_file():
-                return True
-        except OSError:
-            pass
-    return False
-
-
 def api_state() -> dict:
     cfg = ncfg.load_config()
     actions = []
@@ -189,8 +171,10 @@ def api_state() -> dict:
     customs = ncfg.load_custom_lineups()
     for r in customs:
         r["hasImage"] = ncfg.custom_image_path(r["id"]).is_file()
-    gs = cfg["gsi"]
-    gsi_dirs = _gsi_dirs()
+        try:
+            r["guide"] = ncfg.lineup_guide(r)
+        except Exception:  # noqa: BLE001
+            r["guide"] = []
     try:
         conflicts = ncfg.sway_conflicts(cfg["keybinds"])
     except Exception:  # noqa: BLE001
@@ -210,12 +194,6 @@ def api_state() -> dict:
         "maps": _maps_for_studio(),
         "customs": customs,
         "overlay": overlay,
-        "gsi": {
-            "cfgDirs": gsi_dirs,
-            "installed": _gsi_installed(gsi_dirs),
-            "cfgPreview": gsimod.render_gsi_cfg(gs["port"], gs["token"] or ""),
-            "status": overlay.get("gsi") if isinstance(overlay.get("gsi"), dict) else None,
-        },
         "updateState": updater.read_update_state(),
         "backups": _backups(),
         "job": JOB.snapshot(),
@@ -281,64 +259,6 @@ def api_save_appearance(payload: dict) -> tuple[int, dict]:
     ov = ncfg.overlay_request({"cmd": "reload"}, timeout=2.0)
     note = ("Оверлей перечитал оформление" if ov.get("ok")
             else "Оверлей сейчас не запущен — оформление применится при запуске")
-    return 200, {"ok": True, "notes": [note], "state": api_state()}
-
-
-def api_save_gsi(payload: dict) -> tuple[int, dict]:
-    cfg = ncfg.load_config()
-    g = cfg["gsi"]
-    for key in ("enabled", "auto_map", "auto_side", "sort_near", "show_distance"):
-        if key in payload:
-            g[key] = bool(payload.get(key))
-    if "port" in payload:
-        g["port"] = payload.get("port")
-    if "token" in payload:
-        g["token"] = str(payload.get("token") or "").strip()
-    if g.get("enabled") and not g.get("token"):
-        g["token"] = secrets.token_hex(16)
-    cfg["gsi"] = g
-    cfg = ncfg.save_config(cfg)
-    ov = ncfg.overlay_request({"cmd": "gsi_reload"}, timeout=2.0)
-    notes = ["Настройки авторежима сохранены."]
-    if ov.get("ok"):
-        notes.append("Оверлей перечитал настройки GSI")
-    else:
-        notes.append("Оверлей сейчас не запущен — авторежим включится при его запуске")
-    if cfg["gsi"]["enabled"] and not cfg["gsi"]["auto_map"] and not cfg["gsi"]["auto_side"] and not cfg["gsi"]["sort_near"]:
-        notes.append("Авторежим включён, но все действия выключены — включи хотя бы одно.")
-    return 200, {"ok": True, "notes": notes, "state": api_state()}
-
-
-def api_gsi_install(payload: dict) -> tuple[int, dict]:
-    cfg = ncfg.load_config()
-    g = cfg["gsi"]
-    if not g.get("token"):
-        g["token"] = secrets.token_hex(16)
-        cfg["gsi"] = g
-        cfg = ncfg.save_config(cfg)
-        try:
-            ncfg.overlay_request({"cmd": "gsi_reload"}, timeout=1.5)
-        except Exception:  # noqa: BLE001
-            pass
-    cfg_dir = str(payload.get("cfg_dir") or "").strip() or None
-    res = gsimod.install_gsi_cfg(cfg_dir, port=g["port"], token=g["token"])
-    if not res.get("ok"):
-        return 400, {"ok": False, "error": res.get("error") or "не удалось установить конфиг GSI",
-                     "state": api_state()}
-    notes = [f"Конфиг GSI записан: {res['path']}",
-             "Перезапусти CS2 (или смени карту), чтобы игра подхватила конфиг."]
-    return 200, {"ok": True, "path": res["path"], "notes": notes, "state": api_state()}
-
-
-def api_gsi_remove(payload: dict) -> tuple[int, dict]:
-    cfg_dir = str(payload.get("cfg_dir") or "").strip() or None
-    res = gsimod.remove_gsi_cfg(cfg_dir)
-    if res.get("removed"):
-        note = "Удалён конфиг GSI: " + ", ".join(res["removed"])
-    else:
-        note = "Файл конфига GSI не найден"
-    if res.get("error") and not res.get("removed"):
-        return 400, {"ok": False, "error": res["error"], "state": api_state()}
     return 200, {"ok": True, "notes": [note], "state": api_state()}
 
 
@@ -533,7 +453,7 @@ def api_overlay(payload: dict) -> tuple[int, dict]:
     allowed = {"status", "toggle", "show", "hide", "reload", "toggle_help", "open_help",
                "close_help", "open_studio", "next_map", "prev_map", "next_type",
                "next_page", "prev_page", "next_side", "toggle_mouse", "toggle_images",
-               "toggle_search", "toggle_fav_only", "gsi_reload"}
+               "toggle_search", "toggle_fav_only"}
     if cmd not in allowed:
         return 400, {"ok": False, "error": "неизвестная команда оверлея"}
     resp = ncfg.overlay_request({"cmd": cmd}, timeout=2.0)
@@ -777,12 +697,6 @@ class Handler(BaseHTTPRequestHandler):
                     fname = "cs2-nade-sheet-profile-" + time.strftime("%Y%m%d-%H%M%S") + ".zip"
                     return self._send(200, data, "application/zip",
                                       {"Content-Disposition": f'attachment; filename="{fname}"'})
-                if path == "/api/gsi/cfg":
-                    g = ncfg.load_config()["gsi"]
-                    text = gsimod.render_gsi_cfg(g["port"], g["token"] or "")
-                    return self._send(200, text.encode("utf-8"), "text/plain; charset=utf-8",
-                                      {"Content-Disposition":
-                                       f'attachment; filename="{gsimod.CFG_NAME}"'})
                 if path == "/api/custom/image":
                     q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                     rid = (q.get("id") or [""])[0]
@@ -827,12 +741,6 @@ class Handler(BaseHTTPRequestHandler):
                 code, obj = api_save_appearance(payload)
             elif path == "/api/reset":
                 code, obj = api_reset(payload)
-            elif path == "/api/gsi/save":
-                code, obj = api_save_gsi(payload)
-            elif path == "/api/gsi/install":
-                code, obj = api_gsi_install(payload)
-            elif path == "/api/gsi/remove":
-                code, obj = api_gsi_remove(payload)
             elif path == "/api/custom/save":
                 code, obj = api_save_custom(payload)
             elif path == "/api/custom/delete":
@@ -929,6 +837,21 @@ def main(argv: list[str] | None = None) -> int:
     if not (args.no_browser or args.headless):
         def _open():
             time.sleep(0.35)
+            # На Windows webbrowser иногда выбирает консольный браузер или падает
+            # молча — сначала пробуем штатный ShellExecute.
+            try:
+                if os.name == "nt":
+                    os.startfile(url)  # type: ignore[attr-defined]
+                    return
+            except Exception:  # noqa: BLE001
+                pass
+            for cmd in (["xdg-open", url], ["gio", "open", url], ["sensible-browser", url]):
+                try:
+                    if subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL).pid:
+                        return
+                except Exception:  # noqa: BLE001
+                    continue
             try:
                 webbrowser.open(url)
             except Exception:  # noqa: BLE001
@@ -973,5 +896,10 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except Exception:  # noqa: BLE001
-        log_error("studio-error.log", traceback.format_exc())
+        tb = traceback.format_exc()
+        log_error("studio-error.log", tb)
+        ncfg.show_fatal_error(
+            "CS2 Nade Sheet — Studio не запустилась",
+            "Подробности в файле studio-error.log рядом с приложением.\n\n"
+            + tb.strip().splitlines()[-1][:300])
         raise

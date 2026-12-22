@@ -1,18 +1,15 @@
-"""Headless-тесты GSI-авторежима, профиля (экспорт/импорт), конфликтов Sway и normalize_config."""
+"""Headless-тесты конфига, профиля (экспорт/импорт), подсказок и конфликтов Sway."""
 import json
 import os
 import shutil
 import sys
 import tempfile
-import time
-import urllib.error
-import urllib.request
 import zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-TMP = Path(tempfile.mkdtemp(prefix="nade-gsi-profile-"))
+TMP = Path(tempfile.mkdtemp(prefix="nade-profile-"))
 DATA = TMP / "data"
 (DATA / "img").mkdir(parents=True)
 shutil.copy(REPO / "data" / "lineups.json", DATA / "lineups.json")
@@ -27,7 +24,6 @@ os.environ["NADE_SHEET_SKIP_SWAY"] = "1"
 os.environ["XDG_CONFIG_HOME"] = str(TMP / "xdg")
 os.environ["XDG_RUNTIME_DIR"] = str(TMP / "run")
 
-import gsi as gs  # noqa: E402
 import nade_config as ncfg  # noqa: E402
 
 fails = []
@@ -39,134 +35,32 @@ def check(name, cond, extra=""):
         fails.append(name)
 
 
-# ---------------- 1. map parsing / distance ----------------
-check("map_slug de_mirage", gs.map_slug_from_name("de_mirage") == "mirage")
-check("map_slug cs_office", gs.map_slug_from_name("cs_office") == "office")
-check("map_slug de_cbble alias", gs.map_slug_from_name("de_cbble") == "cobblestone")
-check("map_slug with path", gs.map_slug_from_name("maps/de_inferno.bsp") == "inferno")
-st = gs.parse_gsi({"map": {"name": "de_dust2"}, "round": {"phase": "live"},
-                   "player": {"team": "CT", "state": {"health": 87},
-                              "position": {"x": 100.0, "y": 200.0, "z": 30.0}}})
-check("parse_gsi fields", st["map_slug"] == "dust2" and st["team"] == "ct" and st["phase"] == "live"
-      and st["health"] == 87 and st["position"]["x"] == 100.0, str(st))
-st_t = gs.parse_gsi({"map": {"name": "de_nuke"}, "player": {"team": "T"}})
-check("parse_gsi T team", st_t["team"] == "t" and st_t["position"] is None)
-check("parse_setpos", gs.parse_setpos("10.5 -20 30") == (10.5, -20.0, 30.0))
-check("parse_setpos comma", gs.parse_setpos("10,5,20,30") == (10.0, 5.0, 20.0))
-check("parse_setpos bad", gs.parse_setpos("abc") is None and gs.parse_setpos("") is None)
-d = gs.distance_units("0 0 0", {"x": 300.0, "y": 400.0, "z": 0.0})
-check("distance_units 3-4-5", d is not None and abs(d - 500.0) < 1e-6, str(d))
-check("distance_meters", abs(gs.distance_meters("0 0 0", {"x": 100.0, "y": 0, "z": 0}) - 2.54) < 1e-6)
-check("format_distance <1m", gs.format_distance("0 0 0", {"x": 10.0, "y": 0, "z": 0}) == "до точки <1 м")
-check("format_distance m", gs.format_distance("0 0 0", {"x": 1000.0, "y": 0, "z": 0}) == "до точки 25 м",
-      gs.format_distance("0 0 0", {"x": 1000.0, "y": 0, "z": 0}))
-check("distance no setpos -> None", gs.distance_units("", {"x": 0, "y": 0, "z": 0}) is None)
+# ---------------- 0. Пошаговые подсказки к раскидкам ----------------
+r = {"titleFrom": "A Ramp", "titleTo": "Jungle", "hasSetpos": True,
+     "setpos": "1 2 3", "setang": "4 5 6", "movement": "stationary",
+     "technique": "left_jump", "precision": "precise", "airTime": 8.1}
+steps = ncfg.lineup_guide(r)
+check("guide has 4 clear steps", len(steps) == 4, steps)
+check("guide says where to stand", "Встань" in steps[0] and "A Ramp" in steps[0], steps)
+check("guide says how to aim", "setang" in steps[1] and "точный прицел" in steps[1], steps)
+check("guide says how to throw", "прыгни" in steps[2] and "ЛКМ" in steps[2], steps)
+check("guide says where it lands", "Jungle" in steps[3] and "8.1" in steps[3], steps)
+check("guide numbered text", ncfg.lineup_guide_text(r).startswith("1. "), ncfg.lineup_guide_text(r))
+r2 = {"titleFrom": "T spawn", "titleTo": "B", "community": True, "hasSetpos": False}
+s2 = ncfg.lineup_guide(r2)
+check("community guide points to video", "видео" in s2[0] and "видео" in s2[1], s2)
+check("lineup_note drops $undefined", ncfg.lineup_note({"description": "$undefined"}) == "")
+check("lineup_note keeps real text", ncfg.lineup_note({"description": "  Stand  still "}) == "Stand still")
 
-# ---------------- 2. render/install cfg + discovery ----------------
-cfg_text = gs.render_gsi_cfg(32199, "abc123", "/gsi")
-check("render cfg uri/token/data", "http://127.0.0.1:32199/gsi" in cfg_text
-      and '"token" "abc123"' in cfg_text and '"player_position" "1"' in cfg_text
-      and "CS2 Nade Sheet" in cfg_text, cfg_text)
-cfg_no_tok = gs.render_gsi_cfg(32199, "")
-check("render cfg without token omits auth", '"auth"' not in cfg_no_tok)
-cfg_dir = TMP / "game" / "csgo" / "cfg"
-cfg_dir.mkdir(parents=True)
-res = gs.install_gsi_cfg(cfg_dir, port=32199, token="t0k")
-written = cfg_dir / gs.CFG_NAME
-check("install_gsi_cfg writes file", res.get("ok") and written.is_file()
-      and "32199" in written.read_text(encoding="utf-8"), str(res))
-os.environ["NADE_SHEET_CS2_DIR"] = str(TMP / "game")
-found = gs.find_cs2_gsi_dirs()
-check("find_cs2_gsi_dirs respects NADE_SHEET_CS2_DIR", [str(p.resolve()) for p in found] == [str(cfg_dir.resolve())],
-      str(found))
-os.environ["NADE_SHEET_CS2_DIR"] = str(cfg_dir)
-res = gs.remove_gsi_cfg()
-check("remove_gsi_cfg removes file", res.get("ok") and res.get("removed") and not written.exists(), str(res))
-res = gs.install_gsi_cfg(TMP / "nope", port=32199)
-check("install into missing dir fails cleanly", res.get("ok") is False and "не найдена" in res.get("error", ""), str(res))
-os.environ.pop("NADE_SHEET_CS2_DIR", None)
-
-# ---------------- 3. GSIServer HTTP ----------------
-import socket as _sock
-
-
-def free_port():
-    s = _sock.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-port = free_port()
-events = []
-srv = gs.GSIServer(port=port, token="secret1", on_update=lambda st: events.append(st))
-ok, err = srv.start()
-check("GSI server starts", ok, err)
-
-
-def http(method, path, body=None, token=None, port_=port):
-    url = f"http://127.0.0.1:{port_}{path}"
-    data = None
-    headers = {}
-    if body is not None:
-        data = json.dumps(body).encode()
-        headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(url, data=data, method=method, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=3) as resp:
-            return resp.status, resp.read().decode()
-    except urllib.error.HTTPError as e:
-        return e.code, e.read().decode()
-
-
-try:
-    payload = {"auth": {"token": "secret1"}, "map": {"name": "de_mirage"}, "round": {"phase": "live"},
-               "player": {"team": "T", "position": {"x": 1, "y": 2, "z": 3}}}
-    code, body = http("POST", "/gsi", payload)
-    check("POST /gsi valid -> 200", code == 200 and json.loads(body).get("ok") is True, (code, body))
-    check("GSI callback fired with parsed state", len(events) == 1 and events[0]["map_slug"] == "mirage"
-          and events[0]["team"] == "t" and events[0]["position"]["z"] == 3.0, str(events))
-    check("GSI server connected()", srv.connected() is True and srv.last_state["map_slug"] == "mirage")
-    code, body = http("GET", "/health")
-    check("GET /health -> connected", code == 200 and json.loads(body).get("connected") is True
-          and json.loads(body).get("map") == "mirage", (code, body))
-    srv.last_rx = time.time() - 8.0
-    check("connected() tolerates heartbeat gap (8s)", srv.connected() is True)
-    srv.last_rx = time.time() - 20.0
-    check("connected() goes stale after 20s", srv.connected() is False)
-    srv.last_rx = time.time()
-    code, body = http("POST", "/gsi", {"auth": {"token": "wrong"}, "map": {"name": "de_nuke"}})
-    check("POST wrong token -> 403", code == 403, (code, body))
-    code, body = http("POST", "/gsi", {"map": {"name": "de_nuke"}})
-    check("POST missing token -> 403", code == 403, (code, body))
-    code, body = http("POST", "/other", payload)
-    check("POST wrong path -> 404", code == 404, (code, body))
-    code, body = http("GET", "/other")
-    check("GET wrong path -> 404", code == 404, (code, body))
-    # second server on same port must fail cleanly
-    srv2 = gs.GSIServer(port=port, token="secret1")
-    ok2, err2 = srv2.start()
-    check("port busy -> start fails with message", ok2 is False and "занят" in err2, err2)
-finally:
-    srv.stop()
-srv3 = gs.GSIServer(port=port, token="secret1", on_update=lambda st: None)
-ok3, err3 = srv3.start()
-check("server restarts after stop", ok3, err3)
-srv3.stop()
-
-# ---------------- 4. normalize_config gsi/layout ----------------
-c = ncfg.normalize_config({"gsi": {"port": 5, "token": "a b$c!", "enabled": 1, "sort_near": True}})
-check("normalize gsi clamps port/sanitizes token", c["gsi"]["port"] == 1024 and c["gsi"]["token"] == "abc"
-      and c["gsi"]["enabled"] is True and c["gsi"]["sort_near"] is True, str(c["gsi"]))
-c = ncfg.normalize_config({"gsi": {"port": 99999}, "layout": {"side": "weird", "monitor": -5}})
-check("normalize gsi port high clamp", c["gsi"]["port"] == 65535)
+# ---------------- 1. normalize_config: layout и миграция GSI ----------------
+c = ncfg.normalize_config({"gsi": {"enabled": True, "token": "old"}, "layout": {"side": "weird", "monitor": -5}})
+check("normalize drops legacy gsi block", "gsi" not in c, str(c))
 check("normalize layout side/monitor", c["layout"]["side"] == "right" and c["layout"]["monitor"] == -1
       and c["layout"]["monitor"] != "x", str(c["layout"]))
 c = ncfg.normalize_config({"layout": {"side": "left", "monitor": 3}})
 check("normalize layout left/3 kept", c["layout"]["side"] == "left" and c["layout"]["monitor"] == 3)
 
-# ---------------- 5. profile export / import ----------------
+# ---------------- 2. profile export / import ----------------
 base_cfg = ncfg.load_config()
 base_cfg["theme"]["accent"] = "#123456"
 base_cfg["layout"]["side"] = "left"
@@ -253,7 +147,7 @@ with zipfile.ZipFile(buf, "w") as z6:
     z6.writestr("profile.json", json.dumps({"format": "other", "version": 1}))
 check("import rejects wrong format", ncfg.import_profile_bytes(buf.getvalue(), "merge").get("ok") is False)
 
-# ---------------- 6. Sway bind conflicts ----------------
+# ---------------- 3. Sway bind conflicts ----------------
 os.environ.pop("NADE_SHEET_SKIP_SWAY", None)
 sway_dir = TMP / "xdg" / "sway"
 sway_dir.mkdir(parents=True, exist_ok=True)

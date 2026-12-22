@@ -98,6 +98,8 @@ label.f{display:block;font-size:12px;color:var(--muted);font-weight:700;margin:0
 .custom-card{border:1px solid var(--border);border-radius:12px;padding:12px 14px;background:rgba(18,12,21,.55);margin-bottom:9px}
 .custom-card .ttl{font-weight:800;font-size:13.5px}
 .custom-card .meta{color:var(--muted);font-size:12px;margin-top:2px}
+.custom-card .guide{margin:9px 0 0;padding-left:20px;color:#e7d4e1;font-size:13px;line-height:1.45}
+.custom-card .guide li{margin:2px 0}
 .custom-card .cons{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:11.5px;color:#ffe6f3;background:#0c0810;border:1px solid var(--border);border-radius:7px;padding:5px 8px;margin-top:6px;overflow:auto;white-space:pre-wrap}
 .color-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:9px}
 .color-item{display:flex;align-items:center;gap:9px;border:1px solid var(--border);border-radius:10px;padding:7px 9px;background:rgba(18,12,21,.5)}
@@ -143,7 +145,6 @@ footer.foot{max-width:1280px;margin:0 auto;padding:0 22px 26px;color:var(--dim);
     <div class="tab active" data-tab="binds">⌨ Бинды</div>
     <div class="tab" data-tab="look">🎨 Оформление</div>
     <div class="tab" data-tab="custom">✦ Свои раскидки</div>
-    <div class="tab" data-tab="gsi">📡 Авторежим</div>
     <div class="tab" data-tab="profile">📦 Профиль</div>
     <div class="tab" data-tab="updates">☁ Обновления</div>
     <div class="tab" data-tab="help">? Помощь</div>
@@ -157,13 +158,13 @@ footer.foot{max-width:1280px;margin:0 auto;padding:0 22px 26px;color:var(--dim);
         <p class="sub">Короткая экскурсия по Studio — займёт полминуты. Этот блок можно закрыть, он больше не появится.</p>
         <ol class="small muted" style="padding-left:20px;margin:8px 0 0;line-height:1.7">
           <li><b>Бинды</b> — проверь горячие клавиши (по умолчанию <code>Super+F1</code> показывает/скрывает панель и <code>Super+F8</code> перечитывает базу). На Linux они пишутся в Sway и применяются сразу.</li>
-          <li><b>Авторежим CS2</b> — включи приёмник GSI и установи конфиг в CS2: оверлей сам переключит карту и сторону, а в режиме наблюдателя (GOTV/демо) ещё и покажет расстояние до точки броска.</li>
+          <li><b>Свои раскидки</b> — добавь свою точку с фото, координатами и понятной пошаговой инструкцией: она сразу появится в оверлее.</li>
           <li><b>Оформление</b> — выбери монитор, сторону панели, цвета и размер шрифта. Всё применяется на лету.</li>
           <li><b>Профиль</b> — сохрани настройки, избранное и свои раскидки в zip или перенеси их на другой компьютер.</li>
         </ol>
         <div class="small-btn-row" style="margin-top:12px">
           <button class="primary small" id="btnOnboardBinds">Настроить бинды</button>
-          <button class="small" id="btnOnboardGsi">Авторежим CS2</button>
+          <button class="small" id="btnOnboardCustom">Свои раскидки</button>
           <button class="small" id="btnOnboardLook">Оформление</button>
           <button class="small" id="btnOnboardProfile">Профиль</button>
         </div>
@@ -323,60 +324,13 @@ footer.foot{max-width:1280px;margin:0 auto;padding:0 22px 26px;color:var(--dim);
     </div>
   </section>
 
-  <!-- ================= АВТОРЕЖИМ CS2 (GSI) ================= -->
-  <section class="panel" id="panel-gsi">
-    <div class="grid2">
-      <div>
-        <div class="card">
-          <h2>Авторежим CS2 · Game State Integration</h2>
-          <p class="sub">CS2 сам присылает оверлею карту и сторону (а в режиме наблюдателя — ещё и позицию) на локальный HTTP-приёмник <code>127.0.0.1</code>. Оверлей переключает карту и сторону, а когда приходит позиция — показывает расстояние до точки броска и сортирует раскидки по близости. Важно: в обычной игре CS2 не отправляет позицию игрока, она доступна только наблюдателю (GOTV/демо). В процесс игры ничего не внедряется, файлы игры не меняются — в папку <code>game/csgo/cfg</code> кладётся только отдельный конфиг GSI по твоей кнопке.</p>
-          <div class="row" style="margin-bottom:12px">
-            <label class="check"><input type="checkbox" id="gsiEnabled"> включить авторежим</label>
-            <label class="check"><input type="checkbox" id="gsiAutoMap"> авто-карта</label>
-            <label class="check"><input type="checkbox" id="gsiAutoSide"> авто-сторона</label>
-            <label class="check"><input type="checkbox" id="gsiSortNear"> сортировать по близости <span class="muted">(наблюдатель/GOTV)</span></label>
-            <label class="check"><input type="checkbox" id="gsiShowDistance"> расстояние до точки <span class="muted">(наблюдатель/GOTV)</span></label>
-          </div>
-          <div class="frow">
-            <div class="field"><label class="f">Порт на 127.0.0.1</label><input type="number" id="gsiPort" min="1024" max="65535" step="1"></div>
-            <div class="field"><label class="f">Токен (необязательно; при включении создаётся сам)</label><input type="text" id="gsiToken" maxlength="64" autocomplete="off" spellcheck="false" placeholder="латиница, цифры, _ и -"></div>
-          </div>
-          <div class="row">
-            <button class="primary" id="btnSaveGsi">Сохранить авторежим</button>
-            <button id="btnInstallGsi">Установить конфиг GSI в CS2</button>
-            <button class="danger" id="btnRemoveGsi">Удалить конфиг GSI</button>
-          </div>
-          <div id="gsiNotice"></div>
-          <div class="divider"></div>
-          <h3>Статус</h3>
-          <div class="pre" id="gsiStatus">…</div>
-        </div>
-      </div>
-      <div>
-        <div class="card">
-          <h2>Установка вручную</h2>
-          <p class="sub">Если авто-поиск не нашёл CS2, укажи путь к папке <code>game/csgo/cfg</code> (подойдёт и папка игры или <code>csgo</code>) и нажми «Установить конфиг GSI в CS2».</p>
-          <div class="field"><label class="f">Папка game/csgo/cfg</label><input type="text" id="gsiCfgDir" placeholder="…/Counter-Strike Global Offensive/game/csgo/cfg"></div>
-          <div class="small muted">Найденные папки CS2:</div>
-          <div class="pre" id="gsiDirs"></div>
-          <div class="row" style="margin-top:10px">
-            <button class="small" id="btnDownloadGsi">Скачать .cfg вручную</button>
-          </div>
-          <details><summary>Содержимое конфига GSI</summary><div class="pre" id="gsiPreview"></div></details>
-          <div class="divider"></div>
-          <p class="small dim" style="margin:0">После установки перезапусти CS2 или смени карту. Приёмник слушает только <code>127.0.0.1</code> и проверяет токен; если токен пустой — принимает только запросы с этого компьютера.</p>
-        </div>
-      </div>
-    </div>
-  </section>
-
   <!-- ================= ПРОФИЛЬ ================= -->
   <section class="panel" id="panel-profile">
     <div class="grid2">
       <div>
         <div class="card">
           <h2>Экспорт профиля</h2>
-          <p class="sub">Сохраняет в один zip-архив: настройки (бинды, оформление, авторежим, обновления), избранное, свои раскидки и их картинки-подсказки.</p>
+          <p class="sub">Сохраняет в один zip-архив: настройки (бинды, оформление, обновления), избранное, свои раскидки и их картинки-подсказки.</p>
           <div class="row"><button class="primary" id="btnExportProfile">Скачать профиль (.zip)</button></div>
           <div id="profileNotice"></div>
         </div>
@@ -628,7 +582,6 @@ function renderAll(){
   renderBinds();
   renderLook();
   renderCustoms();
-  renderGsi();
   renderProfile();
   renderUpdates();
   renderHelp();
@@ -915,7 +868,8 @@ function renderCustoms(){
           <button class="small danger" data-del="${esc(r.id)}">Удалить</button>
         </div>
       </div>
-      ${r.description ? `<div class="meta" style="margin-top:7px;color:var(--muted)">${esc(r.description.slice(0, 260))}${r.description.length > 260 ? "…" : ""}</div>` : ""}
+      ${(r.guide && r.guide.length) ? `<ol class="guide">${r.guide.map(g => `<li>${esc(g)}</li>`).join("")}</ol>` : ""}
+      ${r.description ? `<div class="meta" style="margin-top:7px;color:var(--muted)">Заметка: ${esc(r.description.slice(0, 260))}${r.description.length > 260 ? "…" : ""}</div>` : ""}
       ${r.console ? `<div class="cons">${esc(r.console)}</div>` : ""}
       ${r.hasImage ? `<details><summary>Картинка-подсказка</summary><img alt="подсказка" style="max-width:100%;border-radius:9px;border:1px solid var(--border)" src="/api/custom/image?id=${encodeURIComponent(r.id)}&token=${encodeURIComponent(TOKEN)}"></details>` : ""}
     </div>`;
@@ -1020,100 +974,6 @@ async function deleteCustom(id){
     toast("Удалено", "ok");
   } catch(e){ showNotice("customNotice", [e.message], "err"); }
 }
-
-/* ---------------- АВТОРЕЖИМ CS2 (GSI) ---------------- */
-function renderGsi(){
-  const g = (STATE.config && STATE.config.gsi) || {};
-  $("gsiEnabled").checked = !!g.enabled;
-  $("gsiAutoMap").checked = g.auto_map !== false;
-  $("gsiAutoSide").checked = g.auto_side !== false;
-  $("gsiSortNear").checked = !!g.sort_near;
-  $("gsiShowDistance").checked = g.show_distance !== false;
-  $("gsiPort").value = g.port || 32123;
-  $("gsiToken").value = g.token || "";
-  const gi = STATE.gsi || {};
-  const st = gi.status || {};
-  const lines = [];
-  if (!g.enabled){
-    lines.push("Авторежим выключен. Включи галочку и нажми «Сохранить авторежим».");
-  } else if (st.listening){
-    lines.push("Приёмник: слушает 127.0.0.1:" + (g.port || "?") + (st.connected ? " · CS2 на связи ✓" : " · данных от CS2 пока нет"));
-  } else {
-    lines.push("Приёмник: не запущен" + (st.error ? " (" + st.error + ")" : (STATE.overlay && STATE.overlay.ok ? "" : " — оверлей не запущен")));
-  }
-  if (st.error) lines.push("Ошибка: " + st.error);
-  if (st.mapRaw || st.mapSlug) lines.push("Карта от CS2: " + (st.mapRaw || "") + (st.mapSlug ? " → " + st.mapSlug : ""));
-  if (st.team) lines.push("Сторона от CS2: " + String(st.team).toUpperCase());
-  if (st.phase) lines.push("Фаза раунда: " + st.phase);
-  if (st.hasPosition) lines.push("Позиция игрока: получена — расстояние и сортировка активны");
-  else if (st.connected) lines.push("Позиция игрока: недоступна (CS2 передаёт позицию только наблюдателю: GOTV/демо)");
-  lines.push("Конфиг GSI в CS2: " + (gi.installed ? "установлен ✓" : "не установлен"));
-  $("gsiStatus").textContent = lines.join("\n");
-  const dirs = gi.cfgDirs || [];
-  $("gsiDirs").textContent = dirs.length ? dirs.join("\n") : "папка CS2 не найдена — укажи путь вручную";
-  $("gsiPreview").textContent = gi.cfgPreview || "";
-  $("gsiNotice").innerHTML = "";
-}
-function collectGsi(){
-  const port = parseInt($("gsiPort").value, 10);
-  return {
-    enabled: $("gsiEnabled").checked,
-    auto_map: $("gsiAutoMap").checked,
-    auto_side: $("gsiAutoSide").checked,
-    sort_near: $("gsiSortNear").checked,
-    show_distance: $("gsiShowDistance").checked,
-    port: Number.isFinite(port) ? port : 32123,
-    token: $("gsiToken").value.trim(),
-  };
-}
-async function saveGsi(){
-  const btn = $("btnSaveGsi");
-  btn.disabled = true; btn.textContent = "Сохраняю…";
-  try {
-    const res = await api("/api/gsi/save", "POST", collectGsi());
-    STATE = res.state; renderAll();
-    showNotice("gsiNotice", res.notes || ["Настройки авторежима сохранены."], "ok");
-    toast("Авторежим сохранён", "ok");
-  } catch(e){
-    showNotice("gsiNotice", e.message.split("\n"), "err");
-    toast("Не удалось сохранить авторежим", "err");
-  } finally { btn.disabled = false; btn.textContent = "Сохранить авторежим"; }
-}
-async function installGsi(){
-  const btn = $("btnInstallGsi");
-  btn.disabled = true; btn.textContent = "Устанавливаю…";
-  try {
-    // сохраняем текущие поля, чтобы конфиг писался с актуальными портом и токеном
-    const saved = await api("/api/gsi/save", "POST", collectGsi());
-    STATE = saved.state;
-    const res = await api("/api/gsi/install", "POST", {cfg_dir: $("gsiCfgDir").value.trim()});
-    STATE = res.state; renderAll();
-    showNotice("gsiNotice", res.notes || ["Конфиг GSI установлен."], "ok");
-    toast("Конфиг GSI установлен", "ok");
-  } catch(e){
-    if (STATE) { try { const st = await api("/api/state"); STATE = st; renderAll(); } catch(_e){} }
-    showNotice("gsiNotice", e.message.split("\n"), "err");
-    toast("Не удалось установить конфиг GSI", "err");
-  } finally { btn.disabled = false; btn.textContent = "Установить конфиг GSI в CS2"; }
-}
-async function removeGsi(){
-  if (!confirm("Удалить конфиг GSI из папки CS2?")) return;
-  try {
-    const res = await api("/api/gsi/remove", "POST", {cfg_dir: $("gsiCfgDir").value.trim()});
-    STATE = res.state; renderAll();
-    showNotice("gsiNotice", res.notes || ["Конфиг GSI удалён."], "ok");
-    toast("Конфиг GSI удалён", "ok");
-  } catch(e){ showNotice("gsiNotice", e.message.split("\n"), "err"); }
-}
-$("btnSaveGsi").addEventListener("click", saveGsi);
-$("btnInstallGsi").addEventListener("click", installGsi);
-$("btnRemoveGsi").addEventListener("click", removeGsi);
-$("btnDownloadGsi").addEventListener("click", async () => {
-  try {
-    const name = await downloadWithToken("/api/gsi/cfg", "gamestate_integration_nade_sheet.cfg");
-    showNotice("gsiNotice", ["Файл скачан: " + name + ". Положи его в …/game/csgo/cfg/ и перезапусти CS2."], "ok");
-  } catch(e){ showNotice("gsiNotice", [e.message], "err"); }
-});
 
 /* ---------------- ПРОФИЛЬ ---------------- */
 function renderProfile(){
@@ -1350,7 +1210,7 @@ document.addEventListener("keydown", e => {
   const done = () => { try { localStorage.setItem("nadeOnboardingDone", "1"); } catch(e){} $("onboarding").style.display = "none"; };
   $("btnOnboardDone").addEventListener("click", done);
   $("btnOnboardBinds").addEventListener("click", () => { switchTab("binds"); done(); });
-  $("btnOnboardGsi").addEventListener("click", () => { switchTab("gsi"); done(); });
+  $("btnOnboardCustom").addEventListener("click", () => { switchTab("custom"); done(); });
   $("btnOnboardLook").addEventListener("click", () => { switchTab("look"); done(); });
   $("btnOnboardProfile").addEventListener("click", () => { switchTab("profile"); done(); });
 })();

@@ -1,12 +1,17 @@
-# Сборка готового Windows-пакета .exe (PyInstaller) для CS2 Nade Sheet.
+# Сборка готового Windows-пакета (PyInstaller, onedir) для CS2 Nade Sheet.
 # Требует: Python 3.10+ для Windows, интернет для pip (один раз).
 # Запуск из корня репозитория:
 #   powershell -ExecutionPolicy Bypass -File packaging\windows\build-exe.ps1
 # Результат:
-#   dist\CS2NadeSheet\CS2NadeSheetStudio.exe
-#   dist\CS2NadeSheet\CS2NadeSheetOverlay.exe
-#   dist\CS2NadeSheet\data\lineups.json, data\img\..., VERSION, studio.html
+#   dist\CS2NadeSheet\CS2NadeSheet.exe          — Studio по умолчанию
+#   dist\CS2NadeSheet\CS2NadeSheetStudio.exe    — Studio
+#   dist\CS2NadeSheet\CS2NadeSheetOverlay.exe   — оверлей
+#   dist\CS2NadeSheet\_internal\...             — общий Python/Tk runtime
 #   dist\CS2NadeSheet-<версия>-windows-x86_64-exe.zip
+#
+# Почему onedir, а не onefile: onefile распаковывает ~40 МБ во временную папку
+# при каждом старте (антивирус может растянуть это до десятков секунд), а
+# onedir запускается за 1–2 секунды и надёжнее переживает обновления.
 $ErrorActionPreference = "Stop"
 $Root = Resolve-Path (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) "..\..")
 $Hook = Join-Path $Root "packaging\windows\pyi_rth_home.py"
@@ -22,43 +27,40 @@ try {
     New-Item -ItemType Directory -Force -Path $Dist, $PyiWork | Out-Null
     if (Test-Path $PyiDist) { Remove-Item -Recurse -Force $PyiDist }
 
-    python -m PyInstaller --noconfirm --clean --onefile --windowed `
+    python -m PyInstaller --noconfirm --clean --onedir --windowed --noupx `
         --distpath "$PyiDist" --workpath "$PyiWork" --specpath "$PyiWork" `
-        --name "CS2NadeSheetStudio" `
+        --name "CS2NadeSheet" `
         --runtime-hook "$Hook" `
         --add-data "$Root\studio.html;." `
         --add-data "$Root\VERSION;." `
         --add-data "$Root\overlay.py;." `
         --add-data "$Root\overlay_win.py;." `
         --add-data "$Root\nade_config.py;." `
-        --add-data "$Root\gsi.py;." `
+        --add-data "$Root\nade_launcher.py;." `
         --add-data "$Root\updater.py;." `
         --add-data "$Root\nade_sheet_ctl;." `
         --add-data "$Root\run.sh;." `
         --add-data "$Root\README.md;." `
+        --hidden-import overlay_win `
+        --hidden-import nade_sheet_app `
         --hidden-import updater `
-        --hidden-import gsi `
+        --hidden-import nade_config `
         --hidden-import PIL._tkinter_finder `
-        "$Root\nade_sheet_app.py"
+        "$Root\nade_launcher.py"
 
-    python -m PyInstaller --noconfirm --clean --onefile --windowed `
-        --distpath "$PyiDist" --workpath "$PyiWork" --specpath "$PyiWork" `
-        --name "CS2NadeSheetOverlay" `
-        --runtime-hook "$Hook" `
-        --add-data "$Root\studio.html;." `
-        --add-data "$Root\VERSION;." `
-        --add-data "$Root\nade_config.py;." `
-        --add-data "$Root\gsi.py;." `
-        --hidden-import gsi `
-        --hidden-import PIL._tkinter_finder `
-        "$Root\overlay_win.py"
+    $AppDir = Join-Path $PyiDist "CS2NadeSheet"
+    if (-not (Test-Path (Join-Path $AppDir "CS2NadeSheet.exe"))) {
+        throw "PyInstaller не создал CS2NadeSheet.exe"
+    }
 
-    # Единый каталог: оба .exe и общие данные рядом (картинки и база общие).
+    # Единый каталог: общий runtime, три имени .exe и общие данные рядом.
     if (Test-Path $Bundle) { Remove-Item -Recurse -Force $Bundle }
+    Copy-Item -Recurse -Force $AppDir $Bundle
+    Copy-Item -Force (Join-Path $Bundle "CS2NadeSheet.exe") (Join-Path $Bundle "CS2NadeSheetStudio.exe")
+    Copy-Item -Force (Join-Path $Bundle "CS2NadeSheet.exe") (Join-Path $Bundle "CS2NadeSheetOverlay.exe")
+
     New-Item -ItemType Directory -Force -Path (Join-Path $Bundle "data") | Out-Null
-    Copy-Item -Force (Join-Path $PyiDist "CS2NadeSheetStudio.exe") $Bundle
-    Copy-Item -Force (Join-Path $PyiDist "CS2NadeSheetOverlay.exe") $Bundle
-    foreach ($f in @("VERSION", "studio.html", "README.md", "PUBLISHING.md", "nade_sheet_public_key.txt", "run.sh", "overlay.py", "overlay_win.py", "nade_config.py", "gsi.py", "updater.py", "nade_sheet_app.py", "nade_sheet_ctl", "NadeSheet.bat", "OverlayWindows.bat")) {
+    foreach ($f in @("VERSION", "studio.html", "README.md", "PUBLISHING.md", "nade_sheet_public_key.txt", "run.sh", "overlay.py", "overlay_win.py", "nade_config.py", "nade_launcher.py", "updater.py", "nade_sheet_app.py", "nade_sheet_ctl", "NadeSheet.bat", "OverlayWindows.bat")) {
         if (Test-Path (Join-Path $Root $f)) { Copy-Item -Force (Join-Path $Root $f) $Bundle }
     }
     Copy-Item -Force (Join-Path $Root "data\lineups.json") (Join-Path $Bundle "data")

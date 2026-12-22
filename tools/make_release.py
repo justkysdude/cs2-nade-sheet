@@ -29,8 +29,8 @@ BASE = Path(__file__).resolve().parent.parent
 DEFAULT_PLATFORMS = ["linux-x86_64", "windows-x86_64"]
 
 COMMON_FILES = [
-    "overlay.py", "overlay_win.py", "nade_config.py", "gsi.py", "updater.py",
-    "nade_sheet_app.py", "studio.html", "nade_sheet_ctl", "run.sh",
+    "overlay.py", "overlay_win.py", "nade_config.py", "updater.py",
+    "nade_sheet_app.py", "nade_launcher.py", "studio.html", "nade_sheet_ctl", "run.sh",
     "README.md", "PUBLISHING.md", "nade_sheet_public_key.txt", "VERSION",
 ]
 COMMON_DIRS = ["tools"]

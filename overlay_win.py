@@ -28,7 +28,6 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 os.environ.setdefault("NADE_SHEET_HOME", str(BASE_DIR))
 import nade_config as ncfg  # noqa: E402
-import gsi as gsimod  # noqa: E402
 
 try:
     import tkinter as tk
@@ -291,13 +290,6 @@ class WinOverlay:
         self._ticks = 0
         self._ipc = None
         self._ipc_thread = None
-        self._gsi = None
-        self._gsi_state = None
-        self._gsi_pos = None
-        self._gsi_pos_key = None
-        self._gsi_error = ""
-        self._gsi_map_slug = ""
-        self._gsi_queue: "queue.Queue[dict]" = queue.Queue()
         self.panel_side = "right"
         self._load_data()
         self._load_favorites()
@@ -598,7 +590,6 @@ class WinOverlay:
         включения режима мыши, а остальные клики уходят в игру. Заодно hover и
         периодический topmost."""
         try:
-            self._drain_gsi_queue()
             if IS_WIN and self.visible:
                 self._ticks += 1
                 if not self.mouse_mode and not self.search_active:
@@ -846,119 +837,6 @@ class WinOverlay:
             return {"ok": False, "error": "timeout"}
         return box.get("resp", {"ok": False, "error": "no response"})
 
-    # ------------------------------------------------------------------ GSI
-    def _gsi_status(self) -> dict:
-        st = getattr(self, "_gsi_state", None) or {}
-        srv = getattr(self, "_gsi", None)
-        return {
-            "enabled": bool((self.cfg.get("gsi") or {}).get("enabled")),
-            "listening": bool(srv is not None and getattr(srv, "httpd", None) is not None),
-            "connected": bool(srv is not None and srv.connected()),
-            "error": getattr(self, "_gsi_error", ""),
-            "mapRaw": st.get("map_raw", ""),
-            "mapSlug": st.get("map_slug", ""),
-            "team": st.get("team", ""),
-            "phase": st.get("phase", ""),
-            "hasPosition": bool(getattr(self, "_gsi_pos", None)),
-        }
-
-    def _start_gsi(self) -> None:
-        old = getattr(self, "_gsi", None)
-        if old is not None:
-            try:
-                old.stop()
-            except Exception:  # noqa: BLE001
-                pass
-            self._gsi = None
-        self._gsi_error = ""
-        g = self.cfg.get("gsi") or {}
-        if not g.get("enabled"):
-            return
-        srv = gsimod.GSIServer(port=int(g.get("port") or gsimod.DEFAULT_GSI_PORT),
-                               token=str(g.get("token") or ""),
-                               on_update=self._on_gsi_update)
-        ok, err = srv.start()
-        if ok:
-            self._gsi = srv
-        else:
-            self._gsi_error = err
-            _log_error("overlay-error.log", f"gsi: {err}")
-
-    def _on_gsi_update(self, state: dict) -> None:
-        # Вызывается из HTTP-потока GSI: кладём состояние в очередь, а в Tk
-        # его забирает _poll_cursor (трогать Tk из чужого потока небезопасно).
-        try:
-            self._gsi_queue.put(dict(state))
-        except Exception:  # noqa: BLE001
-            pass
-
-    def _drain_gsi_queue(self) -> None:
-        q = getattr(self, "_gsi_queue", None)
-        if q is None:
-            return
-        latest = None
-        try:
-            while True:
-                latest = q.get_nowait()
-        except queue.Empty:
-            pass
-        except Exception:  # noqa: BLE001
-            return
-        if latest is not None:
-            self._apply_gsi_update(latest)
-
-    def _sync_gsi_pos(self) -> None:
-        st = getattr(self, "_gsi_state", None) or {}
-        self._gsi_map_slug = st.get("map_slug") or ""
-        self._gsi_pos = st.get("position") if self._gsi_map_slug == self.map_slug else None
-
-    def _distance_text(self, r: dict) -> str:
-        g = self.cfg.get("gsi") or {}
-        if not g.get("show_distance"):
-            return ""
-        pos = getattr(self, "_gsi_pos", None)
-        if not pos or getattr(self, "_gsi_map_slug", "") != self.map_slug:
-            return ""
-        if r.get("map") != self.map_slug:
-            return ""
-        return gsimod.format_distance(r.get("setpos") or "", pos)
-
-    def _apply_gsi_update(self, state: dict) -> bool:
-        self._gsi_state = dict(state)
-        g = self.cfg.get("gsi") or {}
-        self._sync_gsi_pos()
-        changed = False
-        if g.get("auto_map"):
-            slug = state.get("map_slug") or ""
-            slugs = {m["slug"] for m in self.maps}
-            if slug in slugs and slug != self.map_slug:
-                self.map_slug = slug
-                self._after_map_change()
-                self._sync_gsi_pos()
-                changed = True
-        if g.get("auto_side"):
-            team = state.get("team") or ""
-            if team in ("t", "ct") and self.side != team:
-                self.side = team
-                if self.gtype != "all" and self._count(self.map_slug, self.side, self.gtype) == 0:
-                    self.gtype = "all"
-                self.page = 0
-                changed = True
-        pos = getattr(self, "_gsi_pos", None) or {}
-        # Порог ~1.6 м (64 юнита): не перерисовываем панель на каждый шаг игрока.
-        pos_key = (self._gsi_map_slug, round(float(pos.get("x", 0)) / 64.0),
-                   round(float(pos.get("y", 0)) / 64.0),
-                   round(float(pos.get("z", 0)) / 64.0)) if pos else None
-        pos_changed = pos_key != getattr(self, "_gsi_pos_key", None)
-        self._gsi_pos_key = pos_key
-        if changed or (pos_changed and (g.get("show_distance") or g.get("sort_near"))):
-            self._card_cache.clear()
-            self._validate()
-            if changed:
-                self._save_state()
-            self.render()
-        return False
-
     # ------------------------------------------------------------ filtering
     def _fav_ids(self):
         return self.favorites.get(self.map_slug, set())
@@ -992,13 +870,6 @@ class WinOverlay:
             if toks and not all(t in self._blob.get(r["id"], "") for t in toks):
                 continue
             out.append(r)
-        g = self.cfg.get("gsi") or {}
-        pos = getattr(self, "_gsi_pos", None)
-        if g.get("sort_near") and pos and getattr(self, "_gsi_map_slug", "") == self.map_slug:
-            def _key(r):
-                d = gsimod.distance_units(r.get("setpos") or "", pos)
-                return (d is None, d if d is not None else 1e18)
-            out.sort(key=_key)
         return out
 
     def _validate(self):
@@ -1041,7 +912,6 @@ class WinOverlay:
                 "favIds": sorted(self._fav_ids()), "query": self.query,
                 "searchActive": self.search_active, "helpOpen": self.help_open,
                 "panelSide": "left" if self.cfg["layout"].get("side") == "left" else "right",
-                "gsi": self._gsi_status(),
                 "version": ncfg.APP_VERSION,
                 "customCount": sum(1 for r in self.lineups if r.get("custom")),
                 "lineupsTotal": self.total, "maps": [m["slug"] for m in self.maps],
@@ -1052,17 +922,13 @@ class WinOverlay:
         arg = req.get("arg")
         if self.search_active and cmd not in ("status", "ping", "open_search", "close_search",
                                                "toggle_search", "set_query", "clear_search",
-                                               "set_favorite", "gsi_reload"):
+                                               "set_favorite"):
             self._close_search(render=False)
         if self.help_open and cmd not in ("status", "ping", "toggle_help", "open_help",
                                            "close_help", "set_help", "open_studio",
                                            "reload", "hide", "toggle"):
             self.help_open = False
         if cmd in ("status", "ping"):
-            return self.status()
-        if cmd == "gsi_reload":
-            self._start_gsi()
-            self._sync_gsi_pos()
             return self.status()
         if cmd == "reload":
             self.reload_all()
@@ -1355,8 +1221,6 @@ class WinOverlay:
         self.root.configure(bg=self.cfg["theme"]["bg"])
         self.entry.configure(bg=self.cfg["theme"]["console_bg"], fg=self.cfg["theme"]["text"],
                              insertbackground=self.cfg["theme"]["accent"], font=self.f_sub)
-        self._start_gsi()
-        self._sync_gsi_pos()
 
     def reload_all(self):
         keep = (self.map_slug, self.gtype, self.side, self.page)
@@ -1485,9 +1349,8 @@ class WinOverlay:
 
     def _card_metrics(self, r):
         cache = getattr(self, "_card_cache", None)
-        dist_txt = self._distance_text(r)
         ckey = (r.get("id"), bool(self.images), self.panel_w, self.dpi,
-                round(float(getattr(self, "scale", 1.0)), 3), dist_txt)
+                round(float(getattr(self, "scale", 1.0)), 3))
         if cache is not None:
             hit = cache.get(ckey)
             if hit is not None:
@@ -1502,48 +1365,40 @@ class WinOverlay:
         title = self._fit_lines(title, self.f_card_title, cw, 3)
         title_lines = self._wrap_lines(title, self.f_card_title, cw)
         title_h = title_lines * (self._lh(self.f_card_title) + 1)
-        bits = []
-        if r.get("technique"):
-            bits.append(TECH_RU.get(r["technique"], r["technique"]))
-        if r.get("movement"):
-            bits.append(MOVE_RU.get(r["movement"], r["movement"]))
-        if r.get("precision"):
-            bits.append("точность: " + PREC_RU.get(r["precision"], r["precision"]))
-        if isinstance(r.get("airTime"), (int, float)) and r.get("airTime", 0) > 0:
-            bits.append(f"воздух {r['airTime']:g} с")
-        if r.get("youtube"):
-            bits.append("видео: youtu.be/" + r["youtube"])
-        if dist_txt:
-            bits.append(dist_txt)
-        meta = "  ·  ".join(bits)
+        guide = ncfg.lineup_guide_text(r)
         console = (r.get("console") or "").strip()
         if console and not console.startswith("setpos"):
             console = ""
-        desc = (r.get("description") or "").strip()
+        desc = ncfg.lineup_note(r)
         col_w = cw - thumb_w - 12 if use_img else cw
-        lh = self._lh(self.f_meta)
-        meta_h = self._wrap_lines(meta, self.f_meta, col_w) * lh if meta else 0
+        lh = self._lh(self.f_small)
         cons_lines = self._wrap_lines(console, self.f_mono, col_w - 16) if console else 0
         cons_h = cons_lines * self._lh(self.f_mono) + 14 if console else 0
-        overhead = (meta_h + 3 if meta else 0) + (cons_h + 5 if console else 0)
+        guide_text = guide
+        if guide and use_img:
+            room = max(1.0, thumb_h - (cons_h + 5 if console else 0))
+            max_lines = max(1, int(room // max(1.0, lh)))
+            guide_text = self._fit_lines(guide, self.f_small, col_w, max_lines)
+        guide_h = self._wrap_lines(guide_text, self.f_small, col_w) * lh if guide_text else 0
+        overhead = (guide_h + 4 if guide_text else 0) + (cons_h + 5 if console else 0)
         desc_h = 0
         desc_text = ""
         if desc:
-            desc_font = self.f_small
             if use_img:
-                room = max(1.0, thumb_h - overhead)
-                max_lines = max(1, int(room // max(1.0, self._lh(desc_font))))
+                room = thumb_h - overhead
+                max_lines = int(room // max(1.0, lh)) if room >= lh else 0
             else:
-                max_lines = 6
-            desc_text = self._fit_lines("▸ " + desc, desc_font, col_w, max_lines)
-            if desc_text:
-                desc_h = self._wrap_lines(desc_text, desc_font, col_w) * self._lh(desc_font)
+                max_lines = 5
+            if max_lines > 0:
+                desc_text = self._fit_lines("Заметка: " + desc, self.f_small, col_w, max_lines)
+                if desc_text:
+                    desc_h = self._wrap_lines(desc_text, self.f_small, col_w) * lh
         text_h = overhead + desc_h
         body_h = max(thumb_h if use_img else 0.0, text_h)
         h = 11 + 21 + 6 + title_h + 7 + body_h + 11
         m = {"height": h + 4, "use_img": use_img, "thumb_w": thumb_w, "thumb_h": thumb_h,
-             "title": title, "title_h": title_h, "meta": meta, "console": console,
-             "desc": desc_text, "col_w": col_w, "cw": cw, "pad": pad}
+             "title": title, "title_h": title_h, "guide": guide_text,
+             "console": console, "desc": desc_text, "col_w": col_w, "cw": cw, "pad": pad}
         if cache is not None:
             cache[ckey] = m
         return m
@@ -1939,9 +1794,9 @@ class WinOverlay:
             else:
                 col_x, col_w = body_x, m["cw"]
             ty = cyy
-            if m["meta"]:
-                self._text(col_x, ty, m["meta"], self.f_meta, th["muted"], width=col_w)
-                ty += self._wrap_lines(m["meta"], self.f_meta, col_w) * self._lh(self.f_meta) + 3
+            if m.get("guide"):
+                self._text(col_x, ty, m["guide"], self.f_small, "#e7d4e1", width=col_w)
+                ty += self._wrap_lines(m["guide"], self.f_small, col_w) * self._lh(self.f_small) + 4
             if m["console"]:
                 cons_lines = self._wrap_lines(m["console"], self.f_mono, col_w - 16)
                 ch = cons_lines * self._lh(self.f_mono) + 14
@@ -2086,12 +1941,6 @@ class WinOverlay:
 
     def quit(self):
         try:
-            if getattr(self, "_gsi", None) is not None:
-                self._gsi.stop()
-                self._gsi = None
-        except Exception:  # noqa: BLE001
-            pass
-        try:
             self._ipc = None
             if IS_WIN and getattr(self, "_hook", None):
                 _UnhookWindowsHookEx(self._hook)
@@ -2127,7 +1976,12 @@ def main() -> int:
         ov = WinOverlay()
         ov.run()
     except Exception:  # noqa: BLE001
-        _log_error("overlay-error.log", traceback.format_exc())
+        tb = traceback.format_exc()
+        _log_error("overlay-error.log", tb)
+        ncfg.show_fatal_error(
+            "CS2 Nade Sheet — оверлей не запустился",
+            "Подробности в файле overlay-error.log рядом с приложением.\n\n"
+            + tb.strip().splitlines()[-1][:300])
         raise
     return 0
 

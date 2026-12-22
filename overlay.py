@@ -37,7 +37,6 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 import nade_config as ncfg  # noqa: E402
-import gsi as gsimod  # noqa: E402
 
 DATA_PATH = os.environ.get("NADE_SHEET_DATA", os.path.join(BASE_DIR, "data", "lineups.json"))
 IMG_DIR = os.environ.get("NADE_SHEET_IMG", os.path.join(BASE_DIR, "data", "img"))
@@ -244,12 +243,6 @@ class NadeOverlay:
         self._title_text = "CS2 · ШПАРГАЛКА ПО РАСКИДКАМ"
         self._cli_monitor = monitor_index
         self.panel_side = "right"
-        self._gsi = None
-        self._gsi_state = None
-        self._gsi_pos = None
-        self._gsi_pos_key = None
-        self._gsi_error = ""
-        self._gsi_map_slug = ""
         self._custom_footer = ""
         self.font_scale = 1.0
         self.opacity = 0.88
@@ -590,23 +583,7 @@ class NadeOverlay:
                 if not all(tok in blob for tok in tokens):
                     continue
             out.append(r)
-        if (self._gsi_pos and self._gsi_map_slug == self.map_slug
-                and self.cfg.get("gsi", {}).get("sort_near")):
-            def _key(r):
-                d = gsimod.distance_units(r.get("setpos") or "", self._gsi_pos)
-                return (d is None, d if d is not None else 1e18)
-            out.sort(key=_key)
         return out
-
-    def _distance_text(self, r: dict) -> str:
-        g = self.cfg.get("gsi") or {}
-        if not g.get("show_distance"):
-            return ""
-        if not self._gsi_pos or self._gsi_map_slug != self.map_slug:
-            return ""
-        if r.get("map") != self.map_slug:
-            return ""
-        return gsimod.format_distance(r.get("setpos") or "", self._gsi_pos)
 
     # --------------------------------------------------------------- window
     def _build_window(self) -> None:
@@ -1077,98 +1054,6 @@ class NadeOverlay:
                 pass
         return True
 
-    # ------------------------------------------------------------------ GSI
-    def _gsi_status(self) -> dict:
-        st = self._gsi_state or {}
-        return {
-            "enabled": bool((self.cfg.get("gsi") or {}).get("enabled")),
-            "listening": bool(self._gsi is not None and self._gsi.httpd is not None),
-            "connected": bool(self._gsi is not None and self._gsi.connected()),
-            "error": self._gsi_error,
-            "mapRaw": st.get("map_raw", ""),
-            "mapSlug": st.get("map_slug", ""),
-            "team": st.get("team", ""),
-            "phase": st.get("phase", ""),
-            "hasPosition": bool(self._gsi_pos),
-        }
-
-    def _start_gsi(self) -> None:
-        if self._gsi is not None:
-            try:
-                self._gsi.stop()
-            except Exception:  # noqa: BLE001
-                pass
-            self._gsi = None
-        self._gsi_error = ""
-        g = self.cfg.get("gsi") or {}
-        if not g.get("enabled"):
-            return
-        srv = gsimod.GSIServer(port=int(g.get("port") or gsimod.DEFAULT_GSI_PORT),
-                               token=str(g.get("token") or ""),
-                               on_update=self._on_gsi_update)
-        ok, err = srv.start()
-        if ok:
-            self._gsi = srv
-            log(f"gsi listening 127.0.0.1:{srv.port}{srv.path}")
-        else:
-            self._gsi_error = err
-            log(f"gsi error: {err}")
-
-    def _on_gsi_update(self, state: dict) -> None:
-        # Вызывается из HTTP-потока GSI — переходим в главный цикл GTK.
-        try:
-            GLib.idle_add(self._apply_gsi_update, dict(state))
-        except Exception:  # noqa: BLE001
-            pass
-
-    def _sync_gsi_pos(self) -> None:
-        st = self._gsi_state or {}
-        self._gsi_map_slug = st.get("map_slug") or ""
-        self._gsi_pos = st.get("position") if self._gsi_map_slug == self.map_slug else None
-
-    def _apply_gsi_update(self, state: dict) -> bool:
-        self._gsi_state = dict(state)
-        g = self.cfg.get("gsi") or {}
-        self._sync_gsi_pos()
-        changed = False
-        if g.get("auto_map"):
-            slug = state.get("map_slug") or ""
-            if slug in {m["slug"] for m in self.maps} and slug != self.map_slug:
-                self.map_slug = slug
-                self._after_map_change()
-                changed = True
-        if g.get("auto_side"):
-            team = state.get("team") or ""
-            if team in ("t", "ct") and self.side != team:
-                self.side = team
-                if self.gtype != "all" and self._count(self.map_slug, self.side, self.gtype) == 0:
-                    self.gtype = "all"
-                self.page = 0
-                changed = True
-        pos = self._gsi_pos or {}
-        # Порог ~1.6 м (64 юнита): не перестраиваем карточки на каждый шаг игрока.
-        pos_key = (self._gsi_map_slug, round(float(pos.get("x", 0)) / 64.0),
-                   round(float(pos.get("y", 0)) / 64.0),
-                   round(float(pos.get("z", 0)) / 64.0)) if pos else None
-        pos_changed = pos_key != self._gsi_pos_key
-        self._gsi_pos_key = pos_key
-        if changed or (pos_changed and (g.get("show_distance") or g.get("sort_near"))):
-            if changed:
-                self._save_state()
-            if self.visible or changed:
-                self._validate_state()
-                self.partials = {}
-                self._tag_cache = {}
-                self.chrome = None
-                self.invalidate()
-                try:
-                    self.ensure_rebuilt()
-                    if self.visible:
-                        self._set_input_region(self._input_rects(), commit=True)
-                except Exception:  # noqa: BLE001
-                    pass
-        return False
-
     # ------------------------------------------------------------- commands
     def status(self) -> dict:
         self.ensure_rebuilt()
@@ -1196,7 +1081,6 @@ class NadeOverlay:
             "searchActive": self.search_active,
             "helpOpen": self.help_open,
             "panelSide": self.panel_side,
-            "gsi": self._gsi_status(),
             "version": ncfg.APP_VERSION,
             "customCount": sum(1 for r in self.lineups if r.get("custom")),
             "lineupsTotal": self.total,
@@ -1212,19 +1096,15 @@ class NadeOverlay:
 
         if self.search_active and cmd not in (
                 "status", "ping", "open_search", "close_search",
-                "toggle_search", "set_query", "clear_search", "set_favorite",
-                "gsi_reload"):
+                "toggle_search", "set_query", "clear_search", "set_favorite"):
             self._set_search_active(False)
         if self.help_open and cmd not in (
                 "status", "ping", "toggle_help", "open_help", "close_help",
-                "open_studio", "reload", "gsi_reload", "hide", "toggle"):
+                "open_studio", "reload", "hide", "toggle"):
             self.help_open = False
             self.invalidate()
 
         if cmd in ("status", "ping"):
-            return self.status()
-        if cmd == "gsi_reload":
-            self._start_gsi()
             return self.status()
         if cmd == "reload":
             old_show = self.cfg["layout"].get("show_images")
@@ -1239,8 +1119,6 @@ class NadeOverlay:
             self.imgstore = ImageStore(IMG_DIR)
             self._tag_cache = {}
             self.chrome = None
-            self._start_gsi()
-            self._sync_gsi_pos()
             self.invalidate()
             self._set_input_region(self._input_rects(), commit=True)
             return self.status()
@@ -1436,7 +1314,6 @@ class NadeOverlay:
         if self.gtype != "all" and self._count(self.map_slug, self.side, self.gtype) == 0:
             self.gtype = "all"
         self.page = 0
-        self._sync_gsi_pos()
 
     def _step_map(self, step: int) -> None:
         if not self.maps:
@@ -1873,64 +1750,57 @@ class NadeOverlay:
         use_img = self.images and self.imgstore.has(r["id"])
         col_w = content_w - THUMB_W - THUMB_GAP if use_img else content_w
 
-        # Строка параметров
-        bits = []
-        if r.get("technique"):
-            bits.append(technique_label(r["technique"]))
-        if r.get("movement"):
-            bits.append(movement_label(r["movement"]))
-        if r.get("precision"):
-            bits.append(f"точность: {precision_label(r['precision'])}")
-        air = r.get("airTime")
-        if isinstance(air, (int, float)) and air > 0:
-            bits.append(f"воздух {air:g} с")
-        if r.get("youtube"):
-            bits.append(f"видео: youtu.be/{r['youtube']}")
-        dist_txt = self._distance_text(r)
-        if dist_txt:
-            bits.append(dist_txt)
-        meta = "  ·  ".join(b for b in bits if b)
-        m_lay = None
-        mh = 0
-        if meta:
-            m_lay = self._layout(meta, FONT_META, width=col_w)
-            _mw, mh = self._pixel_size(m_lay)
+        # Пошаговая инструкция: откуда встать, куда навестись, как кинуть.
+        guide_txt = ncfg.lineup_guide_text(r)
+        guide_lay = self._layout(guide_txt, FONT_DESC, width=col_w) if guide_txt else None
+        gh = 0.0
+        if guide_lay is not None:
+            _gw, gh = self._pixel_size(guide_lay)
 
-        # Консоль
+        # Консоль (setpos/setang) — отдельной строкой, её удобно копировать.
         console = (r.get("console") or "").strip()
         c_lay = None
-        ch = 0
+        ch = 0.0
         if not (console and console.startswith("setpos")):
             console = ""
         if console:
-            c_lay = self._layout(console, FONT_CONSOLE, width=col_w - (16.0 if use_img else 20.0))
+            c_lay = self._layout(console, FONT_CONSOLE,
+                                 width=col_w - (16.0 if use_img else 20.0))
             _cw, ch = self._pixel_size(c_lay)
 
-        # Описание
-        desc = (r.get("description") or "").strip()
-        if desc and len(desc) > 320 and not use_img:
-            desc = desc[:317].rstrip() + "…"
+        # Заметка автора — только если это осмысленный текст, а не «$undefined».
+        note = ncfg.lineup_note(r)
+        if note and len(note) > 320 and not use_img:
+            note = note[:317].rstrip() + "…"
 
         if use_img:
             # Картинка-подсказка слева, текст в колонке справа.
             col_items = []
             yy = 0.0
-            if m_lay is not None:
-                col_items.append({"kind": "meta", "layout": m_lay, "y": yy, "h": float(mh)})
-                yy += mh + 4.0
+            guide_budget = THUMB_H
+            if c_lay is not None:
+                guide_budget -= ch + 12.0 + 5.0
+            if guide_txt:
+                g_lay = self._layout_clamped(guide_txt, FONT_DESC, col_w, guide_budget)
+                if g_lay is not None:
+                    _gw, gh2 = self._pixel_size(g_lay)
+                    col_items.append({"kind": "guide", "layout": g_lay, "y": yy,
+                                      "h": float(gh2)})
+                    yy += gh2 + 5.0
             if c_lay is not None:
                 box_h = ch + 12.0
                 col_items.append({"kind": "console", "layout": c_lay, "y": yy,
                                   "h": box_h, "box_h": box_h})
                 yy += box_h + 5.0
-            if desc:
+            if note:
                 avail = THUMB_H - yy
-                d_lay = self._layout_clamped("▸ " + desc, FONT_DESC, col_w, avail)
-                if d_lay is not None:
-                    _dw, dh = self._pixel_size(d_lay)
-                    col_items.append({"kind": "desc", "layout": d_lay, "y": yy,
-                                      "h": float(dh)})
-                    yy += dh
+                if avail > 12.0:
+                    d_lay = self._layout_clamped("Заметка: " + note, FONT_DESC, col_w, avail)
+                    if d_lay is not None:
+                        _dw, dh = self._pixel_size(d_lay)
+                        col_items.append({"kind": "desc", "layout": d_lay, "y": yy,
+                                          "h": float(dh)})
+                        yy += dh
             parts["thumb"] = {
                 "rid": r["id"], "w": THUMB_W, "h": THUMB_H,
                 "community": bool(r.get("community")),
@@ -1938,15 +1808,15 @@ class NadeOverlay:
             parts["col"] = {"x": THUMB_W + THUMB_GAP, "w": col_w, "items": col_items}
             h += 7.0 + max(THUMB_H, yy)
         else:
-            if m_lay is not None:
-                parts["meta"] = m_lay
-                h += 3.0 + mh
+            if guide_lay is not None:
+                parts["guide"] = guide_lay
+                h += 4.0 + gh
             if c_lay is not None:
                 parts["console"] = c_lay
                 parts["console_h"] = ch + 14.0
                 h += 7.0 + parts["console_h"]
-            if desc:
-                d_lay = self._layout("▸ " + desc, FONT_DESC, width=content_w)
+            if note:
+                d_lay = self._layout("Заметка: " + note, FONT_DESC, width=content_w)
                 parts["desc"] = d_lay
                 _dw, dh = self._pixel_size(d_lay)
                 h += 6.0 + dh
@@ -2535,7 +2405,9 @@ class NadeOverlay:
             col_x = cx + col["x"]
             for item in col["items"]:
                 iy = cy + item["y"]
-                if item["kind"] == "meta":
+                if item["kind"] == "guide":
+                    self._draw_layout(cr, item["layout"], col_x, iy, "#e7d4e1")
+                elif item["kind"] == "meta":
                     self._draw_layout(cr, item["layout"], col_x, iy, MUTED)
                 elif item["kind"] == "console":
                     rounded_rect(cr, col_x, iy, col["w"], item["h"], 6.0)
@@ -2549,6 +2421,11 @@ class NadeOverlay:
                 elif item["kind"] == "desc":
                     self._draw_layout(cr, item["layout"], col_x, iy, "#c9b1c3")
             return
+        if part.get("guide") is not None:
+            cy += 4.0
+            self._draw_layout(cr, part["guide"], cx, cy, "#e7d4e1")
+            _gw, gh = self._pixel_size(part["guide"])
+            cy += gh
         if part.get("meta") is not None:
             cy += 3.0
             self._draw_layout(cr, part["meta"], cx, cy, MUTED)
@@ -2629,12 +2506,6 @@ class NadeOverlay:
 
     def _cleanup(self) -> None:
         try:
-            if self._gsi is not None:
-                self._gsi.stop()
-                self._gsi = None
-        except Exception:  # noqa: BLE001
-            pass
-        try:
             if self.srv is not None:
                 if self.watch_id is not None:
                     GLib.source_remove(self.watch_id)
@@ -2663,7 +2534,6 @@ class NadeOverlay:
             probe.close()
 
         self._start_server()
-        self._start_gsi()
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, self._quit)
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, self._quit)
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGHUP, self._reload)

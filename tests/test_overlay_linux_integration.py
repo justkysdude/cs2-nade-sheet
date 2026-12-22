@@ -132,7 +132,7 @@ try:
     st = req({"cmd": "toggle_favorite", "arg": st.get("favIds", [None])[0] if st.get("favIds") else "nope"})
     st = req({"cmd": "status"})
     check("status still ok", st.get("ok") is True and st.get("panelSide") in ("left", "right")
-          and isinstance(st.get("gsi"), dict), str(st)[:300])
+          and "gsi" not in st, str(st)[:300])
     time.sleep(0.3)
     st = req({"cmd": "hide"})
     check("hide -> hidden", st.get("visible") is False)

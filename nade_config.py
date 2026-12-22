@@ -125,16 +125,6 @@ DEFAULT_UPDATER = {
     "public_key": "",
 }
 
-DEFAULT_GSI = {
-    "enabled": False,
-    "port": 32123,
-    "token": "",
-    "auto_map": True,
-    "auto_side": True,
-    "sort_near": False,
-    "show_distance": True,
-}
-
 DEFAULT_CONFIG = {
     "version": 1,
     "keybinds": DEFAULT_BINDS,
@@ -142,7 +132,6 @@ DEFAULT_CONFIG = {
     "layout": DEFAULT_LAYOUT,
     "texts": DEFAULT_TEXTS,
     "updater": DEFAULT_UPDATER,
-    "gsi": DEFAULT_GSI,
 }
 
 
@@ -160,6 +149,102 @@ def read_version() -> str:
 
 
 APP_VERSION = read_version()
+
+# ---- Человеческие подсказки к раскидкам (общие для Linux/Windows/Studio) ----
+TECH_ACTION = {
+    "left": "нажми ЛКМ",
+    "right": "нажми ПКМ",
+    "both": "нажми ЛКМ и ПКМ",
+    "left_jump": "прыгни и нажми ЛКМ",
+    "right_jump": "прыгни и нажми ПКМ",
+    "both_jump": "прыгни и нажми ЛКМ и ПКМ",
+    "jump": "прыгни",
+}
+MOVE_HOW = {
+    "stationary": "стоя на месте",
+    "crouched_stationary": "стоя в приседе",
+    "walking": "шагом",
+    "crouched_walking": "шагом в приседе",
+    "running": "бегом",
+}
+PREC_HOW = {
+    "loose": "точность не критична",
+    "precise": "нужен точный прицел",
+    "very_precise": "нужен очень точный прицел",
+}
+
+
+def lineup_throw(r: dict) -> str:
+    """«Стоя на месте: прыгни и нажми ЛКМ» — без английских терминов."""
+    move = MOVE_HOW.get(str(r.get("movement") or ""), "")
+    act = TECH_ACTION.get(str(r.get("technique") or ""), "")
+    if move and act:
+        return f"{move}: {act}"
+    return move or act
+
+
+def lineup_guide(r: dict) -> list[str]:
+    """Пошаговая инструкция: откуда встать, куда навестись и как кинуть.
+
+    Координаты setpos/setang остаются отдельной строкой в карточке — здесь
+    только понятный порядок действий, в том числе для раскидок без setpos.
+    """
+    src = str(r.get("titleFrom") or "").strip().rstrip(".")
+    dst = str(r.get("titleTo") or "").strip().rstrip(".")
+    has_pos = bool(r.get("hasSetpos") and str(r.get("setpos") or "").strip())
+    has_ang = bool(str(r.get("setang") or "").strip())
+    community = bool(r.get("community"))
+    steps: list[str] = []
+
+    if src:
+        if has_pos:
+            steps.append(f"Встань в точку «{src}» — setpos ниже.")
+        elif community:
+            steps.append(f"Встань в точку «{src}» — смотри превью и видео.")
+        else:
+            steps.append(f"Встань в точку «{src}» — как на фото справа.")
+    elif has_pos:
+        steps.append("Встань по координатам setpos ниже.")
+    else:
+        steps.append("Встань как на фото справа.")
+
+    if has_ang:
+        aim = "Наведи прицел по setang ниже — как на фото справа"
+    elif community:
+        aim = "Наведись так, как показано в видео"
+    else:
+        aim = "Наведи прицел как на фото справа"
+    prec = PREC_HOW.get(str(r.get("precision") or ""), "")
+    if prec:
+        aim += f" ({prec})"
+    steps.append(aim + ".")
+
+    throw = lineup_throw(r)
+    if throw:
+        steps.append(throw[:1].upper() + throw[1:] + ".")
+
+    if dst:
+        air = r.get("airTime")
+        tail = f" (полёт ~{air:g} с)" if isinstance(air, (int, float)) and air > 0 else ""
+        steps.append(f"Граната должна упасть в «{dst}»{tail}.")
+    return steps
+
+
+def lineup_guide_text(r: dict, numbered: bool = True) -> str:
+    steps = lineup_guide(r)
+    if numbered:
+        return "\n".join(f"{i}. {t}" for i, t in enumerate(steps, 1))
+    return "\n".join(steps)
+
+
+def lineup_note(r: dict) -> str:
+    """Описание автора, очищенное от мусора вроде «$undefined»."""
+    desc = " ".join(str(r.get("description") or "").split())
+    if desc.lower() in ("", "$undefined", "undefined", "null", "none", "-"):
+        return ""
+    if len(desc) < 4:
+        return ""
+    return desc
 
 
 def _deep_merge(base: dict, over: dict) -> dict:
@@ -231,27 +316,38 @@ def normalize_config(cfg: dict) -> dict:
         "channel": str(up.get("channel") or "stable").strip()[:40] or "stable",
         "public_key": str(up.get("public_key") or "").strip()[:200],
     }
-    # gsi (авторежим CS2)
-    gs = c.get("gsi") if isinstance(c.get("gsi"), dict) else {}
-    token = re.sub(r"[^A-Za-z0-9_-]", "", str(gs.get("token") or ""))[:64]
-    c["gsi"] = {
-        "enabled": bool(gs.get("enabled", False)),
-        "port": int(clamp(gs.get("port"), 1024, 65535, 32123)),
-        "token": token,
-        "auto_map": bool(gs.get("auto_map", True)),
-        "auto_side": bool(gs.get("auto_side", True)),
-        "sort_near": bool(gs.get("sort_near", False)),
-        "show_distance": bool(gs.get("show_distance", True)),
-    }
+    # Старые конфиги (<=2.1.x) содержали блок авторежима GSI — убираем его,
+    # чтобы в файле не оставалось мёртвых настроек и токена.
+    c.pop("gsi", None)
     c["version"] = 1
     return c
+
+
+def show_fatal_error(title: str, text: str) -> None:
+    """Показать ошибку запуска там, где нет консоли (Windows .exe/pythonw)."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, str(text)[:4000], str(title)[:120], 0x10)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def load_config() -> dict:
     raw = {}
     try:
         raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raw = {}
     except Exception:
+        # Битый JSON не должен молча стирать настройки: сохраняем копию рядом.
+        try:
+            bad = CONFIG_PATH.with_name(
+                CONFIG_PATH.name + ".bad-" + time.strftime("%Y%m%d-%H%M%S"))
+            shutil.copy2(CONFIG_PATH, bad)
+        except Exception:  # noqa: BLE001
+            pass
         raw = {}
     return normalize_config(raw)
 

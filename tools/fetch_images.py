@@ -28,7 +28,7 @@ import time
 import urllib.error
 import urllib.request
 
-from PIL import Image
+from PIL import Image, ImageFilter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_PATH = os.path.join(ROOT, "data", "lineups.json")
@@ -92,6 +92,10 @@ def save_jpg(im: Image.Image, width: int, quality: int, out_path: str) -> None:
     w, h = im.size
     nh = max(1, round(h * width / w))
     im = im.resize((width, nh), Image.Resampling.LANCZOS)
+    # Лёгкое повышение резкости: текст на сплит-кадре (позиции/прицел) читается
+    # заметно лучше после уменьшения из 1280x720.
+    if width >= 480:
+        im = im.filter(ImageFilter.UnsharpMask(radius=0.8, percent=45, threshold=3))
     os.makedirs(IMG_DIR, exist_ok=True)
     tmp = out_path + ".tmp"
     im.save(tmp, "JPEG", quality=quality, optimize=True, progressive=True)
@@ -127,7 +131,8 @@ def process(rec: dict, width: int, quality: int, force: bool) -> tuple[str, str]
         return rid, "no_asset"
     base = m.group(1)
     asset = base.rsplit("/", 1)[-1]
-    raw = raw_cached(f"thumb_{asset}.webp", [base + "/thumbnail.webp"], force)
+    raw = raw_cached(f"thumb_{asset}.webp",
+                     [base + "/thumbnail.webp", base + "/thumbnail_small.webp"], force)
     if not raw:
         return rid, "no_thumbnail"
     try:
@@ -141,8 +146,8 @@ def process(rec: dict, width: int, quality: int, force: bool) -> tuple[str, str]
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=20)
-    ap.add_argument("--width", type=int, default=420)
-    ap.add_argument("--quality", type=int, default=78)
+    ap.add_argument("--width", type=int, default=640)
+    ap.add_argument("--quality", type=int, default=88)
     ap.add_argument("--maps", default="")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--force", action="store_true")

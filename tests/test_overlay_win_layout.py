@@ -171,11 +171,13 @@ ov.images = True
 ov._img_path = lambda rid: type("P", (), {"is_file": lambda self: True})()
 m2 = ov._card_metrics(dict(r, id="x2"))
 desc_lines = ov._wrap_lines(m2["desc"], ov.f_small, m2["col_w"])
-overhead = (ov._wrap_lines(m2["meta"], ov.f_meta, m2["col_w"]) * 13 + 3
+overhead = (ov._wrap_lines(m2["guide"], ov.f_small, m2["col_w"]) * 12 + 4
             + (ov._wrap_lines(m2["console"], ov.f_mono, m2["col_w"] - 16) * 13 + 14 + 5))
+check("image card has step guide", bool(m2.get("guide")) and "Встань" in m2["guide"], m2.get("guide"))
 check("images on -> uses image column", m2["use_img"] and m2["title_h"] > 0 and m2["col_w"] < m2["cw"])
-check("long desc (image) truncated and fits under image height",
-      m2["desc"].endswith("…") and overhead + desc_lines * 12 <= m2["thumb_h"] + 0.01,
+check("long desc (image) truncated or hidden, fits under image height",
+      (not m2["desc"] or m2["desc"].endswith("…"))
+      and overhead + desc_lines * 12 <= m2["thumb_h"] + 0.01,
       f"lines={desc_lines} overhead={overhead} thumb={m2['thumb_h']}")
 
 # vk mapping

@@ -74,30 +74,16 @@ try:
     code, body = req("/api/custom/save", "POST", {})
     check("custom validation 400", code == 400, (code, body[:200]))
 
-    # --- v2.1: GSI API ---
-    code, body = req("/api/gsi/save", "POST", {"enabled": True, "port": 32124, "token": "",
-                                                "auto_map": True, "auto_side": True,
-                                                "sort_near": True, "show_distance": True})
-    gsi_st = json.loads(body).get("state", {}) if code == 200 else {}
-    gsi_cfg = gsi_st.get("config", {}).get("gsi", {})
-    check("save gsi 200 + token generated", code == 200 and gsi_cfg.get("enabled") is True
-          and gsi_cfg.get("port") == 32124 and len(gsi_cfg.get("token") or "") >= 16, (code, body[:300]))
-    tok_val = gsi_cfg.get("token", "")
-    check("state exposes gsi status/cfgPreview", isinstance(gsi_st.get("gsi"), dict)
-          and "CS2 Nade Sheet" in gsi_st["gsi"].get("cfgPreview", ""), str(gsi_st.get("gsi"))[:200])
+    # --- v2.2: авторежим GSI удалён полностью ---
+    code, body = req("/api/state")
+    st = json.loads(body) if code == 200 else {}
+    check("state has no gsi section", code == 200 and "gsi" not in st.get("config", {})
+          and "gsi" not in st, str(st.keys())[:200])
+    for path_ in ("/api/gsi/save", "/api/gsi/install", "/api/gsi/remove"):
+        code, body = req(path_, "POST", {})
+        check(f"{path_} removed (404)", code == 404, (code, body[:120]))
     code, body = req("/api/gsi/cfg")
-    check("GET /api/gsi/cfg returns config with token", code == 200 and "32124" in body
-          and tok_val and tok_val in body, (code, body[:200]))
-    cfg_dir = tmp / "cs2" / "game" / "csgo" / "cfg"
-    cfg_dir.mkdir(parents=True)
-    code, body = req("/api/gsi/install", "POST", {"cfg_dir": str(cfg_dir)})
-    check("install gsi cfg 200 + file written", code == 200 and (cfg_dir / "gamestate_integration_nade_sheet.cfg").is_file(),
-          (code, body[:300]))
-    code, body = req("/api/gsi/install", "POST", {"cfg_dir": str(tmp / "no-such-dir")})
-    check("install gsi into missing dir 400", code == 400, (code, body[:200]))
-    code, body = req("/api/gsi/remove", "POST", {"cfg_dir": str(cfg_dir)})
-    check("remove gsi cfg 200 + file removed", code == 200 and not (cfg_dir / "gamestate_integration_nade_sheet.cfg").exists(),
-          (code, body[:300]))
+    check("GET /api/gsi/cfg removed (404)", code == 404, (code, body[:120]))
 
     # --- v2.1: appearance monitor/side ---
     code, body = req("/api/appearance", "POST", {"layout": {"side": "left", "monitor": 2}})
