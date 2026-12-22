@@ -817,7 +817,9 @@ def main(argv: list[str] | None = None) -> int:
             if args.port == 0:
                 break
     if httpd is None:
-        print(f"Не удалось занять порт: {last_err}", file=sys.stderr)
+        msg = f"Не удалось занять порт: {last_err}"
+        print(msg, file=sys.stderr)
+        ncfg.show_fatal_error("CS2 Nade Sheet — Studio", msg)
         return 1
     httpd.daemon_threads = True
     httpd._nade_stop = False

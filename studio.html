@@ -265,7 +265,7 @@ footer.foot{max-width:1280px;margin:0 auto;padding:0 22px 26px;color:var(--dim);
       <div>
         <div class="card">
           <h2 id="customFormTitle">Добавить свою раскидку</h2>
-          <p class="sub">Раскидка появится в оверлее на выбранной карте и сохранится в <code>data/custom_lineups.json</code>. Картинка-подсказка — по желанию (JPG/PNG/WebP, до 15 МБ); она показывается слева от текста, как у официальных раскидок.</p>
+          <p class="sub">Раскидка появится в оверлее на выбранной карте и сохранится в <code>data/custom_lineups.json</code>. Шаги 1–4 («куда встать», «куда навестись», «как кинуть», «куда упадёт») соберутся автоматически из полей ниже. Картинка-подсказка — по желанию (JPG/PNG/WebP, до 15 МБ); она показывается слева от текста, как у официальных раскидок.</p>
           <input type="hidden" id="cId">
           <div class="frow3">
             <div class="field"><label class="f">Карта *</label><input type="text" id="cMap" list="mapsDatalist" placeholder="mirage" autocomplete="off"><datalist id="mapsDatalist"></datalist></div>
@@ -282,9 +282,9 @@ footer.foot{max-width:1280px;margin:0 auto;padding:0 22px 26px;color:var(--dim);
               <option value="left_jump">Прыжок + ЛКМ</option><option value="right_jump">Прыжок + ПКМ</option>
               <option value="both_jump">Прыжок + ЛКМ+ПКМ</option><option value="jump">Прыжок</option></select></div>
             <div class="field"><label class="f">Движение</label><select id="cMove">
-              <option value="stationary">стоя</option><option value="crouched_stationary">стоя в приседе</option>
+              <option value="stationary">стоя</option><option value="crouched_stationary">из приседа</option>
               <option value="walking">шагом</option><option value="crouched_walking">шагом в приседе</option>
-              <option value="running">бегом</option></select></div>
+              <option value="running">на бегу</option></select></div>
             <div class="field"><label class="f">Точность</label><select id="cPrec">
               <option value="precise">точно</option><option value="loose">свободно</option><option value="very_precise">очень точно</option></select></div>
           </div>

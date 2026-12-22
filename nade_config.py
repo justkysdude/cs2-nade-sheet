@@ -154,15 +154,15 @@ APP_VERSION = read_version()
 TECH_ACTION = {
     "left": "нажми ЛКМ",
     "right": "нажми ПКМ",
-    "both": "нажми ЛКМ и ПКМ",
+    "both": "нажми ЛКМ+ПКМ",
     "left_jump": "прыгни и нажми ЛКМ",
     "right_jump": "прыгни и нажми ПКМ",
-    "both_jump": "прыгни и нажми ЛКМ и ПКМ",
+    "both_jump": "прыгни и нажми ЛКМ+ПКМ",
     "jump": "прыгни",
 }
 MOVE_HOW = {
     "stationary": "стоя на месте",
-    "crouched_stationary": "стоя в приседе",
+    "crouched_stationary": "из приседа",
     "walking": "шагом",
     "crouched_walking": "шагом в приседе",
     "running": "бегом",
@@ -198,7 +198,7 @@ def lineup_guide(r: dict) -> list[str]:
 
     if src:
         if has_pos:
-            steps.append(f"Встань в точку «{src}» — setpos ниже.")
+            steps.append(f"Встань в точку «{src}» — setpos ниже или как на фото справа.")
         elif community:
             steps.append(f"Встань в точку «{src}» — смотри превью и видео.")
         else:

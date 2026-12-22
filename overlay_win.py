@@ -1965,7 +1965,9 @@ def main() -> int:
         print("overlay_win.py — версия для Windows. На Linux запусти overlay.py.", file=sys.stderr)
         return 2
     if tk is None:
-        print("Не найден tkinter (установи Python для Windows с официального сайта).", file=sys.stderr)
+        msg = "Не найден tkinter (установи Python для Windows с официального сайта)."
+        print(msg, file=sys.stderr)
+        ncfg.show_fatal_error("CS2 Nade Sheet — оверлей", msg)
         return 2
     try:
         # Защита от второго экземпляра: если оверлей уже запущен, не запускаем
