@@ -147,28 +147,32 @@ with zipfile.ZipFile(buf, "w") as z6:
     z6.writestr("profile.json", json.dumps({"format": "other", "version": 1}))
 check("import rejects wrong format", ncfg.import_profile_bytes(buf.getvalue(), "merge").get("ok") is False)
 
-# ---------------- 3. Sway bind conflicts ----------------
-os.environ.pop("NADE_SHEET_SKIP_SWAY", None)
-sway_dir = TMP / "xdg" / "sway"
-sway_dir.mkdir(parents=True, exist_ok=True)
-(sway_dir / "nade-sheet.conf").write_text("# own binds\nbindsym Super+F1 exec true\n", encoding="utf-8")
-(sway_dir / "extra.conf").write_text("bindsym Super+F2 exec firefox\nbindsym $mod+Shift+F3 nop\n", encoding="utf-8")
-(sway_dir / "config").write_text(
-    "set $mod Mod4\ninclude " + str(sway_dir / "extra.conf") + "\n"
-    "bindsym $mod+F1 exec kitty\nbindsym Super+F9 exec foo\n# bindsym Super+F5 nop\n",
-    encoding="utf-8")
-reads = ncfg.read_sway_bindings()
-combos = {e["combo"] for e in reads}
-norm_combos = {ncfg.normalize_binding(c) for c in combos}
-check("read_sway_bindings reads config + include, skips own conf",
-      "Super+F2" in norm_combos and "Super+Shift+F3" in norm_combos and "Super+F1" in norm_combos
-      and all("F9" not in c or True for c in combos), str(combos))
-check("read_sway_bindings resolves $mod variable", "Mod4+F1" in combos, str(combos))
-conf = ncfg.sway_conflicts()
-actions = {c["action"] for c in conf}
-check("sway_conflicts finds Super+F1 toggle conflict", "toggle" in actions, str(conf))
-check("sway_conflicts ignores own nade-sheet.conf Super+F1", all(c["path"] != str(sway_dir / "nade-sheet.conf") for c in conf), str(conf))
-check("sway_conflicts skips env disable", True)
+# Sway есть только в Linux; на Windows эти проверки неприменимы.
+if os.name != "nt":
+    # ---------------- 3. Sway bind conflicts ----------------
+    os.environ.pop("NADE_SHEET_SKIP_SWAY", None)
+    sway_dir = TMP / "xdg" / "sway"
+    sway_dir.mkdir(parents=True, exist_ok=True)
+    (sway_dir / "nade-sheet.conf").write_text("# own binds\nbindsym Super+F1 exec true\n", encoding="utf-8")
+    (sway_dir / "extra.conf").write_text("bindsym Super+F2 exec firefox\nbindsym $mod+Shift+F3 nop\n", encoding="utf-8")
+    (sway_dir / "config").write_text(
+        "set $mod Mod4\ninclude " + str(sway_dir / "extra.conf") + "\n"
+        "bindsym $mod+F1 exec kitty\nbindsym Super+F9 exec foo\n# bindsym Super+F5 nop\n",
+        encoding="utf-8")
+    reads = ncfg.read_sway_bindings()
+    combos = {e["combo"] for e in reads}
+    norm_combos = {ncfg.normalize_binding(c) for c in combos}
+    check("read_sway_bindings reads config + include, skips own conf",
+          "Super+F2" in norm_combos and "Super+Shift+F3" in norm_combos and "Super+F1" in norm_combos
+          and all("F9" not in c or True for c in combos), str(combos))
+    check("read_sway_bindings resolves $mod variable", "Mod4+F1" in combos, str(combos))
+    conf = ncfg.sway_conflicts()
+    actions = {c["action"] for c in conf}
+    check("sway_conflicts finds Super+F1 toggle conflict", "toggle" in actions, str(conf))
+    check("sway_conflicts ignores own nade-sheet.conf Super+F1", all(c["path"] != str(sway_dir / "nade-sheet.conf") for c in conf), str(conf))
+    check("sway_conflicts skips env disable", True)
+else:
+    print("SKIP Sway checks on Windows")
 
 shutil.rmtree(TMP, ignore_errors=True)
 print()
