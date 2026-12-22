@@ -7,6 +7,11 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception:  # noqa: BLE001
+    pass
+
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 TMP = Path(tempfile.mkdtemp(prefix="nade-profile-"))
@@ -47,7 +52,7 @@ check("guide has no stand/aim/landing filler",
       not any(w in steps[0] for w in ("Встань", "setang", "упасть", "прицел")), steps)
 check("guide text is not numbered", ncfg.lineup_guide_text(r) == steps[0],
       ncfg.lineup_guide_text(r))
-check("stationary guide uses 'с места'",
+check("stationary guide uses 'from stand' wording",
       ncfg.lineup_guide_text({"movement": "stationary", "technique": "left"})
       == "С места: нажми ЛКМ.")
 check("guide empty without data", ncfg.lineup_guide({}) == [])
