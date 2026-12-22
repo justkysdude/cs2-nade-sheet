@@ -1750,7 +1750,7 @@ class NadeOverlay:
         use_img = self.images and self.imgstore.has(r["id"])
         col_w = content_w - THUMB_W - THUMB_GAP if use_img else content_w
 
-        # Пошаговая инструкция: откуда встать, куда навестись, как кинуть.
+        # Короткая подсказка только про бросок: движение + кнопка/прыжок.
         guide_txt = ncfg.lineup_guide_text(r)
         guide_lay = self._layout(guide_txt, FONT_DESC, width=col_w) if guide_txt else None
         gh = 0.0
