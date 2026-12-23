@@ -1143,7 +1143,17 @@ def main(argv: list[str] | None = None, watch=None) -> int:
     # После обновления папка и .exe перезапускаются сами: метка хранит токен
     # и порт прошлой сессии, чтобы открытая вкладка просто перезагрузилась.
     restart = updater.take_restart_marker(ncfg.BASE_DIR)
-    token = args.token or str(restart.get("token") or "") or secrets.token_urlsafe(24)
+    # Обновление могло поставить и прошлая версия (2.10.2 и раньше): метки
+    # перезапуска она не оставляла, но сохранила свою ссылку сессии — берём
+    # её токен и порт, чтобы открытая вкладка не просила новый.
+    legacy_port, legacy_token = (0, "")
+    if not restart:
+        try:
+            legacy_port, legacy_token = updater.previous_session_url(ncfg.BASE_DIR)
+        except Exception:  # noqa: BLE001
+            legacy_port, legacy_token = (0, "")
+    token = (args.token or str(restart.get("token") or "") or legacy_token
+             or secrets.token_urlsafe(24))
     if args.print_token:
         print(token)
         return 0
@@ -1153,6 +1163,8 @@ def main(argv: list[str] | None = None, watch=None) -> int:
     ports = [args.port] + [p for p in range(args.port + 1, args.port + 20) if p > 0]
     if restart.get("port"):
         ports = [int(restart["port"])] + [p for p in ports if p != int(restart["port"])]
+    elif legacy_port:
+        ports = [legacy_port] + [p for p in ports if p != legacy_port]
     for port in ports:
         try:
             httpd = StudioHTTPServer(("127.0.0.1", port), Handler)
@@ -1189,7 +1201,7 @@ def main(argv: list[str] | None = None, watch=None) -> int:
         pass
     if args.browser:
         open_browser = True
-    if restart:
+    if restart or legacy_token:
         # Это перезапуск после обновления: вкладка уже открыта и перезагрузится
         # сама, второй браузер не нужен.
         open_browser = False

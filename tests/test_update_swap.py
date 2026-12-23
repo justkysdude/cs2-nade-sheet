@@ -6,6 +6,7 @@
 """
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -130,6 +131,89 @@ check("cleanup removes old update leftovers",
       str(old_upd.resolve()) in removed and str(old_old.resolve()) in removed, removed)
 check("cleanup leaves a fresh update folder", fresh.is_dir(), "")
 check("cleanup explains what it removed", all(isinstance(x, str) for x in removed), removed)
+
+# ------------------------------------------- переход с 2.10.2 (без метки)
+# Прошлая версия метку не писала, но оставила ссылку сессии. Новая Studio
+# должна подняться на том же порту и с тем же токеном — вкладка перезагрузится.
+legacy = tmp / "legacy"
+(legacy / "data").mkdir(parents=True)
+(legacy / "VERSION").write_text("2.10.3\n", encoding="utf-8")
+
+
+def legacy_state(**kw):
+    info = {"updatedAt": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "toVersion": "2.10.3"}
+    info.update(kw)
+    updater.write_update_state(legacy, info)
+    (legacy / "data" / "studio-url.txt").write_text(
+        "http://127.0.0.1:8807/?token=old-token\n", encoding="utf-8")
+
+
+legacy_state()
+check("old update gives back its port and token",
+      updater.previous_session_url(legacy) == (8807, "old-token"),
+      updater.previous_session_url(legacy))
+updater.finalize_update_state(legacy)
+check("applied update is not treated as fresh",
+      updater.read_update_state(legacy).get("appliedAt")
+      and updater.previous_session_url(legacy) == (0, ""),
+      updater.read_update_state(legacy))
+legacy_state(updatedAt=time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - 7200)))
+check("old update from two hours ago does not hijack the port",
+      updater.previous_session_url(legacy) == (0, ""), "")
+legacy_state(toVersion="2.10.2")
+check("old update for another version is ignored",
+      updater.previous_session_url(legacy) == (0, ""), "")
+legacy_state()
+(legacy / "data" / "studio-url.txt").write_text("http://example.com:8807/?token=x\n", encoding="utf-8")
+check("foreign link is ignored", updater.previous_session_url(legacy) == (0, ""), "")
+legacy_state()
+(legacy / "data" / "studio-url.txt").write_text("http://127.0.0.1:8807/\n", encoding="utf-8")
+check("link without a token is ignored", updater.previous_session_url(legacy) == (0, ""), "")
+
+# Живой запуск: Studio сама поднимается на порту прошлой версии.
+legacy_state()
+(legacy / "data" / "lineups.json").write_text('{"lineups": []}\n', encoding="utf-8")
+env = dict(os.environ, NADE_SHEET_HOME=str(legacy), NADE_SHEET_DATA_DIR=str(legacy / "data"),
+           NADE_SHEET_DATA=str(legacy / "data" / "lineups.json"),
+           NADE_SHEET_CONFIG=str(legacy / "data" / "config.json"),
+           NADE_SHEET_FAV=str(legacy / "data" / "favorites.json"),
+           NADE_SHEET_CUSTOM=str(legacy / "data" / "custom_lineups.json"),
+           NADE_SHEET_IMG=str(legacy / "data" / "img"),
+           NADE_SHEET_SKIP_SWAY="1", NADE_SHEET_DEV="0",
+           NADE_SHEET_NO_AUTOCHECK="1", NADE_SHEET_NO_DIALOG="1",
+           TEMP=str(tmp), TMP=str(tmp))
+env.pop("XDG_RUNTIME_DIR", None)
+proc = subprocess.Popen([sys.executable, str(REPO / "nade_sheet_app.py"), "--headless",
+                         "--port", "8807"], cwd=str(REPO), env=env,
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+url_line = ""
+state_after = {}
+deadline = time.time() + 20
+try:
+    while time.time() < deadline:
+        line = proc.stdout.readline()
+        if not line:
+            break
+        if line.startswith("STUDIO_URL="):
+            url_line = line.strip().split("=", 1)[1]
+            break
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        state_after = updater.read_update_state(legacy)
+        if state_after.get("appliedAt"):
+            break
+        time.sleep(0.2)
+finally:
+    proc.terminate()
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+check("updated app reuses the old port and token",
+      url_line == "http://127.0.0.1:8807/?token=old-token", url_line)
+check("updated app marks the update applied",
+      bool(state_after.get("appliedAt")), state_after)
 
 print()
 print("RESULT:", "ALL PASS" if not fails else f"FAILED: {fails}")

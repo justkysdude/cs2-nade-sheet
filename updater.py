@@ -669,10 +669,12 @@ def finalize_update_state(base: str | Path | None = None) -> dict:
     """Отметить, что отложенное обновление применилось (запустилась новая версия)."""
     root = Path(base or BASE_DIR)
     info = read_update_state(root)
-    if not info.get("pending"):
+    if not info or info.get("appliedAt") or info.get("rolledBackAt"):
         return info
     running = _read_version_dir(root)
     if info.get("toVersion") and running and running != info.get("toVersion"):
+        return info
+    if not info.get("pending") and not info.get("toVersion"):
         return info
     info = dict(info)
     info["pending"] = False
@@ -812,6 +814,49 @@ def take_restart_marker(base: str | Path, max_age: float = 600.0) -> dict:
     except OSError:
         pass
     return info
+
+
+def previous_session_url(base: str | Path | None = None,
+                         max_age: float = 900.0) -> tuple[int, str]:
+    """Порт и токен сессии, которую только что заменило обновление старой версии.
+
+    Метку перезапуска пишет 2.10.3 и новее. Если обновление ставила прошлая
+    версия (2.10.2 и раньше), метки нет — но она оставила в update_state.json
+    toVersion и updatedAt, а в data/studio-url.txt — свою ссылку. Берём из неё
+    порт и токен: открытая вкладка просто перезагрузится, вместо «токен
+    неверный» и второго окна браузера.
+    """
+    root = Path(base or BASE_DIR)
+    info = read_update_state(root)
+    if not info or info.get("appliedAt"):
+        return 0, ""
+    current = _read_version_dir(root)
+    if not current or str(info.get("toVersion") or "") != current:
+        return 0, ""
+    try:
+        updated = time.mktime(time.strptime(str(info.get("updatedAt") or ""),
+                                            "%Y-%m-%dT%H:%M:%S"))
+    except (TypeError, ValueError):
+        return 0, ""
+    age = time.time() - updated
+    if age < 0 or age > max_age:
+        return 0, ""
+    link = root / "data" / "studio-url.txt"
+    try:
+        url = link.read_text(encoding="utf-8").splitlines()[0].strip()
+    except (OSError, IndexError):
+        return 0, ""
+    if not url.startswith("http://127.0.0.1:"):
+        return 0, ""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = int(parts.port or 0)
+        token = urllib.parse.parse_qs(parts.query).get("token", [""])[0]
+    except (TypeError, ValueError):
+        return 0, ""
+    if not (0 < port < 65536) or not token:
+        return 0, ""
+    return port, token
 
 
 def perform_rollback_deferred(backup_dir: str | Path, target_dir: str | Path,
