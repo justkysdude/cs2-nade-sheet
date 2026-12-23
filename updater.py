@@ -49,6 +49,7 @@ USER_FILES = {
     "data/favorites.json",
     "data/custom_lineups.json",
     "data/update_state.json",
+    "data/session-restart.json",
 }
 # Что не трогаем при обновлении и не тащим в резервную копию.
 USER_PREFIXES = ("data/img/custom_", "data/backups/")
@@ -664,6 +665,22 @@ def read_update_state(base: str | Path | None = None) -> dict:
         return {}
 
 
+def finalize_update_state(base: str | Path | None = None) -> dict:
+    """Отметить, что отложенное обновление применилось (запустилась новая версия)."""
+    root = Path(base or BASE_DIR)
+    info = read_update_state(root)
+    if not info.get("pending"):
+        return info
+    running = _read_version_dir(root)
+    if info.get("toVersion") and running and running != info.get("toVersion"):
+        return info
+    info = dict(info)
+    info["pending"] = False
+    info["appliedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    write_update_state(root, info)
+    return info
+
+
 def _write_restart_helper(target: Path, restart_cmd: list[str] | None,
                           wait_pid: int | None) -> Path | None:
     if not restart_cmd:
@@ -698,19 +715,107 @@ def _write_restart_helper(target: Path, restart_cmd: list[str] | None,
     return path
 
 
+def _bat_encoding() -> str:
+    """Кодировка .cmd: cmd.exe читает bat в OEM-кодировке системы (cp866 и т.п.).
+
+    Пути с русскими буквами (C:\\Users\\Иван\\...) иначе превращаются в мусор
+    и командный файл не находит папку.
+    """
+    if os.name == "nt":
+        try:
+            import ctypes
+            cp = int(ctypes.windll.kernel32.GetOEMCP())
+            if cp:
+                return f"cp{cp}"
+        except Exception:  # noqa: BLE001
+            pass
+    return "utf-8"
+
+
+def _write_bat(path: Path, lines: list[str]) -> None:
+    text = "\r\n".join(lines) + "\r\n"
+    enc = _bat_encoding()
+    try:
+        data = text.encode(enc)
+    except (UnicodeEncodeError, LookupError):
+        data = text.encode(enc if enc != "utf-8" else "cp866", errors="replace")
+    with open(path, "wb") as fh:
+        fh.write(data)
+
+
 def _spawn_detached(cmd: list[str]) -> None:
     if os.name == "nt":
-        subprocess.Popen(cmd, close_fds=True,
-                         creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-                         | getattr(subprocess, "DETACHED_PROCESS", 0))
+        # CREATE_NO_WINDOW: у служебного cmd.exe есть консоль, но она скрыта.
+        # DETACHED_PROCESS консоль не даёт, и дочерние tasklist/find создавали
+        # себе видимое чёрное окно посреди игры.
+        flags = (getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                 | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+        subprocess.Popen(cmd, close_fds=True, creationflags=flags,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
     else:
         subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
 
 
+# ------------------------------------------------------- перезапуск сессии
+RESTART_MARKER = "session-restart.json"
+UPDATE_TMP_PREFIX = ".nade-sheet-update-"
+OLD_DIR_PREFIX = ".nade-sheet-old-"
+
+
+def write_restart_marker(base: str | Path, token: str, port: int) -> Path | None:
+    """Пароль и порт для перезапуска: новая Studio поднимется по старой ссылке.
+
+    Иначе после обновления вкладка в браузере перезагружалась бы на старый
+    токен и получала 403 — приходилось искать новую вкладку.
+    """
+    p = Path(base) / "data" / RESTART_MARKER
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"token": str(token or ""), "port": int(port),
+                                 "createdAt": time.time()}, ensure_ascii=False),
+                     encoding="utf-8")
+        return p
+    except OSError:
+        return None
+
+
+def read_restart_marker(base: str | Path, max_age: float = 600.0) -> dict:
+    p = Path(base) / "data" / RESTART_MARKER
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    tok = str(raw.get("token") or "").strip()
+    port = raw.get("port")
+    if not tok or not isinstance(port, int) or not (0 < port < 65536):
+        return {}
+    try:
+        age = time.time() - float(raw.get("createdAt") or 0)
+    except (TypeError, ValueError):
+        return {}
+    if age < 0 or age > max_age:
+        return {}
+    return {"token": tok, "port": port, "age": age}
+
+
+def take_restart_marker(base: str | Path, max_age: float = 600.0) -> dict:
+    """Прочитать и удалить метку перезапуска (одноразовая)."""
+    info = read_restart_marker(base, max_age=max_age)
+    try:
+        (Path(base) / "data" / RESTART_MARKER).unlink()
+    except OSError:
+        pass
+    return info
+
+
 def perform_rollback_deferred(backup_dir: str | Path, target_dir: str | Path,
                               exe_name: str = "CS2NadeSheet.exe",
-                              wait_pid: int | None = None) -> dict:
+                              wait_pid: int | None = None,
+                              restart_token: str = "", restart_port: int = 0) -> dict:
     """Откат к резервной копии после выхода .exe (Windows-сборка).
 
     Содержимое копии копируется поверх установки после закрытия приложения:
@@ -735,6 +840,8 @@ def perform_rollback_deferred(backup_dir: str | Path, target_dir: str | Path,
         "rollback": True,
     }
     write_update_state(target, info)
+    if restart_token:
+        write_restart_marker(target, restart_token, restart_port)
     _spawn_detached(["cmd.exe", "/c", str(helper)])
     return {"ok": True, "updated": True, "pending": True, "rollback": True,
             "fromVersion": old_version, "toVersion": info["toVersion"],
@@ -813,18 +920,20 @@ def _write_apply_helper(target: Path, stage: Path, exe_name: str,
         'set "TARGET=%~dp0..\\.."',
         'set "LOG=%~dp0apply.log"',
         "echo [%DATE% %TIME%] update %STAGE% -> %TARGET%>> \"%LOG%\"",
-        ":wait",
     ]
     if wait_pid:
+        # Ждём именно процесс: tasklist | find "PID" находил цифры ещё и в
+        # колонке памяти и мог ждать вечно (окно обновления висело навсегда).
         lines += [
-            f'tasklist /FI "PID eq {int(wait_pid)}" 2>nul | find "{int(wait_pid)}" >nul',
-            "if not errorlevel 1 (",
-            "  timeout /t 1 /nobreak >nul",
-            "  goto wait",
-            ")",
+            ":waitpid",
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command "
+            f'"try {{ [void][System.Diagnostics.Process]::GetProcessById({int(wait_pid)}).WaitForExit(180000) }}'
+            ' catch { }" <nul >nul 2>&1',
+            "goto waitimg",
         ]
     else:
         lines += [
+            ":wait",
             f'tasklist /FI "IMAGENAME eq {exe_name}" 2>nul | find /I "{exe_name}" >nul',
             "if not errorlevel 1 (",
             "  timeout /t 1 /nobreak >nul",
@@ -844,7 +953,7 @@ def _write_apply_helper(target: Path, stage: Path, exe_name: str,
         ":copy",
         'robocopy "%STAGE%" "%TARGET%" /E /IS /IT /NFL /NDL /NJH /NJS /NP /R:3 /W:1'
         ' /XF config.json favorites.json custom_lineups.json update_state.json'
-        ' studio-url.txt update-cache.json custom_*'
+        ' session-restart.json studio-url.txt update-cache.json custom_*'
         ' >> "%LOG%" 2>&1',
         "echo [%DATE% %TIME%] robocopy=%ERRORLEVEL%>> \"%LOG%\"",
         'del /q "%TARGET%\\CS2NadeSheetStudio.exe" 2>nul',
@@ -856,7 +965,216 @@ def _write_apply_helper(target: Path, stage: Path, exe_name: str,
         f'start "" "%TARGET%\\{exe_name}"',
         '(goto) 2>nul & del "%~f0"',
     ]
-    path.write_text("\r\n".join(lines) + "\r\n", encoding="ascii")
+    _write_bat(path, lines)
+    return path
+
+
+def _backup_path_for(target: Path, root: str | Path | None) -> Path:
+    """Куда уедет старая папка: рядом с приложением или в выбранную папку."""
+    base = Path(str(root)).expanduser() if str(root or "").strip() else target.parent
+    base = base.resolve()
+    base.mkdir(parents=True, exist_ok=True)
+    ver = _read_version_dir(target) or "old"
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    dest = base / f"{target.name}.backup-{ver}-{stamp}-before-update"
+    n = 1
+    while dest.exists():
+        n += 1
+        dest = base / f"{target.name}.backup-{ver}-{stamp}-before-update-{n}"
+    return dest
+
+
+def _copy_user_data(target: Path, dest: Path) -> list[str]:
+    """Настройки, избранное, свои раскидки и фото — в новую папку."""
+    copied: list[str] = []
+    for rel in sorted(USER_FILES):
+        if rel.endswith(RESTART_MARKER):
+            continue
+        src = target / rel
+        if not src.is_file():
+            continue
+        out = dest / rel
+        out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, out)
+        copied.append(rel)
+    img = target / "data" / "img"
+    if img.is_dir():
+        for p in sorted(img.iterdir()):
+            if p.is_file() and p.name.startswith("custom_"):
+                (dest / "data" / "img").mkdir(parents=True, exist_ok=True)
+                shutil.copy2(p, dest / "data" / "img" / p.name)
+                copied.append("data/img/" + p.name)
+    extra = target / "data" / "backups"
+    if extra.is_dir():
+        shutil.copytree(extra, dest / "data" / "backups", dirs_exist_ok=True, symlinks=True)
+        copied.append("data/backups")
+    return copied
+
+
+def prepare_swap_dir(stage: str | Path, target: str | Path) -> Path:
+    """Новая папка приложения рядом со старой, с настройками пользователя.
+
+    Обновление на Windows не копирует файлы поверх работающей установки:
+    готовится соседняя папка, а помощник после выхода .exe меняет папки
+    местами. Так старая версия остаётся целой копией, а из новой не торчат
+    файлы прошлых версий.
+    """
+    stage = Path(stage).resolve()
+    target = Path(target).resolve()
+    if not (stage / "nade_sheet_app.py").is_file():
+        raise ValueError("stage не содержит приложения")
+    parent = target.parent
+    dest = parent / (UPDATE_TMP_PREFIX + target.name + "-" + time.strftime("%Y%m%d-%H%M%S"))
+    if dest.exists():
+        shutil.rmtree(dest, ignore_errors=True)
+    shutil.copytree(stage, dest, symlinks=True)
+    _copy_user_data(target, dest)
+    # Служебная папка обновлений не должна попасть в новую версию.
+    shutil.rmtree(dest / "data" / "updater", ignore_errors=True)
+    return dest
+
+
+def _cleanup_stale(parent: Path, prefix: str, min_age: float = 3600.0) -> list[str]:
+    removed: list[str] = []
+    try:
+        items = list(parent.iterdir())
+    except OSError:
+        return removed
+    for p in items:
+        if not p.is_dir() or not p.name.startswith(prefix):
+            continue
+        try:
+            if time.time() - p.stat().st_mtime < min_age:
+                continue
+        except OSError:
+            continue
+        shutil.rmtree(p, ignore_errors=True)
+        removed.append(str(p))
+    return removed
+
+
+def cleanup_update_leftovers(target_dir: str | Path | None = None,
+                             extra: str | Path | None = None,
+                             min_age: float = 3600.0) -> list[str]:
+    """Убирает недоделанные папки обновлений (старше часа, чтобы не мешать идущему)."""
+    target = Path(target_dir or BASE_DIR).resolve()
+    roots = {target.parent}
+    if str(extra or "").strip():
+        try:
+            roots.add(Path(str(extra)).expanduser().resolve())
+        except Exception:  # noqa: BLE001
+            pass
+    out: list[str] = []
+    for root in roots:
+        for prefix in (UPDATE_TMP_PREFIX, OLD_DIR_PREFIX):
+            out += _cleanup_stale(root, prefix, min_age=min_age)
+    return out
+
+
+def _write_swap_helper(target: Path, new_dir: Path, backup_dir: str | Path | None,
+                       exe_name: str, wait_pid: int | None = None) -> Path:
+    """Помощник замены папки: ждёт выхода .exe, меняет папки, запускает новую.
+
+    Лежит во временной папке (её не переименовывают), окно консоли скрыто
+    флагом CREATE_NO_WINDOW. Журнал — nade-sheet-update.log рядом с папкой.
+    Если новая версия не запустилась за несколько секунд, старая папка
+    возвращается на место и запускается снова.
+    """
+    if not _IS_WIN:
+        raise RuntimeError("замена папки при обновлении поддерживается только в Windows-сборке")
+    target = Path(target).resolve()
+    new_dir = Path(new_dir).resolve()
+    parent = target.parent
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    helpers = Path(tempfile.gettempdir())
+    path = helpers / f"nade-sheet-apply-{stamp}.cmd"
+    log = parent / "nade-sheet-update.log"
+    saved = parent / (OLD_DIR_PREFIX + target.name + "-" + stamp)
+    backup = str(Path(str(backup_dir)).resolve()) if str(backup_dir or "").strip() else ""
+    # Старая папка переименовывается в этот путь целиком (backup_dir — его
+    # будущая папка, поэтому готовим только её родителя).
+    backup_parent = str(Path(backup).parent) if backup else ""
+    exe_target = "%TARGET%\\" + exe_name
+    lines = [
+        "@echo off",
+        "setlocal EnableExtensions",
+        "cd /d \"%TEMP%\"",
+        f'set "TARGET={target}"',
+        f'set "NEW={new_dir}"',
+        f'set "SAVED={saved}"',
+        f'set "LOG={log}"',
+        (f'set "BACKUP={backup}"' if backup else 'set "BACKUP="'),
+        (f'set "BACKUPPARENT={backup_parent}"' if backup else 'set "BACKUPPARENT="'),
+        'echo [%DATE% %TIME%] update to %NEW% >> "%LOG%"',
+    ]
+    if wait_pid:
+        # Ждём завершения именно нашего процесса.
+        lines += [
+            ":waitpid",
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command "
+            f'"try {{ [void][System.Diagnostics.Process]::GetProcessById({int(wait_pid)}).WaitForExit(300000) }}'
+            ' catch { }" <nul >nul 2>&1',
+        ]
+    lines += [
+        "set /a TRIES=0",
+        ":waitimg",
+        f'tasklist /FI "IMAGENAME eq {exe_name}" /NH 2>nul | find /I "{exe_name}" >nul',
+        "if errorlevel 1 goto swap",
+        "set /a TRIES+=1",
+        "if %TRIES% GEQ 40 goto swap",
+        "ping -n 2 127.0.0.1 >nul 2>&1",
+        "goto waitimg",
+        ":swap",
+        f'if not exist "{exe_target}" goto missing',
+        'if not exist "%TARGET%\\nade_sheet_app.py" goto movenew',
+        "if not defined BACKUP goto stash",
+        'if not exist "%BACKUPPARENT%" md "%BACKUPPARENT%" 2>nul',
+        'move "%TARGET%" "%BACKUP%" >> "%LOG%" 2>&1',
+        "if errorlevel 1 goto failed",
+        "goto movenew",
+        ":stash",
+        # Копии нет — старая папка на время уезжает рядом и вернётся, если
+        # новая не запустится.
+        'move "%TARGET%" "%SAVED%" >> "%LOG%" 2>&1',
+        "if errorlevel 1 goto failed",
+        ":movenew",
+        'move "%NEW%" "%TARGET%" >> "%LOG%" 2>&1',
+        "if errorlevel 1 goto restore",
+        'echo [%DATE% %TIME%] files replaced >> "%LOG%"',
+        "goto start",
+        ":restore",
+        'echo [%DATE% %TIME%] move failed, restoring >> "%LOG%"',
+        'if exist "%BACKUP%" move "%BACKUP%" "%TARGET%" >> "%LOG%" 2>&1',
+        'if exist "%SAVED%" move "%SAVED%" "%TARGET%" >> "%LOG%" 2>&1',
+        "goto start",
+        ":missing",
+        'echo [%DATE% %TIME%] no new version in %NEW% >> "%LOG%"',
+        f'if exist "{exe_target}" start "" /D "%TARGET%" "{exe_target}"',
+        "goto done",
+        ":failed",
+        # Папку не удалось переименовать (антивирус держит файлы) — просто
+        # возвращаем приложение, обновление попробуем в следующий раз.
+        'echo [%DATE% %TIME%] cannot move the old folder >> "%LOG%"',
+        f'if exist "{exe_target}" start "" /D "%TARGET%" "{exe_target}"',
+        "goto done",
+        ":start",
+        f'if not exist "{exe_target}" goto done',
+        f'start "" /D "%TARGET%" "{exe_target}"',
+        'ping -n 6 127.0.0.1 >nul 2>&1',
+        f'tasklist /FI "IMAGENAME eq {exe_name}" /NH 2>nul | find /I "{exe_name}" >nul',
+        "if not errorlevel 1 goto started",
+        'echo [%DATE% %TIME%] new version did not start, restoring >> "%LOG%"',
+        'move "%TARGET%" "%NEW%" >> "%LOG%" 2>&1',
+        'if exist "%BACKUP%" move "%BACKUP%" "%TARGET%" >> "%LOG%" 2>&1',
+        'if exist "%SAVED%" move "%SAVED%" "%TARGET%" >> "%LOG%" 2>&1',
+        f'start "" /D "%TARGET%" "{exe_target}"',
+        "goto done",
+        ":started",
+        'if exist "%SAVED%" rd /s /q "%SAVED%" 2>nul',
+        ":done",
+        '(goto) 2>nul & del "%~f0"',
+    ]
+    _write_bat(path, lines)
     return path
 
 
@@ -866,8 +1184,13 @@ def perform_update_deferred(manifest_url: str, target_dir: str | Path,
                             exe_name: str = "CS2NadeSheet.exe",
                             wait_pid: int | None = None,
                             progress=None,
-                            backup_root: str | Path | None = None) -> dict:
-    """Скачать обновление и применить его после выхода .exe (Windows-сборка)."""
+                            backup: bool = True,
+                            backup_root: str | Path | None = None,
+                            restart_token: str = "",
+                            restart_port: int = 0,
+                            status=None) -> dict:
+    """Скачать обновление и заменить папку после выхода .exe (Windows-сборка)."""
+    say = status or (lambda _m: None)
     target = Path(target_dir).resolve()
     plat = plat or platform_key()
     chk = check_for_update(manifest_url, current=current, channel=channel,
@@ -878,35 +1201,52 @@ def perform_update_deferred(manifest_url: str, target_dir: str | Path,
     if not chk.get("available"):
         return {"ok": True, "updated": False, "stage": "check", "check": chk,
                 "error": "", "message": "установлена актуальная версия"}
-    backup_dir = ""
-    try:
-        # Копию делаем до подмены файлов: в .exe-сборке файлы меняет помощник,
-        # у которого доступа к настройкам уже нет.
-        backup_dir = make_backup(target, backup_root, label="before-update")
-    except Exception as e:  # noqa: BLE001
-        return {"ok": False, "updated": False, "stage": "backup", "check": chk,
-                "error": f"не удалось сделать резервную копию: {e}"}
     tmp = Path(tempfile.mkdtemp(prefix="nade-sheet-dl-"))
     try:
+        say("проверка архива…")
         archive = download_update(chk["url"], tmp, chk["sha256"],
                                   expected_size=chk.get("size") or 0,
                                   progress=progress)
+        say("распаковка…")
         stage = stage_archive(archive, tmp / "unpacked")
         if not (stage / exe_name).is_file():
             return {"ok": False, "updated": False, "stage": "apply", "check": chk,
                     "error": ("в архиве обновления нет " + exe_name +
                               ": для .exe-сборки манифест должен указывать на exe-архив")}
-        dest = target / "data" / "updater" / ("stage-" + time.strftime("%Y%m%d-%H%M%S"))
-        if dest.exists():
-            shutil.rmtree(dest)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(stage), str(dest))
-        helper = _write_apply_helper(target, dest, exe_name, wait_pid=wait_pid)
+        # Копию делаем только после успешной проверки архива и без лишних
+        # мегабайт: старая папка не копируется, а переименовывается помощником.
+        backup_dir = ""
+        if backup:
+            say("копия старой версии…")
+            try:
+                backup_dir = str(_backup_path_for(target, backup_root))
+            except Exception as e:  # noqa: BLE001
+                return {"ok": False, "updated": False, "stage": "backup", "check": chk,
+                        "error": f"папка для копии недоступна: {e}"}
+        say("подготовка новой папки…")
+        new_dir = prepare_swap_dir(stage, target)
+        info = {
+            "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "fromVersion": chk.get("current") or "",
+            "toVersion": chk["latest"],
+            "notes": chk.get("notes") or "",
+            "backup": backup_dir,
+            "previousVersion": chk.get("current") or "",
+            "pending": True,
+        }
+        write_update_state(new_dir, info)
+        if restart_token:
+            write_restart_marker(new_dir, restart_token, restart_port)
+            write_restart_marker(target, restart_token, restart_port)
+        helper = _write_swap_helper(target, new_dir, backup_dir or None,
+                                    exe_name, wait_pid=wait_pid)
+        say("перезапуск…")
         _spawn_detached(["cmd.exe", "/c", str(helper)])
         return {"ok": True, "updated": True, "pending": True,
                 "toVersion": chk["latest"], "helper": str(helper),
-                "backup": backup_dir,
-                "fromVersion": chk.get("current") or "", "check": chk}
+                "newDir": str(new_dir), "backup": backup_dir,
+                "fromVersion": chk.get("current") or "", "check": chk,
+                "state": info}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "updated": False, "stage": "apply",
                 "error": str(e)}
@@ -915,7 +1255,8 @@ def perform_update_deferred(manifest_url: str, target_dir: str | Path,
 
 
 def rollback_update(backup_dir: str | Path, target_dir: str | Path | None = None,
-                    restart_cmd: list[str] | None = None) -> dict:
+                    restart_cmd: list[str] | None = None,
+                    restart_token: str = "", restart_port: int = 0) -> dict:
     """Откат на резервную копию (пользовательские данные остаются текущими)."""
     backup = Path(backup_dir).resolve()
     target = Path(target_dir or BASE_DIR).resolve()
@@ -938,6 +1279,8 @@ def rollback_update(backup_dir: str | Path, target_dir: str | Path | None = None
         pass
     write_update_state(target, {"rolledBackAt": time.strftime("%Y-%m-%dT%H:%M:%S"),
                                 "restoredFrom": str(backup), "toVersion": old_v})
+    if restart_token:
+        write_restart_marker(target, restart_token, restart_port)
     helper = _write_restart_helper(target, restart_cmd, None)
     return {"ok": True, "rolledBack": True, "toVersion": old_v,
             "filesChanged": len(changed), "restartHelper": str(helper) if helper else ""}
@@ -948,8 +1291,11 @@ def perform_update(manifest_url: str, channel: str = "stable",
                    current: str | None = None, plat: str | None = None,
                    restart_cmd: list[str] | None = None,
                    wait_pid: int | None = None, progress=None,
-                   backup_root: str | Path | None = None) -> dict:
+                   backup: bool = True,
+                   backup_root: str | Path | None = None,
+                   status=None) -> dict:
     """Проверяет, скачивает, проверяет sha256/подпись и устанавливает обновление."""
+    say = status or (lambda _m: None)
     target = Path(target_dir or BASE_DIR).resolve()
     chk = check_for_update(manifest_url, current=current, channel=channel,
                            plat=plat, public_key=public_key)
@@ -961,14 +1307,17 @@ def perform_update(manifest_url: str, channel: str = "stable",
                 "error": "", "message": "установлена актуальная версия"}
     tmp = Path(tempfile.mkdtemp(prefix="nade-sheet-dl-"))
     try:
+        say("проверка архива…")
         archive = download_update(chk["url"], tmp, chk["sha256"],
                                   expected_size=chk.get("size") or 0,
                                   progress=progress)
+        say("распаковка…")
         stage = stage_archive(archive, tmp / "unpacked")
+        say("копирование файлов…")
         res = apply_staged_update(stage, target, version=chk["latest"],
                                   notes=chk.get("notes") or "",
                                   restart_cmd=restart_cmd, wait_pid=wait_pid,
-                                  backup_root=backup_root)
+                                  backup=backup, backup_root=backup_root)
         res["check"] = chk
         return res
     except Exception as e:  # noqa: BLE001

@@ -144,7 +144,14 @@ DEFAULT_STUDIO = {
     "open_browser": True,
     # Пусто — копии кладутся рядом с приложением; можно указать свою папку.
     "backup_dir": "",
+    # Перед обновлением старая папка приложения сохраняется целиком:
+    # update_backup выключает это совсем, update_backup_mode выбирает место
+    # ("nearby" — рядом с приложением, "custom" — backup_dir, "ask" — спросить).
+    "update_backup": True,
+    "update_backup_mode": "nearby",
 }
+
+BACKUP_MODES = ("nearby", "custom", "ask")
 
 DEFAULT_CONFIG = {
     "version": 2,
@@ -331,6 +338,10 @@ def normalize_config(cfg: dict) -> dict:
             "binds", "look", "custom", "profile", "updates", "settings", "help") else "binds",
         "open_browser": bool(st.get("open_browser", True)),
         "backup_dir": str(st.get("backup_dir") or "").strip()[:400],
+        "update_backup": bool(st.get("update_backup", True)),
+        "update_backup_mode": (str(st.get("update_backup_mode") or "nearby").strip().lower()
+                               if str(st.get("update_backup_mode") or "nearby").strip().lower() in BACKUP_MODES
+                               else "nearby"),
     }
     # Старые конфиги (<=2.1.x) содержали блок авторежима GSI — убираем его,
     # чтобы в файле не оставалось мёртвых настроек и токена.

@@ -506,6 +506,20 @@ class WinOverlay:
             cache[key] = val
         return val
 
+    def _elide(self, text: str, font, max_w: float) -> str:
+        """Обрезать строку с «…», если она шире max_w (узкая панель)."""
+        text = str(text or "")
+        if max_w <= 0:
+            return ""
+        if self._ms(font, text) <= max_w:
+            return text
+        out = ""
+        for ch in text:
+            if self._ms(font, out + ch + "…") > max_w:
+                break
+            out += ch
+        return (out.rstrip() + "…") if out else "…"
+
     # ----------------------------------------------------------- data/config
     def _init_fonts(self):
         s = self.scale
@@ -2349,12 +2363,17 @@ class WinOverlay:
         for txt, lx, ly, anch in getattr(self, "_labels", ()):
             self._text(lx, ly, txt, self.f_small, th["muted"], anchor=anch)
         title_y = getattr(self, "_title_y", 12.0)
-        self._text(PAD + 14, title_y, self.cfg["texts"]["title"], self.f_title, th["text"])
+        # страница и ? — считаем заранее: на узкой панели заголовок обрезаем,
+        # иначе он наезжает на «1 / 100» (видно при 560 px и font_scale 1.25).
+        pg = f"{self.page + 1} / {len(pages)}"
+        pg_w = self._ms(self.f_chip, pg)
+        title = self._elide(self.cfg["texts"]["title"], self.f_title,
+                            (PAD + inner - 34 - pg_w - 12) - (PAD + 14))
+        self._text(PAD + 14, title_y, title, self.f_title, th["text"])
         sub = (f"{self.total} раскидок · {len(self.maps)} карт · csnades.gg"
                + (f" · своих: {sum(1 for r in self.lineups if r.get('custom'))}" if any(r.get('custom') for r in self.lineups) else ""))
-        self._text(PAD + 14, getattr(self, "_sub_y", 43.0), sub, self.f_sub, th["muted"])
-        # страница и ?
-        pg = f"{self.page + 1} / {len(pages)}"
+        self._text(PAD + 14, getattr(self, "_sub_y", 43.0),
+                   self._elide(sub, self.f_sub, inner - 28), self.f_sub, th["muted"])
         self._text(PAD + inner - 34, title_y + self._lh(self.f_title) / 2.0, pg,
                    self.f_chip, th["accent"], anchor="e")
         hx, hy, hw, hh = self._help_rect
@@ -2933,14 +2952,14 @@ class WinOverlay:
         tx = PAD + bw + 12
         tw = max(80.0, inner - bw - 14)
 
-        def build_rows(show_hints):
+        def build_rows(show_hints, gap=6.0):
             rows = []
             y = 0.0
             for a in ncfg.ACTIONS:
                 label_lines = self._wrap_text_lines(a["label"], self.f_help, tw)
                 hint_lines = (self._wrap_text_lines(a["hint"], self.f_small, tw)
                               if show_hints and a.get("hint") else [])
-                row_h = max(20.0, len(label_lines) * lh_label) + 6.0
+                row_h = max(20.0, len(label_lines) * lh_label) + gap
                 if hint_lines:
                     row_h += len(hint_lines) * lh_hint + 2.0
                 rows.append({"a": a, "label": label_lines, "hint": hint_lines,
@@ -2961,16 +2980,41 @@ class WinOverlay:
             "Выгрузить оверлей — кнопка справа внизу: второй клик подтверждает; "
             "запустить снова — ярлык или ./run.sh start.",
         ]
-        note_lines: list[str] = []
-        for ln in notes:
-            note_lines.extend(self._wrap_text_lines(ln, self.f_small, inner - 6))
-        notes_h = len(note_lines) * lh_hint + (len(note_lines) - 1) * 3.0
-
         list_y = sub_y + len(sub_lines) * lh_hint + 10
+
+        def wrap_notes(items):
+            lines: list[str] = []
+            for ln in items:
+                lines.extend(self._wrap_text_lines(ln, self.f_small, inner - 6))
+            return lines
+
+        # Подбираем самый подробный вариант, который влезает: подсказки с
+        # полными заметками → сжатые отступы → короткие заметки → без заметок
+        # → без подсказок. Так на крупном шрифте список не обрывается и не
+        # оставляет полпанели пустыми.
+        rows: list[dict] = []
+        note_lines: list[str] = []
+        notes_h = 0.0
+        chosen = None
+        for show_hints in (True, False):
+            for nkey in ("all", "short", "none"):
+                items = notes if nkey == "all" else (notes[:2] if nkey == "short" else [])
+                lines = wrap_notes(items)
+                nh = (len(lines) * lh_hint + (len(lines) - 1) * 3.0) if lines else 0.0
+                for gap in (6.0, 4.0):
+                    cand_rows, cand_end = build_rows(show_hints, gap)
+                    if list_y + cand_end <= bottom - 38.0 - nh - 10.0:
+                        chosen = (cand_rows, lines, nh, gap)
+                        break
+                if chosen:
+                    break
+            if chosen:
+                break
+        if chosen is None:
+            cand_rows, _end = build_rows(False, 4.0)
+            chosen = (cand_rows, wrap_notes(notes[:2]), 0.0, 4.0)
+        rows, note_lines, notes_h = chosen[:3]
         list_bottom = bottom - 38.0 - notes_h - 10.0
-        rows, end_y = build_rows(True)
-        if list_y + end_y > list_bottom:
-            rows, end_y = build_rows(False)
         y = list_y
         for row in rows:
             if y + row["row_h"] > list_bottom:

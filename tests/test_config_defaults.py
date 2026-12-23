@@ -46,10 +46,25 @@ check("empty updater values fall back to defaults",
 norm = ncfg.normalize_config({"studio": {"lang": "en", "theme": "light", "start_tab": "settings",
                                         "open_browser": False}})["studio"]
 check("studio values keep when valid", norm == {"lang": "en", "theme": "light", "start_tab": "settings",
-                                                "open_browser": False, "backup_dir": ""}, norm)
+                                                "open_browser": False, "backup_dir": "",
+                                                "update_backup": True,
+                                                "update_backup_mode": "nearby"}, norm)
 norm = ncfg.normalize_config({"studio": {"lang": "de", "theme": "neon", "start_tab": "zzz"}})["studio"]
 check("studio values normalized", norm["lang"] == "ru" and norm["theme"] == "dark"
       and norm["start_tab"] == "binds", norm)
+
+# Бэкап перед обновлением: включён и рядом с приложением; режимы из списка.
+check("update backup on by default",
+      ncfg.normalize_config({})["studio"]["update_backup"] is True
+      and ncfg.normalize_config({})["studio"]["update_backup_mode"] == "nearby",
+      ncfg.normalize_config({})["studio"])
+check("update backup mode custom/ask kept",
+      ncfg.normalize_config({"studio": {"update_backup_mode": "ask"}})["studio"]["update_backup_mode"] == "ask"
+      and ncfg.normalize_config({"studio": {"update_backup_mode": "custom"}})["studio"]["update_backup_mode"] == "custom")
+check("unknown update backup mode falls back to nearby",
+      ncfg.normalize_config({"studio": {"update_backup_mode": "zzz"}})["studio"]["update_backup_mode"] == "nearby")
+check("update backup can be turned off",
+      ncfg.normalize_config({"studio": {"update_backup": False}})["studio"]["update_backup"] is False)
 
 # Ширина фото-подсказки: 432 px по умолчанию, старые конфиги (v1 с 296) мигрируют,
 # а собственные значения пользователя остаются.

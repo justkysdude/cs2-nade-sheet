@@ -166,6 +166,17 @@ def _backup_dir_cfg() -> str:
         return ""
 
 
+def _backup_settings(cfg: dict | None = None) -> dict:
+    """Сохранять ли старую версию перед обновлением и куда."""
+    st = (cfg or ncfg.load_config())["studio"]
+    mode = str(st.get("update_backup_mode") or "nearby").strip().lower()
+    if mode not in ncfg.BACKUP_MODES:
+        mode = "nearby"
+    return {"enabled": bool(st.get("update_backup", True)),
+            "mode": mode,
+            "dir": str(st.get("backup_dir") or "").strip()}
+
+
 def _backups() -> list[dict]:
     try:
         return updater.list_backups(ncfg.BASE_DIR, extra=_backup_dir_cfg(), limit=12)
@@ -215,6 +226,7 @@ def api_state() -> dict:
         "updateState": updater.read_update_state(),
         "backups": _backups(),
         "backupDir": _backup_dir_cfg(),
+        "backupSettings": _backup_settings(cfg),
         "job": JOB.snapshot(),
     }
 
@@ -657,6 +669,12 @@ def api_updater_save(payload: dict) -> tuple[int, dict]:
         up["auto_check"] = bool(payload.get("auto_check"))
     if "public_key" in payload:
         up["public_key"] = str(payload.get("public_key") or "").strip()
+    st = cfg["studio"]
+    if "update_backup" in payload:
+        st["update_backup"] = bool(payload.get("update_backup"))
+    if "update_backup_mode" in payload:
+        mode = str(payload.get("update_backup_mode") or "nearby").strip().lower()
+        st["update_backup_mode"] = mode if mode in ncfg.BACKUP_MODES else "nearby"
     cfg = ncfg.save_config(cfg)
     return 200, {"ok": True, "notes": ["Настройки обновлений сохранены"], "state": api_state()}
 
@@ -755,17 +773,46 @@ def _overlay_restart_after_update() -> str:
         return f"overlay restart error: {e}"
 
 
+def _backup_plan(payload: dict) -> tuple[bool, str, dict]:
+    """Нужна ли копия старой версии и куда её класть (настройки Studio)."""
+    st = ncfg.load_config()["studio"]
+    if not bool(st.get("update_backup", True)):
+        return False, "", {}
+    mode = str(st.get("update_backup_mode") or "nearby").strip().lower()
+    if mode == "ask":
+        # Studio спрашивает папку перед установкой и присылает её; пусто —
+        # значит пользователь выбрал «сохранить рядом».
+        return True, str(payload.get("backup_dir") or "").strip(), {}
+    if mode == "custom":
+        # Своя папка: пустая настройка — снова рядом с приложением.
+        return True, str(st.get("backup_dir") or "").strip(), {}
+    return True, "", {}
+
+
 def start_install_job(port: int, payload: dict) -> tuple[int, dict]:
     cfg = ncfg.load_config()
     up = cfg["updater"]
     no_restart = bool(payload.get("no_restart"))
     frozen = bool(getattr(sys, "frozen", False))
+    backup, backup_root, _plan_note = _backup_plan(payload)
 
     def job():
-        JOB.set(message="проверка манифеста…")
+        JOB.set(message="проверка манифеста…", progress=0, total=0)
         JOB.log("Проверка обновлений…")
-        progress = lambda done, total: JOB.progress(done, total)  # noqa: E731
+        total_seen = {"n": 0}
+
+        def progress(done, total):
+            total_seen["n"] = int(total or total_seen["n"] or 0)
+            JOB.progress(done, total)
+            pct = int(done * 100 / total) if total else 0
+            JOB.set(message=f"скачивание… {pct}%")
+
+        def status(msg):
+            JOB.set(message=msg)
+            JOB.log(msg)
+
         if frozen:
+            JOB.set(message="скачивание…")
             res = updater.perform_update_deferred(
                 up["manifest_url"], channel=up.get("channel") or "stable",
                 public_key=up.get("public_key") or "",
@@ -773,9 +820,17 @@ def start_install_job(port: int, payload: dict) -> tuple[int, dict]:
                 exe_name=Path(sys.executable).name,
                 wait_pid=os.getpid(),
                 progress=progress,
-                backup_root=_backup_dir_cfg(),
+                backup=backup,
+                backup_root=backup_root,
+                restart_token=Handler.token,
+                restart_port=port,
+                status=status,
             )
         else:
+            if not no_restart:
+                # Та же вкладка после перезапуска: токен и порт не меняются.
+                updater.write_restart_marker(ncfg.BASE_DIR, Handler.token, port)
+            JOB.set(message="скачивание…")
             res = updater.perform_update(
                 up["manifest_url"], channel=up.get("channel") or "stable",
                 public_key=up.get("public_key") or "",
@@ -783,18 +838,25 @@ def start_install_job(port: int, payload: dict) -> tuple[int, dict]:
                 restart_cmd=(None if no_restart else _restart_studio_cmd(port)),
                 wait_pid=None if no_restart else os.getpid(),
                 progress=progress,
-                backup_root=_backup_dir_cfg(),
+                backup=backup,
+                backup_root=backup_root,
+                status=status,
             )
-        JOB.set(progress=(res.get("check", {}).get("size") or 0),
-                total=(res.get("check", {}).get("size") or 0))
+        size = (res.get("check", {}).get("size") or total_seen["n"] or 0)
+        JOB.set(progress=size, total=size)
         if res.get("pending"):
             _remember_update({"ok": True, "available": False, "latest": res.get("toVersion"),
                               "current": ncfg.APP_VERSION, "error": ""})
+            JOB.set(message="перезапуск…")
             JOB.log(f"Обновление {res.get('toVersion')} скачано и проверено")
-            JOB.log("Закрываю приложение, файлы заменятся автоматически…")
+            if res.get("backup"):
+                JOB.log("Старая версия сохранится: " + str(res.get("backup")))
+            JOB.log("Закрываю приложение, папка заменится автоматически…")
             JOB.restart_requested = True
         elif res.get("updated"):
             JOB.log(f"Файлы обновлены: {res.get('fromVersion')} → {res.get('toVersion')}")
+            if res.get("backup"):
+                JOB.log("Копия прошлой версии: " + str(res.get("backup")))
             _remember_update({"ok": True, "available": False, "latest": res.get("toVersion"),
                               "current": res.get("toVersion") or ncfg.APP_VERSION, "error": ""})
             if not no_restart and os.name != "nt":
@@ -802,6 +864,9 @@ def start_install_job(port: int, payload: dict) -> tuple[int, dict]:
                 if msg:
                     JOB.log("Оверлей: " + msg)
             if not no_restart:
+                # Та же вкладка после перезапуска: токен и порт не меняются,
+                # иначе браузер открывал второй таб с новой ссылкой.
+                updater.write_restart_marker(ncfg.BASE_DIR, Handler.token, port)
                 JOB.restart_requested = True
                 JOB.log("Перезапуск Студии…")
         elif res.get("ok"):
@@ -814,7 +879,8 @@ def start_install_job(port: int, payload: dict) -> tuple[int, dict]:
         return 400, {"ok": False, "error": "не задан URL манифеста обновлений"}
     if not JOB.start("install", job):
         return 409, {"ok": False, "error": "другая операция обновления уже выполняется"}
-    return 200, {"ok": True, "started": True}
+    return 200, {"ok": True, "started": True, "backup": backup,
+                 "backupRoot": backup_root}
 
 
 def start_rollback_job(port: int, payload: dict) -> tuple[int, dict]:
@@ -831,10 +897,14 @@ def start_rollback_job(port: int, payload: dict) -> tuple[int, dict]:
         if frozen:
             res = updater.perform_rollback_deferred(backup, ncfg.BASE_DIR,
                                                     exe_name=Path(sys.executable).name,
-                                                    wait_pid=os.getpid())
+                                                    wait_pid=os.getpid(),
+                                                    restart_token=Handler.token,
+                                                    restart_port=port)
         else:
             res = updater.rollback_update(backup, ncfg.BASE_DIR,
-                                          restart_cmd=(None if no_restart else _restart_studio_cmd(port)))
+                                          restart_cmd=(None if no_restart else _restart_studio_cmd(port)),
+                                          restart_token=("" if no_restart else Handler.token),
+                                          restart_port=port)
         if res.get("ok") and res.get("pending"):
             JOB.log(f"Восстановлю версию {res.get('toVersion')} после выхода")
             JOB.restart_requested = True
@@ -1070,14 +1140,20 @@ def main(argv: list[str] | None = None, watch=None) -> int:
     ap.add_argument("--token", default="", help="свой токен сессии (для тестов)")
     ap.add_argument("--print-token", action="store_true", help="напечатать токен и выйти")
     args = ap.parse_args(argv)
-    token = args.token or secrets.token_urlsafe(24)
+    # После обновления папка и .exe перезапускаются сами: метка хранит токен
+    # и порт прошлой сессии, чтобы открытая вкладка просто перезагрузилась.
+    restart = updater.take_restart_marker(ncfg.BASE_DIR)
+    token = args.token or str(restart.get("token") or "") or secrets.token_urlsafe(24)
     if args.print_token:
         print(token)
         return 0
     Handler.token = token
     httpd = None
     last_err = None
-    for port in [args.port] + [p for p in range(args.port + 1, args.port + 20) if p > 0]:
+    ports = [args.port] + [p for p in range(args.port + 1, args.port + 20) if p > 0]
+    if restart.get("port"):
+        ports = [int(restart["port"])] + [p for p in ports if p != int(restart["port"])]
+    for port in ports:
         try:
             httpd = StudioHTTPServer(("127.0.0.1", port), Handler)
             break
@@ -1113,6 +1189,10 @@ def main(argv: list[str] | None = None, watch=None) -> int:
         pass
     if args.browser:
         open_browser = True
+    if restart:
+        # Это перезапуск после обновления: вкладка уже открыта и перезагрузится
+        # сама, второй браузер не нужен.
+        open_browser = False
     if open_browser and not (args.no_browser or args.headless):
         def _open():
             time.sleep(0.35)
@@ -1151,6 +1231,20 @@ def main(argv: list[str] | None = None, watch=None) -> int:
     if os.environ.get("NADE_SHEET_NO_AUTOCHECK") != "1":
         threading.Thread(target=_update_watch_loop, daemon=True,
                          name="nade-update-watch").start()
+
+    try:
+        # Прошлый запуск заменил папку — отмечаем обновление применённым.
+        updater.finalize_update_state(ncfg.BASE_DIR)
+    except Exception:  # noqa: BLE001
+        pass
+
+    def _cleanup():
+        try:
+            updater.cleanup_update_leftovers(ncfg.BASE_DIR, _backup_dir_cfg())
+        except Exception:  # noqa: BLE001
+            pass
+    if not restart:
+        threading.Thread(target=_cleanup, daemon=True, name="nade-update-cleanup").start()
     try:
         while server_thread.is_alive():
             if getattr(httpd, "_nade_stop", False):
