@@ -24,7 +24,7 @@ USAGE = """Использование: nade_sheet_ctl [--json] <команда> 
   next-side | set-side <all|t|ct>
   next-page | prev-page | set-page <N>
   toggle-images | set-images <on|off>
-  toggle-big | open-big | close-big     (крупный кадр: куда / откуда)
+  open-big [id] | close-big            (крупный кадр: куда / откуда)
   toggle-minimap | set-minimap <on|off>
   toggle-mouse | set-mouse <on|off>
   open-search | close-search | toggle-search

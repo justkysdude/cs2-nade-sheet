@@ -1377,7 +1377,7 @@ class NadeOverlay:
                 self.big_ids = []
                 self.big_index = 0
             else:
-                self._open_big()
+                self._open_big(str(arg) if arg not in (None, "") else None)
             if self.big_open and not self.visible:
                 self.visible = True
                 self.win.show_all()
@@ -1787,6 +1787,14 @@ class NadeOverlay:
                 r = part["entry"]
                 rid = r["id"]
                 active = rid in self._favs_for_map(r.get("map"))
+                big_rect = part.get("big_rect")
+                if big_rect is not None:
+                    items.append({
+                        "key": f"big:{rid}", "rect": big_rect,
+                        "cmd": "open_big", "arg": rid,
+                        "tip_title": "Крупно: куда прилетает и откуда кидаешь",
+                        "tip_hint": "ЛКМ — оба кадра на всю панель с инструкцией и setpos",
+                    })
                 items.append({
                     "key": f"fav:{rid}", "rect": rect,
                     "cmd": "toggle_favorite", "arg": rid,
@@ -2020,6 +2028,7 @@ class NadeOverlay:
         star_x = (PAD_X + CARD_PAD_X + (self.inner_w - 2 * CARD_PAD_X) - 26.0)
         for part in cur_page:
             part["fav_rect"] = (float(star_x), y_card + CARD_TOP_PAD, 26.0, 21.0)
+            part["big_rect"] = (float(star_x) - 32.0, y_card + CARD_TOP_PAD, 26.0, 21.0)
             y_card += part["height"] + CARD_GAP
         self._rebuild_hit_rects()
         self.dirty = False
@@ -2365,8 +2374,9 @@ class NadeOverlay:
         tw, th = self._pixel_size(lay)
         self._draw_layout(cr, lay, x + (w - tw) / 2.0, y + (h - th) / 2.0, tcolor)
 
-    def _open_big(self) -> bool:
-        """Крупный кадр: раскидка под курсором, иначе первая с фото.
+    def _open_big(self, rid: str | None = None) -> bool:
+        """Крупный кадр: переданная раскидка (кнопка ↗), иначе под курсором,
+        иначе первая с фото.
 
         Запоминается вся текущая выборка: внутри крупного кадра колесо,
         Super+F5/F6 и стрелки листают раскидки, не закрывая кадр.
@@ -2374,8 +2384,9 @@ class NadeOverlay:
         ids = [r["id"] for r in (self.filtered or [])]
         if not ids:
             return False
-        hv = str(getattr(self, "_hover_key", "") or "")
-        rid = hv[4:] if hv.startswith("fav:") else ""
+        if not rid:
+            hv = str(getattr(self, "_hover_key", "") or "")
+            rid = hv[4:] if hv.startswith("fav:") else ""
         idx = ids.index(rid) if rid in ids else None
         if idx is None:
             idx = next((i for i, rid2 in enumerate(ids)
@@ -2528,7 +2539,7 @@ class NadeOverlay:
             self._draw_layout(cr, cnt_lay, px, by + (24.0 - chh2) / 2.0, ACCENT)
             px += _cw2 + 14.0
         hint = (f"Колесо / {self._kb('prev_page')}–{self._kb('next_page')} — листать · "
-                f"{self._kb('toggle_big')} — закрыть")
+                f"ЛКМ мимо кнопок — закрыть")
         hint_lay = self._layout(hint, FONT_SUB, width=max(60.0, x0 + inner - px))
         _hw2, hh3 = self._pixel_size(hint_lay)
         self._draw_layout(cr, hint_lay, px, by + (24.0 - hh3) / 2.0, DIM)
@@ -2767,6 +2778,24 @@ class NadeOverlay:
         color = WARN if active else (TEXT if hovered else MUTED)
         self._draw_layout(cr, lay, x + (w - tw) / 2.0, y + (h - th) / 2.0, color)
 
+    def _draw_big_button(self, cr, rid: str, rect) -> None:
+        """Кнопка «крупно» (↗) на карточке: оба кадра на всю панель."""
+        x, y, w, h = rect
+        hovered = self._hover_key == f"big:{rid}"
+        rounded_rect(cr, x, y, w, h, 6.0)
+        set_color(cr, "#3a2838" if hovered else CARD_BG, 1.0)
+        cr.fill_preserve()
+        set_color(cr, ACCENT if hovered else CARD_BORDER, 0.95 if hovered else 1.0)
+        cr.set_line_width(1.0)
+        cr.stroke()
+        lay = self._tag_cache.get("open_big")
+        if lay is None:
+            lay = self._layout("↗", FONT_STAR)
+            self._tag_cache["open_big"] = lay
+        tw, th = self._pixel_size(lay)
+        self._draw_layout(cr, lay, x + (w - tw) / 2.0, y + (h - th) / 2.0,
+                          ACCENT if hovered else MUTED)
+
     def _draw_card(self, cr, part: dict, x: float, y: float, w: float) -> None:
         r = part["entry"]
         h = part["height"]
@@ -2798,9 +2827,13 @@ class NadeOverlay:
             self._draw_pill(cr, px, cy, part["badge"])
         idx = part["index"]
         fav_rect = part.get("fav_rect")
+        big_rect = part.get("big_rect")
         if fav_rect is not None:
-            self._draw_layout(cr, idx["layout"], fav_rect[0] - 4.0 - idx["w"],
+            left = (big_rect[0] if big_rect is not None else fav_rect[0]) - 4.0 - idx["w"]
+            self._draw_layout(cr, idx["layout"], left,
                               cy + (21.0 - idx["h"]) / 2.0, DIM)
+            if big_rect is not None:
+                self._draw_big_button(cr, part["entry"]["id"], big_rect)
             self._draw_fav_button(cr, part["entry"]["id"], fav_rect)
         else:
             self._draw_layout(cr, idx["layout"], cx + cw - idx["w"],

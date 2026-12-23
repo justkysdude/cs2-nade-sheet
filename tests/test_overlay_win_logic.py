@@ -20,8 +20,10 @@ h = {aid: (mods, code) for mods, code, aid in ov._hotkeys}
 check("hotkey toggle exists", "toggle" in h)
 check("hotkey toggle = Super+F1(0x70)", h["toggle"][0] == frozenset({"Super"}) and h["toggle"][1] == 0x70, str(h.get("toggle")))
 check("hotkey toggle_help = Super+Shift+F1", h["toggle_help"][0] == frozenset({"Super", "Shift"}) and h["toggle_help"][1] == 0x70)
-check("hotkey count == 16", len(ov._hotkeys) == 16, str(len(ov._hotkeys)))
-check("hotkey toggle_big = Super+Grave(0xC0)", h.get("toggle_big") == (frozenset({"Super"}), 0xC0), str(h.get("toggle_big")))
+check("hotkey count == 15 (крупный кадр — кнопкой на карточке)", len(ov._hotkeys) == 15,
+      str(len(ov._hotkeys)))
+check("крупный кадр не занимает бинд (кнопка ↗ на карточке)", "toggle_big" not in h,
+      str(h.get("toggle_big")))
 check("vk letters/keys", ow.WinOverlay._vk_for_key("A") == 0x41 and ow.WinOverlay._vk_for_key("F12") == 0x7B and ow.WinOverlay._vk_for_key("F24") == 0x87 and ow.WinOverlay._vk_for_key("space") == 0x20)
 
 # ---------- 2. match_hotkey returns (aid, has_super) ----------

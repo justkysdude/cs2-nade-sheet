@@ -376,6 +376,48 @@ check("стрелки посылают prev_page / next_page",
       hits["big_prev"]["cmd"] == "prev_page" and hits["big_next"]["cmd"] == "next_page",
       str(hits["big_prev"]) + str(hits["big_next"]))
 
+# ------------------------------- кнопка «крупно» (↗) на каждой карточке
+ov8 = make_ov(images=False)
+recs = [dict(BASE, id=f"c{i}", map="") for i in range(3)]
+ov8._filtered = lambda: recs
+ov8._by_id = {r["id"]: r for r in recs}
+ov8._pages = [recs]
+ov8.page = 0
+ov8.images = False
+ov8.help_open = False
+ov8.query = ""
+ov8._fav_ids = lambda: set()
+ov8.render = lambda: None
+ov8.hits = []
+ov8._layout_for_width(recs)
+big_hits = {h["key"]: h for h in ov8.hits if h["key"].startswith("big:")}
+check("на каждой карточке кнопка «крупно»", set(big_hits) == {"big:c0", "big:c1", "big:c2"},
+      str(sorted(big_hits)))
+check("кнопка «крупно» открывает нужную раскидку",
+      all(h["cmd"] == "open_big" and h["arg"] == h["key"][4:] for h in big_hits.values()),
+      str(list(big_hits.values())[:1]))
+
+ov8.hover = "fav:c0"
+check("_open_big(rid) открывает именно переданную раскидку",
+      ov8._open_big("c2") and ov8.big_id == "c2" and ov8.big_index == 2,
+      f"{ov8.big_open} {ov8.big_id} {ov8.big_index}")
+ov8.big_open = False
+ov8.big_id = None
+ov8._open_big()
+check("_open_big() без аргумента — раскидка под курсором", ov8.big_id == "c0", str(ov8.big_id))
+ov8.big_open = False
+
+# отрисовка: индексы не наезжают на кнопки, кнопка ↗ нарисована
+r0 = recs[0]
+ov8._page_rects = [(r0, ov8._card_metrics(r0), 0.0, (22.0, 0.0, ov8.panel_w - 44.0, 200.0),
+                    (ov8.panel_w - 60.0, 11.0, 26.0, 21.0), False)]
+ov8._cards_top, ov8._cards_bottom = 0.0, ov8.panel_h
+ov8.canvas = RecCanvas()
+ov8._draw_cards()
+texts = ov8.canvas.texts()
+check("_draw_cards: кнопка ↗ на карточке", "↗" in texts, str(texts)[:200])
+check("_draw_cards: звезда осталась рядом", "☆" in texts or "★" in texts, str(texts)[:200])
+
 print()
 print("RESULT:", "ALL PASS" if not fails else f"FAILED: {fails}")
 sys.exit(1 if fails else 0)

@@ -1545,7 +1545,7 @@ class WinOverlay:
                 self.big_ids = []
                 self.big_index = 0
             else:
-                self._open_big()
+                self._open_big(str(arg) if arg not in (None, "") else None)
             self._update_click_through()
             self.render()
             return self.status()
@@ -1779,7 +1779,7 @@ class WinOverlay:
             "prev_type": "prev_type", "prev_page": "prev_page", "next_page": "next_page",
             "next_side": "next_side", "toggle_search": "toggle_search",
             "toggle_fav_only": "toggle_fav_only", "toggle_images": "toggle_images",
-            "toggle_big": "toggle_big", "toggle_mouse": "toggle_mouse", "reload": "reload",
+            "toggle_mouse": "toggle_mouse", "reload": "reload",
         }
         cmd = mapping.get(aid)
         if not cmd:
@@ -2266,6 +2266,10 @@ class WinOverlay:
             hits.append({"key": f"fav:{r['id']}", "rect": fav_rect, "cmd": "toggle_favorite",
                          "arg": r["id"], "tip_title": "★ В избранном" if active else "☆ В избранное",
                          "tip_hint": "ЛКМ — " + ("убрать из избранного" if active else "добавить в избранное") + " этой карты"})
+            big_rect = (fav_rect[0] - 32.0, fav_rect[1], 26.0, 21.0)
+            hits.append({"key": f"big:{r['id']}", "rect": big_rect, "cmd": "open_big",
+                         "arg": r["id"], "tip_title": "Крупно: куда и откуда",
+                         "tip_hint": "ЛКМ — оба кадра на всю панель с инструкцией и setpos"})
             self._page_rects.append((r, m, cy, card_rect, fav_rect, active))
             cy += m["height"] + 10.0
         if self.help_open:
@@ -2342,7 +2346,8 @@ class WinOverlay:
             key = rec["key"]
             if key == "help_btn" or key == "search_box" or key == "search_clear":
                 continue
-            if key.startswith("fav:") or key in ("help_close", "help_studio", "help_quit"):
+            if (key.startswith("fav:") or key.startswith("big:")
+                    or key in ("help_close", "help_studio", "help_quit")):
                 continue
             if key.startswith("footer:"):
                 continue
@@ -2520,7 +2525,15 @@ class WinOverlay:
             # индекс и звезда
             idx_txt = f"#{base_index + i + 1}"
             fx, fy, fw, fh = fav_rect
-            self._text(fx - 4, cyy + 9.5, idx_txt, self.f_small, th["dim"], anchor="e")
+            # Кнопка «крупно» слева от звезды: свой кадр на всю панель.
+            gx, gy, gw, gh = fx - 32.0, fy, 26.0, 21.0
+            ghov = self.hover == f"big:{r['id']}"
+            self._round_rect(gx, gy, gw, gh, 6,
+                             fill=("#3a2838" if ghov else th["card_bg"]),
+                             outline=(th["accent"] if ghov else th["card_border"]), width=1)
+            self._text(gx + gw / 2, gy + gh / 2, "↗", self.f_star,
+                       (th["accent"] if ghov else th["muted"]), anchor="center")
+            self._text(gx - 4, cyy + 9.5, idx_txt, self.f_small, th["dim"], anchor="e")
             hov = self.hover == f"fav:{r['id']}"
             self._round_rect(fx, fy, fw, fh, 6,
                              fill=(th["warn"] if active and hov else (th["chip_bg"] if hov else th["card_bg"])),
@@ -2587,18 +2600,20 @@ class WinOverlay:
             if m["desc"]:
                 self._text(col_x, ty, m["desc"], self.f_small, "#c9b1c3", width=col_w)
 
-    def _open_big(self) -> bool:
+    def _open_big(self, rid: str | None = None) -> bool:
         """Открыть крупный кадр и запомнить всю текущую выборку для листания.
 
-        Открывается раскидка под курсором, иначе первая с кадрами. Внутри
-        крупного кадра работают колесо, Win+F5/F6 и стрелки на панели: можно
-        пролистать все раскидки текущего фильтра, не закрывая кадр.
+        Открывается переданная раскидка (кнопка ↗ на карточке), иначе та, что
+        под курсором, иначе первая с кадрами. Внутри крупного кадра работают
+        колесо, Win+F5/F6 и стрелки на панели: можно пролистать все раскидки
+        текущего фильтра, не закрывая кадр.
         """
         ids = [r["id"] for r in self._filtered()]
         if not ids:
             return False
-        hv = str(getattr(self, "hover", "") or "")
-        rid = hv[4:] if hv.startswith("fav:") else ""
+        if not rid:
+            hv = str(getattr(self, "hover", "") or "")
+            rid = hv[4:] if hv.startswith("fav:") else ""
         idx = ids.index(rid) if rid in ids else None
         if idx is None:
             idx = next((i for i, rid2 in enumerate(ids)
@@ -2672,7 +2687,7 @@ class WinOverlay:
         hits.append({"key": "big_close", "rect": self._big_close_rect,
                           "cmd": "close_big", "arg": None,
                           "tip_title": "Закрыть крупный кадр",
-                          "tip_hint": "ЛКМ или " + self._kb_short("toggle_big")})
+                          "tip_hint": "ЛКМ — вернуться к карточкам"})
         # ---- размеры кадров и текста (блок центрируется по высоте панели)
         files = self._photo_files(r["id"])
         avail_w = W - 2 * PAD
@@ -2764,7 +2779,7 @@ class WinOverlay:
             self._text(px, by + 12.0, cnt, self.f_chip, th["accent"], anchor="w")
             px += self._ms(self.f_chip, cnt) + 14.0
         hint = (f"Колесо / {self._kb_short('prev_page')}–{self._kb_short('next_page')} — "
-                f"листать · ЛКМ — закрыть")
+                f"листать · ЛКМ мимо кнопок — закрыть")
         avail_w = W - PAD - px
         while hint and self._ms(self.f_small, hint) > avail_w:
             hint = hint[:-2].rstrip() + "…"

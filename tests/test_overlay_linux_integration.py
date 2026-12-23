@@ -161,6 +161,17 @@ try:
         st = req({"cmd": "close_big"})
         check("close_big закрывает", st.get("bigOpen") is False, str(st)[:200])
         req({"cmd": "set_fav_only", "arg": "off"})
+        # ---- кнопка «крупно» на карточке: open_big с id конкретной раскидки
+        other = next((r for r in lineups
+                      if r.get("map") == off["map"] and r["id"] != off["id"]
+                      and not r.get("community")), None)
+        if other is not None:
+            st = req({"cmd": "open_big", "arg": other["id"]})
+            check("open_big с id открывает именно эту раскидку",
+                  st.get("bigOpen") is True and st.get("bigId") == other["id"]
+                  and isinstance(st.get("bigIndex"), int), str(st)[:300])
+            st = req({"cmd": "close_big"})
+            check("close_big после open_big с id", st.get("bigOpen") is False)
         # ---- листание раскидок внутри крупного кадра
         req({"cmd": "set_map", "arg": off["map"]})
         st = req({"cmd": "toggle_big"})
