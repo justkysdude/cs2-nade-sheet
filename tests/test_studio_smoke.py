@@ -1,4 +1,4 @@
-import json, os, shutil, socket, subprocess, sys, tempfile, time, urllib.request, urllib.error
+import json, os, re, shutil, socket, subprocess, sys, tempfile, time, urllib.request, urllib.error
 from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 tmp = Path(tempfile.mkdtemp(prefix="nade-studio-test-"))
@@ -96,6 +96,28 @@ try:
     stc = json.loads(body).get("state", {}).get("config", {}).get("studio", {}) if code == 200 else {}
     check("studio settings normalized", code == 200 and stc.get("lang") == "ru" and stc.get("theme") == "dark"
           and stc.get("start_tab") == "binds", (code, body[:300]))
+
+    # --- v2.7.1: язык интерфейса действительно переключается ---
+    def page_lang() -> str:
+        h = urllib.request.urlopen(urllib.request.Request(base + "/?token=" + tok), timeout=5).read().decode("utf-8")
+        return h[h.find("<html"):h.find(">", h.find("<html"))]
+    code, _ = req("/api/studio", "POST", {"studio": {"lang": "en"}})
+    check("EN language lands in <html lang>", code == 200 and 'lang="en"' in page_lang(), page_lang())
+    code, _ = req("/api/studio", "POST", {"studio": {"lang": "ru"}})
+    check("RU language lands in <html lang>", code == 200 and 'lang="ru"' in page_lang(), page_lang())
+    src = (REPO / "studio.html").read_text(encoding="utf-8")
+    check("applyLang translates only in EN mode",
+          'const toEn = LANG === "en";' in src and 'const tr = toEn ? EN[key] : "";' in src, "")
+    check("theme/language labels are a real function",
+          bool(re.search(r"^function setThemeLabels\(", src, re.M)) and "\nsetThemeLabels();" in src
+          and "(function setThemeLabels(" not in src, "")
+    check("language button saves the choice",
+          'if (await saveStudio({lang: LANG}))' in src, "")
+    import re as _re
+    tabs = _re.findall(r'class="tab[^"]*" data-tab="[a-z]+"><svg class="icon"><use href="#i-[a-z]+"/></svg>([^<]+)</div>', src)
+    dict_src = src[src.find("const EN = {"):src.find("let LANG =")]
+    check("every tab label has an English translation",
+          len(tabs) == 7 and all(f'"{label}":' in dict_src for label in tabs), tabs)
 
     code, body = req("/api/custom/save", "POST", {})
     check("custom validation 400", code == 400, (code, body[:200]))

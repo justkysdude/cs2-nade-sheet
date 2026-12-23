@@ -124,6 +124,25 @@ class JobState:
 JOB = JobState()
 
 
+_LINEUP_COUNT: list = [None, None]  # [mtime, count]
+
+
+def _lineup_count() -> int:
+    """Сколько раскидок в базе — для предпросмотра Studio (с кэшем по mtime)."""
+    try:
+        mtime = ncfg.DATA_PATH.stat().st_mtime
+    except OSError:
+        return 0
+    if _LINEUP_COUNT[0] != mtime:
+        try:
+            raw = json.loads(ncfg.DATA_PATH.read_text(encoding="utf-8"))
+            _LINEUP_COUNT[1] = len(raw.get("lineups") or [])
+        except Exception:  # noqa: BLE001
+            _LINEUP_COUNT[1] = 0
+        _LINEUP_COUNT[0] = mtime
+    return int(_LINEUP_COUNT[1] or 0)
+
+
 def _maps_for_studio() -> list[dict]:
     out = []
     try:
@@ -192,6 +211,7 @@ def api_state() -> dict:
         "actions": actions,
         "bindConflicts": conflicts,
         "maps": _maps_for_studio(),
+        "lineupCount": _lineup_count(),
         "customs": customs,
         "overlay": overlay,
         "update": update_snapshot(),
