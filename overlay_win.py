@@ -71,6 +71,9 @@ HWND_TOPMOST = -1
 SWP_NOSIZE = 0x0001
 SWP_NOMOVE = 0x0002
 SWP_NOACTIVATE = 0x0010
+SWP_SHOWWINDOW = 0x0040
+SW_HIDE = 0
+SW_SHOWNOACTIVATE = 4
 LWA_ALPHA = 0x0002
 _WIN_VKS = (0x5B, 0x5C)  # VK_LWIN, VK_RWIN
 
@@ -139,6 +142,14 @@ if IS_WIN:
     _GetSystemMetrics = user32.GetSystemMetrics
     _GetSystemMetrics.argtypes = [ctypes.c_int]
     _GetSystemMetrics.restype = ctypes.c_int
+
+    _ShowWindow = user32.ShowWindow
+    _ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    _ShowWindow.restype = wintypes.BOOL
+
+    _IsWindowVisible = user32.IsWindowVisible
+    _IsWindowVisible.argtypes = [wintypes.HWND]
+    _IsWindowVisible.restype = wintypes.BOOL
 
     try:
         user32.GetDpiForSystem.restype = wintypes.UINT
@@ -340,6 +351,7 @@ class WinOverlay:
         self._img_cache_max = 32
         self._pressed = set()
         self._hotkeys: list[tuple[frozenset, int, str]] = []
+        self._hotkeys_q: "queue.Queue[str]" = queue.Queue()
         self._prev_fg = 0
         self._win_used = False
         self._last_ex = None
@@ -560,8 +572,7 @@ class WinOverlay:
         self.root.geometry(f"{pw}x{ph}+{x}+{y}")
         self.canvas.configure(width=pw, height=ph)
         try:
-            alpha = 1.0 if getattr(self, "safe_mode", False) else max(
-                0.55, min(1.0, float(lay["opacity"]) + 0.05))
+            alpha = self._alpha()
             self.root.attributes("-alpha", alpha)
         except Exception:  # noqa: BLE001
             pass
@@ -642,8 +653,7 @@ class WinOverlay:
             # после ручного SetWindowLong они иногда сбрасываются.
             if base & WS_EX_LAYERED:
                 try:
-                    alpha = int(round(255 * max(0.55, min(1.0, float(
-                        self.cfg["layout"].get("opacity", 0.88)) + 0.05))))
+                    alpha = int(round(255 * self._alpha()))
                     _SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA)
                 except Exception:  # noqa: BLE001
                     pass
@@ -664,6 +674,66 @@ class WinOverlay:
             except Exception:  # noqa: BLE001
                 pass
 
+    def _window_visible(self) -> bool:
+        if not IS_WIN:
+            return False
+        try:
+            hwnd = self._hwnd()
+            return bool(hwnd and _IsWindowVisible(hwnd))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _native_show(self) -> bool:
+        """Показать окно нативно, без активации и без Tk withdraw/deiconify.
+
+        Tk на Windows ненадёжно возвращает на экран окно с overrideredirect
+        после wm withdraw + wm deiconify (оверлей «скрывается, но не
+        открывается» по бинду). ShowWindow(SW_SHOWNOACTIVATE) + SetWindowPos
+        показывают его всегда и не забирают фокус у игры.
+        """
+        if not IS_WIN:
+            return False
+        hwnd = self._hwnd()
+        if not hwnd:
+            return False
+        try:
+            _ShowWindow(hwnd, SW_SHOWNOACTIVATE)
+            _SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)
+            # Страховка от «слоистого окна без атрибутов»: если после
+            # скрытия/показа Tk потерял -alpha, окно было бы полностью
+            # невидимым. Выставляем прозрачность заново.
+            try:
+                if int(_GetWindowLong(hwnd, GWL_EXSTYLE)) & WS_EX_LAYERED:
+                    alpha = int(round(255 * self._alpha()))
+                    _SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA)
+            except Exception:  # noqa: BLE001
+                pass
+            return bool(_IsWindowVisible(hwnd))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _alpha(self) -> float:
+        lay = self.cfg.get("layout") or {}
+        if getattr(self, "safe_mode", False):
+            return 1.0
+        try:
+            return max(0.55, min(1.0, float(lay.get("opacity", 0.88)) + 0.05))
+        except (TypeError, ValueError):
+            return 0.93
+
+    def _native_hide(self) -> bool:
+        if not IS_WIN:
+            return False
+        hwnd = self._hwnd()
+        if not hwnd:
+            return False
+        try:
+            _ShowWindow(hwnd, SW_HIDE)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
     def _cursor_logical(self):
         """Позиция курсора в логических координатах окна (или None)."""
         if not IS_WIN:
@@ -682,6 +752,21 @@ class WinOverlay:
         элементов (чипы, звёзды, поиск, кнопки): тогда клики по ним работают без
         включения режима мыши, а остальные клики уходят в игру. Заодно hover и
         периодический topmost."""
+        # Действия из хука клавиатуры (другой поток) применяем только здесь,
+        # в Tk-потоке: колбэк хука не вызывает Tk и возвращается мгновенно.
+        q = getattr(self, "_hotkeys_q", None)
+        if q is not None:
+            while True:
+                try:
+                    aid = q.get_nowait()
+                except queue.Empty:
+                    break
+                except Exception:  # noqa: BLE001
+                    break
+                try:
+                    self._do_action(aid)
+                except Exception:  # noqa: BLE001
+                    _log_error("overlay-error.log", traceback.format_exc())
         try:
             if IS_WIN and self.visible:
                 self._ticks += 1
@@ -757,7 +842,12 @@ class WinOverlay:
                                     # Комбинация Win+…: чтобы Windows не открыла «Пуск»
                                     # на отпускании Win, проглотим и его key-up.
                                     self._win_used = True
-                                self.root.after(0, lambda a=aid: self._do_action(a))
+                                # Никаких вызовов Tk из хука: колбэк работает в
+                                # отдельном потоке и обязан возвращаться мгновенно,
+                                # иначе Windows по LowLevelHooksTimeout молча снимает
+                                # хук и бинды перестают работать («скрылось и больше
+                                # не открывается»). Действие забирает Tk-поток.
+                                self._hotkeys_q.put(aid)
                                 return 1
                     elif wParam in (0x101, 0x105):
                         self._pressed.discard(vk)
@@ -1209,19 +1299,41 @@ class WinOverlay:
 
     def _show(self):
         self.visible = True
-        self.root.deiconify()
+        # Сначала раскладка/прозрачность, потом показ — без мигания на старом месте.
         self._apply_geometry()
+        if not self._native_show():
+            # Не Windows (или нет hwnd) — обычный путь Tk.
+            try:
+                self.root.deiconify()
+                self.root.lift()
+            except Exception:  # noqa: BLE001
+                pass
         self._last_ex = None
         self.root.after(50, self._update_click_through)
         self.root.after(60, self._raise_topmost)
         self.root.after(120, self.render)
+        if IS_WIN:
+            # Страховка: если окно так и не стало видимым, пишем в журнал —
+            # по нему видно, что бинд сработал, а окно не показалось.
+            self.root.after(400, self._verify_shown)
+
+    def _verify_shown(self):
+        try:
+            if self.visible and not self._window_visible():
+                _log_startup("show: window is still not visible after native show")
+        except Exception:  # noqa: BLE001
+            pass
 
     def hide(self):
         self.help_open = False
         if self.search_active:
             self._close_search(render=False)
         self.visible = False
-        self.root.withdraw()
+        if not self._native_hide():
+            try:
+                self.root.withdraw()
+            except Exception:  # noqa: BLE001
+                pass
 
     def _after_map_change(self):
         if self.side != "all" and self._count(self.map_slug, self.side, "all") == 0:

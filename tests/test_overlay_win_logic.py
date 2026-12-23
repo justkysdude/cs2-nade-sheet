@@ -177,6 +177,67 @@ cur["x"], cur["y"] = 115, 65
 ov7._poll_cursor()
 check("poll: mouse_mode -> poll doesn't touch click-through", len(seen) == 3, str(seen))
 
+# ---------- 8b. show/hide: Tk-путь, если нативное окно недоступно ----------
+class _FakeRoot:
+    def __init__(self):
+        self.calls = []
+
+    def deiconify(self):
+        self.calls.append("deiconify")
+
+    def lift(self):
+        self.calls.append("lift")
+
+    def withdraw(self):
+        self.calls.append("withdraw")
+
+    def after(self, ms, fn=None):
+        self.calls.append(("after", ms))
+
+
+ov_sh = ow.WinOverlay.__new__(ow.WinOverlay)
+ov_sh.root = _FakeRoot()
+ov_sh.visible = True
+ov_sh.search_active = False
+ov_sh.help_open = True
+ov_sh._last_ex = (True, False)
+ov_sh._apply_geometry = lambda: ov_sh.root.calls.append("geometry")
+ov_sh.render = lambda: ov_sh.root.calls.append("render")
+ov_sh._update_click_through = lambda: None
+ov_sh._raise_topmost = lambda: None
+ov_sh.hide()
+check("hide: visible=False", ov_sh.visible is False)
+check("hide: falls back to withdraw", "withdraw" in ov_sh.root.calls, str(ov_sh.root.calls))
+ov_sh._show()
+check("show: visible=True", ov_sh.visible is True)
+check("show: falls back to deiconify", "deiconify" in ov_sh.root.calls, str(ov_sh.root.calls))
+check("show: geometry applied before deiconify",
+      ov_sh.root.calls.index("geometry") < ov_sh.root.calls.index("deiconify"), str(ov_sh.root.calls))
+check("show: schedules click-through/topmost/render",
+      sum(1 for c in ov_sh.root.calls if isinstance(c, tuple)) >= 3, str(ov_sh.root.calls))
+check("no-windows: _window_visible is False", ow.WinOverlay._window_visible(ov_sh) is False)
+
+# ---------- 8c. хук клавиатуры кладёт действия в очередь, а не в Tk ----------
+import queue as _queue
+
+ov_q = ow.WinOverlay.__new__(ow.WinOverlay)
+ov_q.root = _FakeRoot()
+ov_q.visible = False          # скрытый оверлей обязан забирать бинды
+ov_q._ticks = 0
+ov_q._hotkeys_q = _queue.Queue()
+ov_q._hotkeys_q.put("toggle")
+ov_q._hotkeys_q.put("next_map")
+_q_seen = []
+ov_q._do_action = lambda aid: _q_seen.append(aid)
+ov_q._poll_cursor()
+check("poll drains hotkey queue even when hidden", _q_seen == ["toggle", "next_map"], str(_q_seen))
+check("poll reschedules itself",
+      any(isinstance(c, tuple) and c[0] == "after" for c in ov_q.root.calls), str(ov_q.root.calls))
+import inspect as _inspect
+_hook_src = _inspect.getsource(ow.WinOverlay._install_keyboard_hook)
+check("hook does not call Tk directly", "root.after" not in _hook_src)
+check("hook queues the action", "_hotkeys_q.put(aid)" in _hook_src)
+
 # ---------- 9. безопасный режим: fallback запускается как <exe> --safe ----------
 _launched = []
 _RealPopen = ow.subprocess.Popen
