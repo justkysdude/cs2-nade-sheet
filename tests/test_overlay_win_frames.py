@@ -1,7 +1,7 @@
 """Регрессии для двух кадров раскидки, крупного кадра и быстрой отрисовки.
 
 Проверяем без Tk/окна (как test_overlay_win_layout):
-  * пара кадров <id>_land / <id>_stand даёт в карточке два кадра без подписей,
+  * пара кадров <id>_land / <id>_stand даёт в карточке два кадра с подписями,
     высота бокса считается по сумме пропорций (без полей между кадрами);
   * community-раскидки без пары по-прежнему рисуются одной склейкой;
   * `_draw_cards` рисует оба кадра, `_draw_big` — оба во весь оверлей;
@@ -169,8 +169,8 @@ with_frames(ov, {FRAME_ID}, {SINGLE_ID})
 m = ov._card_metrics(dict(BASE, id=FRAME_ID))
 frames = m.get("frames") or []
 check("пара кадров: в карточке два кадра", len(frames) == 2, str(frames))
-check("пара кадров: без подписей поверх фото",
-      all("label" not in f for f in frames), str(frames))
+check("пара кадров: подписи «КУДА» и «ОТКУДА»",
+      [f["label"] for f in frames] == ["КУДА", "ОТКУДА"], str([f["label"] for f in frames]))
 check("пара кадров: файлы _land и _stand",
       all(f["path"].name.endswith(("_land.jpg", "_stand.jpg")) for f in frames),
       str([f["path"].name for f in frames]))
@@ -232,8 +232,8 @@ ov._draw_cards()
 imgs = ov.canvas.images()
 check("_draw_cards: два create_image для пары кадров + одна миниатюра",
       len(imgs) == 3, str([(c[1][0], c[2].get("image")) for c in imgs]))
-tags = [t for t in ov.canvas.texts() if t in ("ПРИЛЁТ", "ВСТАНЬ ЗДЕСЬ")]
-check("_draw_cards: плашек поверх кадров нет", tags == [], str(tags))
+tags = [t for t in ov.canvas.texts() if t in ("КУДА", "ОТКУДА")]
+check("_draw_cards: подписи кадров нарисованы", tags == ["КУДА", "ОТКУДА"], str(tags))
 
 ov.big_open = True
 ov.big_id = FRAME_ID
@@ -242,8 +242,8 @@ ov._draw_big()
 imgs = ov.canvas.images()
 check("_draw_big: оба кадра во весь оверлей", len(imgs) == 2,
       str([(c[1][0], c[1][1]) for c in imgs]))
-big_tags = [t for t in ov.canvas.texts() if t in ("ПРИЛЁТ", "ВСТАНЬ ЗДЕСЬ")]
-check("_draw_big: плашек поверх кадров нет", big_tags == [], str(big_tags))
+big_tags = [t for t in ov.canvas.texts() if t in ("КУДА", "ОТКУДА")]
+check("_draw_big: подписи кадров", big_tags == ["КУДА", "ОТКУДА"], str(big_tags))
 texts = ov.canvas.texts()
 check("_draw_big: инструкция и setpos под кадрами",
       any("Встань" in t or "На бегу" in t or "Кидай" in t for t in texts)

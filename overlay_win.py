@@ -585,7 +585,7 @@ class WinOverlay:
             return
         for r in lineups:
             try:
-                for path in self._photo_files(r["id"]):
+                for path, _label in self._photo_files(r["id"]):
                     self._frame_size(path)
             except Exception:  # noqa: BLE001
                 continue
@@ -1850,13 +1850,11 @@ class WinOverlay:
         out: list = []
         frames = ncfg.lineup_frames(rid)
         if frames:
-            # Подписи кадров не нужны: левый — прилёт, правый — точка броска,
-            # это видно по самим кадрам. Плашки поверх фото только мешали.
-            out = [frames[0], frames[1]]
+            out = [(frames[0], "КУДА"), (frames[1], "ОТКУДА")]
         else:
             p = self._img_path(rid)
             if p.is_file():
-                out = [p]
+                out = [(p, "")]
         cache[rid] = out
         return out
 
@@ -2042,20 +2040,17 @@ class WinOverlay:
         use_img = bool(self.images and Image is not None and ImageTk is not None and files)
         frames = []
         if use_img and len(files) == 2:
-            sizes = [self._frame_size(p) for p in files]
+            sizes = [self._frame_size(p) for p, _ in files]
             if all(sizes):
                 ars = [max(0.05, sw / float(sh or 1)) for sw, sh in sizes]
                 # Пара кадров встаёт в общий бокс без полей: высота общая.
                 thumb_h = thumb_w / sum(ars)
-                frames = [{"path": p, "w": thumb_h * ar} for p, ar in zip(files, ars)]
+                frames = [{"path": p, "label": lab, "w": thumb_h * ar}
+                          for (p, lab), ar in zip(files, ars)]
         title = f"{r.get('titleFrom') or ''}  →  {r.get('titleTo') or ''}".strip(" →") or "Раскидка"
         title = self._fit_lines(title, self.f_card_title, cw, 3)
         title_lines = self._wrap_lines(title, self.f_card_title, cw)
         title_h = title_lines * (self._lh(self.f_card_title) + 1)
-        # «Где встать»: позиция, направление взгляда и расстояние до цели.
-        where = ncfg.lineup_where_text(r, getattr(self, "lineups", None))
-        where_text = self._fit_lines(where, self.f_small, cw, 2) if where else ""
-        where_h = self._wrap_lines(where_text, self.f_small, cw) * self._lh(self.f_small)
         guide = ncfg.lineup_guide_text(r)
         console = (r.get("console") or "").strip()
         if console and not console.startswith("setpos"):
@@ -2096,11 +2091,9 @@ class WinOverlay:
                     desc_h = self._wrap_lines(desc_text, self.f_small, col_w) * lh
         text_h = overhead + desc_h
         body_h = max(thumb_h if use_img else 0.0, text_h)
-        where_block = (where_h + 6) if where_text else 0.0
-        h = 11 + 21 + 6 + title_h + 7 + where_block + body_h + 11
+        h = 11 + 21 + 6 + title_h + 7 + body_h + 11
         m = {"height": h + 4, "use_img": use_img, "thumb_w": thumb_w, "thumb_h": thumb_h,
-             "title": title, "title_h": title_h, "where": where_text, "where_h": where_h,
-             "guide": guide_text,
+             "title": title, "title_h": title_h, "guide": guide_text,
              "console": console, "desc": desc_text, "col_w": col_w, "cw": cw, "pad": pad,
              "use_mm": use_mm, "mm_size": mm_size, "frames": frames}
         if cache is not None:
@@ -2590,9 +2583,6 @@ class WinOverlay:
             title_h = m["title_h"]
             self._text(cx, cyy, m["title"], self.f_card_title, th["text"], width=m["cw"])
             cyy += title_h + 7
-            if m.get("where"):
-                self._text(cx, cyy, m["where"], self.f_small, "#ffc2d6", width=m["cw"])
-                cyy += m["where_h"] + 6
             body_x = cx
             if m["use_img"]:
                 tw, th_h = int(m["thumb_w"]), int(m["thumb_h"])
@@ -2613,6 +2603,8 @@ class WinOverlay:
                                                fill=th["console_bg"], outline=th["panel_border"])
                         c.create_rectangle(fx, cyy, fx + fw, cyy + th_h,
                                            outline=th["panel_border"])
+                        if fr.get("label"):
+                            self._frame_tag(fx + 4, cyy + 4, fr["label"])
                         fx += fw
                 if not drawn:
                     photo = self._get_photo(self._img_path(r["id"]),
@@ -2724,16 +2716,7 @@ class WinOverlay:
                 next((m["name"] for m in self.maps if m["slug"] == r.get("map")),
                      str(r.get("map") or ""))]
         self._text(PAD + 14, 44, " · ".join(b for b in bits if b), self.f_sub, th["muted"])
-        # «Где встать» — сразу под строкой типа/стороны/карты, как в Linux.
-        where = ncfg.lineup_where_text(r, getattr(self, "lineups", None))
-        where_txt = ""
-        where_h = 0.0
-        if where:
-            where_txt = self._fit_lines(where, self.f_small, W - 2 * PAD, 2)
-            where_h = self._wrap_lines(where_txt, self.f_small, W - 2 * PAD) * self._lh(self.f_small)
-            self._text(PAD + 14, 44 + self._lh(self.f_sub) + 2, where_txt, self.f_small,
-                       "#ffc2d6", width=W - 2 * PAD)
-        frame_top = 44 + self._lh(self.f_sub) + 2 + (where_h + 8 if where_txt else 0) + 12
+        frame_top = 78.0
         # ---- кнопка закрытия
         self._big_close_rect = (W - PAD - 30.0, 16.0, 30.0, 26.0)
         bx, by, bw, bh = self._big_close_rect
@@ -2748,7 +2731,7 @@ class WinOverlay:
         # ---- размеры кадров и текста (блок центрируется по высоте панели)
         files = self._photo_files(r["id"])
         avail_w = W - 2 * PAD
-        avail_h = max(80.0, (H - PAD - 44.0) - frame_top)
+        avail_h = max(80.0, (H - PAD - 44.0) - 78.0)
         lh = self._lh(self.f_small)
         guide = ncfg.lineup_guide_text(r)
         console = (r.get("console") or "").strip()
@@ -2770,7 +2753,7 @@ class WinOverlay:
                                        max(1, min(3, int(text_room // max(1.0, lh)))))
             note_h = self._wrap_lines(note_txt, self.f_small, avail_w) * lh + 6
         if len(files) == 2:
-            sizes = [self._frame_size(p) for p in files]
+            sizes = [self._frame_size(p) for p, _ in files]
             ars = [max(0.05, (s[0] / float(s[1] or 1))) if s else 1.0 for s in sizes]
             fh = min(avail_h, avail_w / sum(ars))
             fw_total = fh * sum(ars)
@@ -2783,7 +2766,7 @@ class WinOverlay:
         # ---- кадры
         if len(files) == 2:
             fx = PAD + (avail_w - fw_total) / 2.0
-            for path, ar in zip(files, ars):
+            for (path, label), ar in zip(files, ars):
                 fw = fh * ar
                 photo = self._get_photo(path, int(round(fw * self.dpi)), int(round(fh * self.dpi)))
                 if photo is not None:
@@ -2792,6 +2775,8 @@ class WinOverlay:
                     c.create_rectangle(fx, top, fx + fw, top + fh,
                                        fill=th["console_bg"], outline=th["panel_border"])
                 c.create_rectangle(fx, top, fx + fw, top + fh, outline=th["panel_border"])
+                if label:
+                    self._frame_tag(fx + 6, top + 6, label)
                 fx += fw
         else:
             fx = PAD + (avail_w - fw_total) / 2.0
@@ -2845,6 +2830,13 @@ class WinOverlay:
                               "cmd": "next_page" if key == "big_next" else "prev_page", "arg": None,
                               "tip_title": "Следующая раскидка" if key == "big_next" else "Предыдущая раскидка",
                               "tip_hint": "ЛКМ · колесо · " + self._kb_short("next_page" if key == "big_next" else "prev_page")})
+
+    def _frame_tag(self, x, y, text):
+        """Подпись кадра («КУДА» / «ОТКУДА») поверх картинки."""
+        th = self._theme()
+        w = self._ms(self.f_small, text) + 10
+        self._round_rect(x, y, w, 15, 4, fill=th["console_bg"], outline=th["panel_border"], width=1)
+        self._text(x + w / 2, y + 7.5, text, self.f_small, th["muted"], anchor="center")
 
     def _draw_minimap_win(self, r, x, y, size):
         pts = mmap.points(r)

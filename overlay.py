@@ -66,7 +66,6 @@ PANEL_BORDER = "#5a3c53"
 TEXT = "#fce8f2"
 MUTED = "#b89aa8"
 DIM = "#8f7488"
-WHERE_COLOR = "#ffc2d6"   # строка «где встать»
 CARD_BG = "#1d141f"
 CARD_BORDER = "#3d2b3a"
 CONSOLE_BG = "#0c0810"
@@ -1985,17 +1984,6 @@ class NadeOverlay:
         parts["title"] = t_lay
         _tw, th = self._pixel_size(t_lay)
         h += 6.0 + th
-        # «Где встать»: позиция, куда смотреть и как далеко цель.
-        where = ncfg.lineup_where_text(r, getattr(self, "lineups", None))
-        where_lay = None
-        where_h = 0.0
-        if where:
-            where_lay = self._layout_clamped(where, FONT_DESC, content_w, THUMB_H * 0.45)
-            if where_lay is not None:
-                _ww, where_h = self._pixel_size(where_lay)
-                h += 5.0 + where_h
-        parts["where"] = where_lay
-
         use_img = self.images and self.imgstore.has(r["id"])
         # Фото занимает столько, сколько задано в Студии (по умолчанию 432 px),
         # но не съедает колонку с инструкцией: ей остаётся минимум 200 px вместе
@@ -2553,19 +2541,7 @@ class NadeOverlay:
                      str(r.get("map") or ""))]
         sub_lay = self._layout(" · ".join(b for b in bits if b), FONT_SUB)
         self._draw_layout(cr, sub_lay, x0 + 14.0, 46.0, MUTED)
-        # «Где встать»: позиция, направление и расстояние до цели.
-        where_lay = None
-        try:
-            where_txt = ncfg.lineup_where_text(r, getattr(self, "lineups", None))
-            if where_txt:
-                where_lay = self._layout_clamped(where_txt, FONT_DESC, inner, 40.0)
-        except Exception:  # noqa: BLE001
-            where_lay = None
         base_top = 80.0
-        if where_lay is not None:
-            _wlw, wlh = self._pixel_size(where_lay)
-            self._draw_layout(cr, where_lay, x0 + 14.0, 64.0, WHERE_COLOR)
-            base_top = 64.0 + wlh + 12.0
         # кадры
         files = self.imgstore.files(r["id"])
         szs = self.imgstore.sizes(r["id"])
@@ -2577,7 +2553,7 @@ class NadeOverlay:
             # Блок (кадры + подписи под ними) по центру свободного места.
             top = base_top + max(0.0, (bottom - base_top - (fh + 96.0)) / 2.0)
             fx = x0 + (inner - fh * sum(ars)) / 2.0
-            for path, ar in zip(files, ars):
+            for path, ar, label in zip(files, ars, ("КУДА", "ОТКУДА")):
                 fw = fh * ar
                 surf = self.imgstore.get_file(path, fw, fh)
                 rounded_rect(cr, fx, top, fw, fh, 8.0)
@@ -2594,6 +2570,7 @@ class NadeOverlay:
                 set_color(cr, PANEL_BORDER, 0.85)
                 cr.set_line_width(1.0)
                 cr.stroke()
+                self._draw_tag(cr, label, fx + 6.0, top + 6.0)
                 fx += fw
             # текст под кадрами: куда кидать и setpos
             ty = top + fh + 14.0
@@ -2967,11 +2944,6 @@ class NadeOverlay:
             self._draw_layout(cr, part["title"], cx, cy, TEXT)
             _tw, th = self._pixel_size(part["title"])
             cy += th
-        if part.get("where") is not None:
-            cy += 5.0
-            self._draw_layout(cr, part["where"], cx, cy, WHERE_COLOR)
-            _ww, wh = self._pixel_size(part["where"])
-            cy += wh
         if part.get("thumb") is not None:
             cy += 7.0
             self._draw_thumb(cr, part["thumb"], cx, cy)
@@ -3053,6 +3025,8 @@ class NadeOverlay:
                 cr.set_line_width(1.0)
                 cr.stroke()
                 fx += fw
+            self._draw_tag(cr, "КУДА", x + 5.0, y + 5.0)
+            self._draw_tag(cr, "ОТКУДА", fx - frames[-1][1] * h + 5.0, y + 5.0)
             return
         surf = self.imgstore.get(thumb["rid"], w, h)
         rounded_rect(cr, x, y, w, h, 7.0)
@@ -3075,6 +3049,9 @@ class NadeOverlay:
         cr.stroke()
         if thumb.get("community"):
             self._draw_tag(cr, "ПРЕВЬЮ ВИДЕО · COMMUNITY", x + 5.0, y + 5.0)
+        else:
+            self._draw_tag(cr, "КУДА ПАДАЕТ", x + 5.0, y + 5.0)
+            self._draw_tag(cr, "ОТКУДА КИДАТЬ", x + w / 2.0 + 5.0, y + 5.0)
 
     def _radar_surface(self, path: str, w: float, h: float):
         """Радар, уменьшенный до размера схемы: не держим в памяти 1024×1024."""
