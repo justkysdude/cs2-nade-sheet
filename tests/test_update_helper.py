@@ -92,10 +92,11 @@ try:
     newdir.mkdir()
     (newdir / "CS2NadeSheet.exe").write_bytes(b"exe")
     backup_dest = tmp / "Мои копии" / "CS2NadeSheet.backup-2.10.2-20260101-000000-before-update"
-    swap = updater._write_swap_helper(target, newdir, backup_dest, "CS2NadeSheet.exe", wait_pid=9836)
-    swap_text = swap.read_bytes().decode("utf-8")
-    swap_nobackup = updater._write_swap_helper(target, newdir, None, "CS2NadeSheet.exe")
-    nb_text = swap_nobackup.read_bytes().decode("utf-8")
+    swap, swap_env = updater._write_swap_helper(target, newdir, backup_dest,
+                                               "CS2NadeSheet.exe", wait_pid=9836)
+    swap_text = swap.read_bytes().decode("ascii")
+    swap_nobackup, nb_env = updater._write_swap_helper(target, newdir, None, "CS2NadeSheet.exe")
+    nb_text = swap_nobackup.read_bytes().decode("ascii")
 finally:
     tempfile.tempdir = saved_tmp
     updater._IS_WIN = saved_win
@@ -121,12 +122,19 @@ check("swap helper re-checks the new version after restart",
 check("swap helper waits with ping (timeout needs a console)",
       "ping -n" in swap_text and "timeout /t" not in swap_text, swap_text)
 check("swap helper deletes itself", '(goto) 2>nul & del "%~f0"' in swap_text, swap_text[-80:])
-check("swap helper keeps non-ASCII paths intact",
-      "Мои копии" in swap_text and "CS2NadeSheet.backup-2.10.2-20260101-000000-before-update" in swap_text,
-      swap_text[:700])
+check("swap helper passes paths through env (ASCII batch)",
+      "Мои копии" in swap_env.get("NS_BACKUP", "")
+      and "CS2NadeSheet.backup-2.10.2-20260101-000000-before-update" in swap_env.get("NS_BACKUP", "")
+      and swap_env.get("NS_TARGET") == str(target.resolve())
+      and swap_env.get("NS_NEW") == str(newdir.resolve()), swap_env)
+check("swap helper keeps the batch plain ASCII",
+      all(ord(ch) < 128 for ch in swap_text) and 'set "TARGET=%NS_TARGET%"' in swap_text,
+      swap_text[:400])
 check("swap helper writes CRLF", "\r\n" in swap_text, repr(swap_text[:80]))
 check("swap helper without a backup stashes the old folder",
       'set "BACKUP="' in nb_text and 'move "%TARGET%" "%SAVED%"' in nb_text, nb_text)
+check("swap helper without a backup has no backup env",
+      "NS_BACKUP" not in nb_env, nb_env)
 
 # --- спрятанная консоль: CREATE_NO_WINDOW вместо DETACHED_PROCESS ---
 _flags: dict = {}

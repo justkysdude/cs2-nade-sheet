@@ -743,7 +743,7 @@ def _write_bat(path: Path, lines: list[str]) -> None:
         fh.write(data)
 
 
-def _spawn_detached(cmd: list[str]) -> None:
+def _spawn_detached(cmd: list[str], env: dict | None = None) -> None:
     if os.name == "nt":
         # CREATE_NO_WINDOW: у служебного cmd.exe есть консоль, но она скрыта.
         # DETACHED_PROCESS консоль не даёт, и дочерние tasklist/find создавали
@@ -752,10 +752,12 @@ def _spawn_detached(cmd: list[str]) -> None:
                  | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
         subprocess.Popen(cmd, close_fds=True, creationflags=flags,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL)
+                         stderr=subprocess.DEVNULL,
+                         env=(dict(os.environ, **env) if env else None))
     else:
         subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+                         stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                         env=(dict(os.environ, **env) if env else None))
 
 
 # ------------------------------------------------------- перезапуск сессии
@@ -1072,13 +1074,19 @@ def cleanup_update_leftovers(target_dir: str | Path | None = None,
 
 
 def _write_swap_helper(target: Path, new_dir: Path, backup_dir: str | Path | None,
-                       exe_name: str, wait_pid: int | None = None) -> Path:
+                       exe_name: str, wait_pid: int | None = None) -> tuple[Path, dict]:
     """Помощник замены папки: ждёт выхода .exe, меняет папки, запускает новую.
 
     Лежит во временной папке (её не переименовывают), окно консоли скрыто
     флагом CREATE_NO_WINDOW. Журнал — nade-sheet-update.log рядом с папкой.
+
+    Сами пути передаются переменными окружения, а в .cmd только `%NS_*%`:
+    cmd.exe читает bat в кодировке консоли, и на английской Windows
+    («C:\\Users\\Иван\\...») буквы в файле превратились бы в «?». Значения
+    переменных доходят до cmd без потерь.
+
     Если новая версия не запустилась за несколько секунд, старая папка
-    возвращается на место и запускается снова.
+    возвращается на место и запускается снова. Возвращает (путь, окружение).
     """
     if not _IS_WIN:
         raise RuntimeError("замена папки при обновлении поддерживается только в Windows-сборке")
@@ -1086,25 +1094,32 @@ def _write_swap_helper(target: Path, new_dir: Path, backup_dir: str | Path | Non
     new_dir = Path(new_dir).resolve()
     parent = target.parent
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    helpers = Path(tempfile.gettempdir())
-    path = helpers / f"nade-sheet-apply-{stamp}.cmd"
+    path = Path(tempfile.gettempdir()) / f"nade-sheet-apply-{stamp}.cmd"
     log = parent / "nade-sheet-update.log"
     saved = parent / (OLD_DIR_PREFIX + target.name + "-" + stamp)
     backup = str(Path(str(backup_dir)).resolve()) if str(backup_dir or "").strip() else ""
     # Старая папка переименовывается в этот путь целиком (backup_dir — его
     # будущая папка, поэтому готовим только её родителя).
     backup_parent = str(Path(backup).parent) if backup else ""
+    env = {"NS_TARGET": str(target), "NS_NEW": str(new_dir),
+           "NS_SAVED": str(saved), "NS_LOG": str(log)}
+    if backup:
+        env["NS_BACKUP"] = backup
+        env["NS_BACKUP_PARENT"] = backup_parent
     exe_target = "%TARGET%\\" + exe_name
     lines = [
         "@echo off",
         "setlocal EnableExtensions",
-        "cd /d \"%TEMP%\"",
-        f'set "TARGET={target}"',
-        f'set "NEW={new_dir}"',
-        f'set "SAVED={saved}"',
-        f'set "LOG={log}"',
-        (f'set "BACKUP={backup}"' if backup else 'set "BACKUP="'),
-        (f'set "BACKUPPARENT={backup_parent}"' if backup else 'set "BACKUPPARENT="'),
+        'set "TARGET=%NS_TARGET%"',
+        'set "NEW=%NS_NEW%"',
+        'set "SAVED=%NS_SAVED%"',
+        'set "LOG=%NS_LOG%"',
+        (('set "BACKUP=%NS_BACKUP%"', 'set "BACKUPPARENT=%NS_BACKUP_PARENT%"')
+         if backup else ('set "BACKUP="', 'set "BACKUPPARENT="')),
+        "if not defined TARGET goto done",
+        "if not defined NEW goto done",
+        "if not defined LOG goto done",
+        'cd /d "%TEMP%"',
         'echo [%DATE% %TIME%] update to %NEW% >> "%LOG%"',
     ]
     if wait_pid:
@@ -1174,8 +1189,11 @@ def _write_swap_helper(target: Path, new_dir: Path, backup_dir: str | Path | Non
         ":done",
         '(goto) 2>nul & del "%~f0"',
     ]
-    _write_bat(path, lines)
-    return path
+    flat: list[str] = []
+    for ln in lines:
+        flat.extend(ln if isinstance(ln, tuple) else [ln])
+    path.write_bytes("\r\n".join(flat).encode("ascii") + b"\r\n")
+    return path, env
 
 
 def perform_update_deferred(manifest_url: str, target_dir: str | Path,
@@ -1238,10 +1256,10 @@ def perform_update_deferred(manifest_url: str, target_dir: str | Path,
         if restart_token:
             write_restart_marker(new_dir, restart_token, restart_port)
             write_restart_marker(target, restart_token, restart_port)
-        helper = _write_swap_helper(target, new_dir, backup_dir or None,
-                                    exe_name, wait_pid=wait_pid)
+        helper, helper_env = _write_swap_helper(target, new_dir, backup_dir or None,
+                                                exe_name, wait_pid=wait_pid)
         say("перезапуск…")
-        _spawn_detached(["cmd.exe", "/c", str(helper)])
+        _spawn_detached(["cmd.exe", "/c", str(helper)], env=helper_env)
         return {"ok": True, "updated": True, "pending": True,
                 "toVersion": chk["latest"], "helper": str(helper),
                 "newDir": str(new_dir), "backup": backup_dir,
