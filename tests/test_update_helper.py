@@ -25,11 +25,12 @@ stage = target / "data" / "updater" / "stage-20260101-000000"
 stage.mkdir(parents=True)
 (stage / "VERSION").write_text("2.7.0\n", encoding="utf-8")
 
-try:
-    updater._write_apply_helper(target, stage, "CS2NadeSheet.exe")
-    check("helper refused outside Windows", False, "ожидалась ошибка")
-except RuntimeError as e:
-    check("helper refused outside Windows", "Windows" in str(e), e)
+if not updater._IS_WIN:
+    try:
+        updater._write_apply_helper(target, stage, "CS2NadeSheet.exe")
+        check("helper refused outside Windows", False, "ожидалась ошибка")
+    except RuntimeError as e:
+        check("helper refused outside Windows", "Windows" in str(e), e)
 
 saved_win = updater._IS_WIN
 updater._IS_WIN = True

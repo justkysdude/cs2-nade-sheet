@@ -1,6 +1,7 @@
 """Проверка манифеста релиза: windows-платформа указывает на готовый .exe-архив."""
 import base64
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -92,8 +93,10 @@ if r.returncode == 0:
             modes[info.filename] = info.external_attr >> 16
 check("linux archive ships cs2-nade-sheet launcher",
       "cs2-nade-sheet/cs2-nade-sheet" in names, [n for n in names if n.endswith("cs2-nade-sheet")])
-check("linux launcher is executable",
-      bool(modes.get("cs2-nade-sheet/cs2-nade-sheet", 0) & 0o111), oct(modes.get("cs2-nade-sheet/cs2-nade-sheet", 0)))
+if os.name != "nt":  # на Windows права файлов в zip не сохраняются
+    check("linux launcher is executable",
+          bool(modes.get("cs2-nade-sheet/cs2-nade-sheet", 0) & 0o111),
+          oct(modes.get("cs2-nade-sheet/cs2-nade-sheet", 0)))
 check("linux archive keeps user data out",
       not any(n.endswith(("data/config.json", "data/favorites.json", "data/custom_lineups.json")) for n in names),
       [n for n in names if "config.json" in n][:5])
