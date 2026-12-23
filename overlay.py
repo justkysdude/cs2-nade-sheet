@@ -55,7 +55,7 @@ CARD_GAP = 10
 CARD_PAD_X = 16
 CARD_TOP_PAD = 11
 CARD_BOTTOM_PAD = 11
-THUMB_W = 296.0
+THUMB_W = 432.0
 THUMB_H = 167.0  # 16:9
 THUMB_GAP = 12.0
 
@@ -183,6 +183,59 @@ def search_norm(text: str) -> str:
     return " ".join(_SEARCH_RE.sub(" ", text).split())
 
 
+_JPEG_SOF = frozenset(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
+_UNSET = object()
+
+
+def jpeg_size(path: str) -> tuple[int, int] | None:
+    """Ширина×высота JPEG по заголовку (SOF), без декодирования картинки.
+
+    GdkPixbuf.get_file_info читал заголовок примерно 7 мс на файл — на первой
+    смене карты это 0.7 с лага. Здесь только чтение первых байт и разбор
+    маркеров: в десятки раз быстрее.
+    """
+    try:
+        with open(path, "rb") as f:
+            data = f.read(4096)
+            if len(data) < 4 or data[:2] != b"\xff\xd8":
+                return None
+            i = 2
+            for _ in range(4096):
+                while i + 1 < len(data) and data[i] != 0xFF:
+                    i += 1
+                if i + 1 >= len(data):
+                    data += f.read(65536)
+                    if i + 1 >= len(data):
+                        return None
+                    continue
+                marker = data[i + 1]
+                if marker == 0xFF:
+                    i += 1
+                    continue
+                if marker == 0xD8 or 0xD0 <= marker <= 0xD7:
+                    i += 2
+                    continue
+                if marker == 0xD9:
+                    return None
+                if i + 4 > len(data):
+                    data += f.read(65536)
+                    if i + 4 > len(data):
+                        return None
+                seg = int.from_bytes(data[i + 2:i + 4], "big")
+                if marker in _JPEG_SOF:
+                    if i + 9 > len(data):
+                        data += f.read(65536)
+                    if i + 9 > len(data):
+                        return None
+                    h = int.from_bytes(data[i + 5:i + 7], "big")
+                    w = int.from_bytes(data[i + 7:i + 9], "big")
+                    return (w, h) if w and h else None
+                i += 2 + seg
+            return None
+    except OSError:
+        return None
+
+
 class ImageStore:
     """LRU-кэш превью-подсказок (data/img/<id>.jpg или пара <id>_land/_stand) → surface."""
 
@@ -193,6 +246,7 @@ class ImageStore:
         self._missing: set[str] = set()
         self._files_cache: dict[str, list[str]] = {}
         self._sizes_cache: dict[str, list[tuple[int, int]]] = {}
+        self._path_sizes: dict[str, tuple[int, int] | None] = {}
 
     def path(self, rid: str) -> str:
         return os.path.join(self.img_dir, f"{rid}.jpg")
@@ -217,13 +271,37 @@ class ImageStore:
             return hit
         out = []
         for f in self.files(rid):
-            try:
-                info = GdkPixbuf.Pixbuf.get_file_info(f)
-                out.append((int(info[1]), int(info[2])))
-            except Exception:  # noqa: BLE001
+            sz = self._path_sizes.get(f, _UNSET)
+            if sz is _UNSET:
+                sz = jpeg_size(f)
+                self._path_sizes[f] = sz
+            if not sz:
                 return []
+            out.append(sz)
         self._sizes_cache[rid] = out
         return out
+
+    def warm_meta(self, rids) -> None:
+        """Фоном заполняет размеры кадров всех раскидок: первая смена карты
+        больше не ждёт диск (было ~0.7 с на Linux, до 1.0 с под Wine)."""
+        ids = [rid for rid in rids if rid]
+        if not ids:
+            return
+        already = getattr(self, "_warm_thread", None)
+        if already is not None and already.is_alive():
+            return
+
+        def run():
+            for rid in ids:
+                try:
+                    self.files(rid)
+                    self.sizes(rid)
+                except Exception:  # noqa: BLE001
+                    continue
+
+        thread = threading.Thread(target=run, name="nade-img-meta", daemon=True)
+        self._warm_thread = thread
+        thread.start()
 
     def has(self, rid: str) -> bool:
         return rid not in self._missing and bool(self.files(rid))
@@ -508,6 +586,22 @@ class NadeOverlay:
         slugs = sorted(counts, key=lambda s: (order_idx.get(s, 999), s))
         self.maps = [{"slug": s, "name": names.get(s, s.title()), "count": counts[s]}
                      for s in slugs]
+        # Фоном кэшируем размеры кадров: первая карта открывается без лага.
+        self._warm_img_meta()
+
+    def _warm_img_meta(self) -> None:
+        try:
+            GLib.timeout_add(400, self._start_img_meta_warm)
+        except Exception:  # noqa: BLE001
+            self._start_img_meta_warm()
+
+    def _start_img_meta_warm(self):
+        try:
+            rids = [r.get("id") for r in self.lineups]
+            self.imgstore.warm_meta(rids)
+        except Exception:  # noqa: BLE001
+            pass
+        return False
 
     @staticmethod
     def _build_search_blob(r: dict) -> str:
@@ -1213,6 +1307,7 @@ class NadeOverlay:
             self._validate_state()
             self.partials = {}
             self.imgstore = ImageStore(IMG_DIR)
+            self._warm_img_meta()
             self._tag_cache = {}
             self.chrome = None
             self.invalidate()
@@ -1902,8 +1997,12 @@ class NadeOverlay:
         parts["where"] = where_lay
 
         use_img = self.images and self.imgstore.has(r["id"])
+        # Фото занимает столько, сколько задано в Студии (по умолчанию 432 px),
+        # но не съедает колонку с инструкцией: ей остаётся минимум 200 px вместе
+        # с зазором 12 px. В панели 720 px это ровно 432 + 12 + 200.
+        thumb_w = min(THUMB_W, max(160.0, content_w - 212.0))
         frames: list[tuple[str, float]] = []
-        thumb_h = THUMB_H
+        thumb_h = thumb_w * 9.0 / 16.0
         if use_img:
             files = self.imgstore.files(r["id"])
             if len(files) == 2:
@@ -1911,9 +2010,9 @@ class NadeOverlay:
                 if len(szs) == 2 and all(sz[1] for sz in szs):
                     ars = [sz[0] / float(sz[1]) for sz in szs]
                     # Два кадра рядом: общая высота, ширины по пропорциям.
-                    thumb_h = THUMB_W / sum(ars)
+                    thumb_h = thumb_w / sum(ars)
                     frames = list(zip(files, ars))
-        col_w = content_w - THUMB_W - THUMB_GAP if use_img else content_w
+        col_w = content_w - thumb_w - THUMB_GAP if use_img else content_w
 
         # 2D-схема: только если есть радар и координаты броска.
         use_mm = bool(self.minimap and mmap.has_minimap(r))
@@ -1979,10 +2078,10 @@ class NadeOverlay:
                                           "h": float(dh)})
                         yy += dh
             parts["thumb"] = {
-                "rid": r["id"], "w": THUMB_W, "h": thumb_h,
+                "rid": r["id"], "w": thumb_w, "h": thumb_h,
                 "community": bool(r.get("community")), "frames": frames,
             }
-            parts["col"] = {"x": THUMB_W + THUMB_GAP, "w": col_w, "items": col_items}
+            parts["col"] = {"x": thumb_w + THUMB_GAP, "w": col_w, "items": col_items}
             h += 7.0 + max(thumb_h, yy)
         else:
             if guide_lay is not None:
@@ -2478,7 +2577,7 @@ class NadeOverlay:
             # Блок (кадры + подписи под ними) по центру свободного места.
             top = base_top + max(0.0, (bottom - base_top - (fh + 96.0)) / 2.0)
             fx = x0 + (inner - fh * sum(ars)) / 2.0
-            for path, ar, label in zip(files, ars, ("ПРИЛЁТ", "ВСТАНЬ ЗДЕСЬ")):
+            for path, ar in zip(files, ars):
                 fw = fh * ar
                 surf = self.imgstore.get_file(path, fw, fh)
                 rounded_rect(cr, fx, top, fw, fh, 8.0)
@@ -2495,7 +2594,6 @@ class NadeOverlay:
                 set_color(cr, PANEL_BORDER, 0.85)
                 cr.set_line_width(1.0)
                 cr.stroke()
-                self._draw_tag(cr, label, fx + 6.0, top + 6.0)
                 fx += fw
             # текст под кадрами: куда кидать и setpos
             ty = top + fh + 14.0
@@ -2955,8 +3053,6 @@ class NadeOverlay:
                 cr.set_line_width(1.0)
                 cr.stroke()
                 fx += fw
-            self._draw_tag(cr, "ПРИЛЁТ", x + 5.0, y + 5.0)
-            self._draw_tag(cr, "ВСТАНЬ ЗДЕСЬ", fx - frames[-1][1] * h + 5.0, y + 5.0)
             return
         surf = self.imgstore.get(thumb["rid"], w, h)
         rounded_rect(cr, x, y, w, h, 7.0)
@@ -2979,9 +3075,6 @@ class NadeOverlay:
         cr.stroke()
         if thumb.get("community"):
             self._draw_tag(cr, "ПРЕВЬЮ ВИДЕО · COMMUNITY", x + 5.0, y + 5.0)
-        else:
-            self._draw_tag(cr, "ПРИЛЁТ", x + 5.0, y + 5.0)
-            self._draw_tag(cr, "ВСТАНЬ ЗДЕСЬ", x + w / 2.0 + 5.0, y + 5.0)
 
     def _radar_surface(self, path: str, w: float, h: float):
         """Радар, уменьшенный до размера схемы: не держим в памяти 1024×1024."""

@@ -111,7 +111,7 @@ DEFAULT_LAYOUT = {
     "opacity": 0.88,
     "font_scale": 1.0,
     "card_gap": 10,
-    "thumb_width": 296,
+    "thumb_width": 432,
     "show_images": True,
     "show_minimap": True,
     "side": "right",
@@ -147,7 +147,7 @@ DEFAULT_STUDIO = {
 }
 
 DEFAULT_CONFIG = {
-    "version": 1,
+    "version": 2,
     "keybinds": DEFAULT_BINDS,
     "theme": DEFAULT_THEME,
     "layout": DEFAULT_LAYOUT,
@@ -231,7 +231,7 @@ def lineup_where_text(r: dict, lineups=None) -> str:
     Позиции берутся из данных csnades (проверенные имена точек), направление —
     из setang прицела при броске, расстояние — по координатам (мировые ->
     радар). Для community-раскидок без координат остаётся только название
-    позиции: в этом случае ориентир — кадр «ВСТАНЬ ЗДЕСЬ».
+    позиции: в этом случае ориентир — правый кадр с точкой броска.
     """
     frm = " ".join(str(r.get("titleFrom") or "").split())
     to = " ".join(str(r.get("titleTo") or "").split())
@@ -241,7 +241,7 @@ def lineup_where_text(r: dict, lineups=None) -> str:
         geo = _mm.aim_geometry(r, lineups)
     except Exception:  # noqa: BLE001
         geo = None
-    head = f"Встань на «{frm}»" if frm else "Встань как на кадре «ВСТАНЬ ЗДЕСЬ»"
+    head = f"Встань на «{frm}»" if frm else "Встань как на правом кадре (точка броска)"
     if geo and geo.get("dir"):
         head += f", лицом на {geo['dir']}"
     out = head + "."
@@ -313,14 +313,19 @@ def normalize_config(cfg: dict) -> dict:
         th2[k] = valid_color(th.get(k), dv)
     c["theme"] = th2
     # layout
-    lay = c.get("layout") or {}
+    lay = dict(c.get("layout") or {})
+    # 2.10.1: ширина фото-подсказки по умолчанию выросла 296 → 432 px.
+    # Конфиги, где осталось старое значение по умолчанию, переводим на новое;
+    # собственные значения пользователя (кроме 296) не трогаем.
+    if int(c.get("version") or 1) < 2 and lay.get("thumb_width") in (None, 296):
+        lay["thumb_width"] = 432
     c["layout"] = {
         "panel_width": int(clamp(lay.get("panel_width"), 520, 1400, 720)),
         "margin": int(clamp(lay.get("margin"), 0, 120, 16)),
         "opacity": round(clamp(lay.get("opacity"), 0.35, 1.0, 0.88), 2),
         "font_scale": round(clamp(lay.get("font_scale"), 0.75, 1.5, 1.0), 2),
         "card_gap": int(clamp(lay.get("card_gap"), 4, 24, 10)),
-        "thumb_width": int(clamp(lay.get("thumb_width"), 180, 460, 296)),
+        "thumb_width": int(clamp(lay.get("thumb_width"), 180, 460, 432)),
         "show_images": bool(lay.get("show_images", True)),
         "show_minimap": bool(lay.get("show_minimap", True)),
         "side": "left" if str(lay.get("side") or "right").strip().lower() == "left" else "right",
@@ -358,7 +363,7 @@ def normalize_config(cfg: dict) -> dict:
     # Старые конфиги (<=2.1.x) содержали блок авторежима GSI — убираем его,
     # чтобы в файле не оставалось мёртвых настроек и токена.
     c.pop("gsi", None)
-    c["version"] = 1
+    c["version"] = 2
     return c
 
 

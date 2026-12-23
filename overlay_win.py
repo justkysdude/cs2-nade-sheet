@@ -585,7 +585,7 @@ class WinOverlay:
             return
         for r in lineups:
             try:
-                for path, _label in self._photo_files(r["id"]):
+                for path in self._photo_files(r["id"]):
                     self._frame_size(path)
             except Exception:  # noqa: BLE001
                 continue
@@ -1850,11 +1850,13 @@ class WinOverlay:
         out: list = []
         frames = ncfg.lineup_frames(rid)
         if frames:
-            out = [(frames[0], "ПРИЛЁТ"), (frames[1], "ВСТАНЬ ЗДЕСЬ")]
+            # Подписи кадров не нужны: левый — прилёт, правый — точка броска,
+            # это видно по самим кадрам. Плашки поверх фото только мешали.
+            out = [frames[0], frames[1]]
         else:
             p = self._img_path(rid)
             if p.is_file():
-                out = [(p, "")]
+                out = [p]
         cache[rid] = out
         return out
 
@@ -2031,19 +2033,21 @@ class WinOverlay:
                 return hit
         pad = 16
         cw = self.panel_w - 44 - 2 * pad
-        thumb_w = min(float(self.cfg["layout"]["thumb_width"]), cw * 0.5)
+        # Фото занимает столько, сколько задано в Студии (по умолчанию 432 px),
+        # но не съедает колонку с инструкцией: ей остаётся минимум 200 px вместе
+        # с зазором 12 px. В панели 720 px это ровно 432 + 12 + 200.
+        thumb_w = min(float(self.cfg["layout"]["thumb_width"]), max(180.0, cw - 212.0))
         thumb_h = thumb_w * 9.0 / 16.0
         files = self._photo_files(r["id"])
         use_img = bool(self.images and Image is not None and ImageTk is not None and files)
         frames = []
         if use_img and len(files) == 2:
-            sizes = [self._frame_size(p) for p, _ in files]
+            sizes = [self._frame_size(p) for p in files]
             if all(sizes):
                 ars = [max(0.05, sw / float(sh or 1)) for sw, sh in sizes]
                 # Пара кадров встаёт в общий бокс без полей: высота общая.
                 thumb_h = thumb_w / sum(ars)
-                frames = [{"path": p, "label": lab, "w": thumb_h * ar}
-                          for (p, lab), ar in zip(files, ars)]
+                frames = [{"path": p, "w": thumb_h * ar} for p, ar in zip(files, ars)]
         title = f"{r.get('titleFrom') or ''}  →  {r.get('titleTo') or ''}".strip(" →") or "Раскидка"
         title = self._fit_lines(title, self.f_card_title, cw, 3)
         title_lines = self._wrap_lines(title, self.f_card_title, cw)
@@ -2609,8 +2613,6 @@ class WinOverlay:
                                                fill=th["console_bg"], outline=th["panel_border"])
                         c.create_rectangle(fx, cyy, fx + fw, cyy + th_h,
                                            outline=th["panel_border"])
-                        if fr.get("label"):
-                            self._frame_tag(fx + 4, cyy + 4, fr["label"])
                         fx += fw
                 if not drawn:
                     photo = self._get_photo(self._img_path(r["id"]),
@@ -2768,7 +2770,7 @@ class WinOverlay:
                                        max(1, min(3, int(text_room // max(1.0, lh)))))
             note_h = self._wrap_lines(note_txt, self.f_small, avail_w) * lh + 6
         if len(files) == 2:
-            sizes = [self._frame_size(p) for p, _ in files]
+            sizes = [self._frame_size(p) for p in files]
             ars = [max(0.05, (s[0] / float(s[1] or 1))) if s else 1.0 for s in sizes]
             fh = min(avail_h, avail_w / sum(ars))
             fw_total = fh * sum(ars)
@@ -2781,7 +2783,7 @@ class WinOverlay:
         # ---- кадры
         if len(files) == 2:
             fx = PAD + (avail_w - fw_total) / 2.0
-            for (path, label), ar in zip(files, ars):
+            for path, ar in zip(files, ars):
                 fw = fh * ar
                 photo = self._get_photo(path, int(round(fw * self.dpi)), int(round(fh * self.dpi)))
                 if photo is not None:
@@ -2790,8 +2792,6 @@ class WinOverlay:
                     c.create_rectangle(fx, top, fx + fw, top + fh,
                                        fill=th["console_bg"], outline=th["panel_border"])
                 c.create_rectangle(fx, top, fx + fw, top + fh, outline=th["panel_border"])
-                if label:
-                    self._frame_tag(fx + 6, top + 6, label)
                 fx += fw
         else:
             fx = PAD + (avail_w - fw_total) / 2.0
@@ -2845,13 +2845,6 @@ class WinOverlay:
                               "cmd": "next_page" if key == "big_next" else "prev_page", "arg": None,
                               "tip_title": "Следующая раскидка" if key == "big_next" else "Предыдущая раскидка",
                               "tip_hint": "ЛКМ · колесо · " + self._kb_short("next_page" if key == "big_next" else "prev_page")})
-
-    def _frame_tag(self, x, y, text):
-        """Подпись кадра («ПРИЛЁТ» / «ВСТАНЬ ЗДЕСЬ») поверх картинки."""
-        th = self._theme()
-        w = self._ms(self.f_small, text) + 10
-        self._round_rect(x, y, w, 15, 4, fill=th["console_bg"], outline=th["panel_border"], width=1)
-        self._text(x + w / 2, y + 7.5, text, self.f_small, th["muted"], anchor="center")
 
     def _draw_minimap_win(self, r, x, y, size):
         pts = mmap.points(r)

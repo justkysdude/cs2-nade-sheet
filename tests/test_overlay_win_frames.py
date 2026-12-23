@@ -1,7 +1,7 @@
 """Регрессии для двух кадров раскидки, крупного кадра и быстрой отрисовки.
 
 Проверяем без Tk/окна (как test_overlay_win_layout):
-  * пара кадров <id>_land / <id>_stand даёт в карточке два кадра с подписями,
+  * пара кадров <id>_land / <id>_stand даёт в карточке два кадра без подписей,
     высота бокса считается по сумме пропорций (без полей между кадрами);
   * community-раскидки без пары по-прежнему рисуются одной склейкой;
   * `_draw_cards` рисует оба кадра, `_draw_big` — оба во весь оверлей;
@@ -169,8 +169,8 @@ with_frames(ov, {FRAME_ID}, {SINGLE_ID})
 m = ov._card_metrics(dict(BASE, id=FRAME_ID))
 frames = m.get("frames") or []
 check("пара кадров: в карточке два кадра", len(frames) == 2, str(frames))
-check("пара кадров: подписи «ПРИЛЁТ» и «ВСТАНЬ ЗДЕСЬ»",
-      [f["label"] for f in frames] == ["ПРИЛЁТ", "ВСТАНЬ ЗДЕСЬ"], str([f["label"] for f in frames]))
+check("пара кадров: без подписей поверх фото",
+      all("label" not in f for f in frames), str(frames))
 check("пара кадров: файлы _land и _stand",
       all(f["path"].name.endswith(("_land.jpg", "_stand.jpg")) for f in frames),
       str([f["path"].name for f in frames]))
@@ -189,6 +189,21 @@ check("склейка без пары: кадров нет, обычная 16:9 
       not ms_single.get("frames") and ms_single["use_img"]
       and abs(ms_single["thumb_h"] - ms_single["thumb_w"] * 9.0 / 16.0) < 0.5,
       str(ms_single.get("frames")))
+
+# Фото по умолчанию 432 px, но колонка с инструкцией не сжимается меньше 200 px.
+check("ширина фото по умолчанию 432", ncfg.DEFAULT_LAYOUT["thumb_width"] == 432,
+      ncfg.DEFAULT_LAYOUT["thumb_width"])
+check("фото 432 в панели 720", abs(m["thumb_w"] - 432.0) < 0.5, m["thumb_w"])
+check("колонка текста не уже 200 px", m["col_w"] >= 200.0 - 0.5, m["col_w"])
+_old_w = ov.panel_w
+ov.panel_w = 520
+ov._card_cache.clear()
+m_narrow = ov._card_metrics(dict(BASE, id=FRAME_ID))
+ov.panel_w = _old_w
+ov._card_cache.clear()
+check("в узкой панели фото ужимается и не давит текст",
+      m_narrow["thumb_w"] <= m_narrow["cw"] - 200.0 + 0.5 and m_narrow["col_w"] >= 199.5,
+      f"thumb={m_narrow['thumb_w']} cw={m_narrow['cw']} col={m_narrow['col_w']}")
 
 ov.images = False
 ov._card_cache.clear()
@@ -218,7 +233,7 @@ imgs = ov.canvas.images()
 check("_draw_cards: два create_image для пары кадров + одна миниатюра",
       len(imgs) == 3, str([(c[1][0], c[2].get("image")) for c in imgs]))
 tags = [t for t in ov.canvas.texts() if t in ("ПРИЛЁТ", "ВСТАНЬ ЗДЕСЬ")]
-check("_draw_cards: подписи кадров нарисованы", tags == ["ПРИЛЁТ", "ВСТАНЬ ЗДЕСЬ"], str(tags))
+check("_draw_cards: плашек поверх кадров нет", tags == [], str(tags))
 
 ov.big_open = True
 ov.big_id = FRAME_ID
@@ -228,7 +243,7 @@ imgs = ov.canvas.images()
 check("_draw_big: оба кадра во весь оверлей", len(imgs) == 2,
       str([(c[1][0], c[1][1]) for c in imgs]))
 big_tags = [t for t in ov.canvas.texts() if t in ("ПРИЛЁТ", "ВСТАНЬ ЗДЕСЬ")]
-check("_draw_big: подписи кадров", big_tags == ["ПРИЛЁТ", "ВСТАНЬ ЗДЕСЬ"], str(big_tags))
+check("_draw_big: плашек поверх кадров нет", big_tags == [], str(big_tags))
 texts = ov.canvas.texts()
 check("_draw_big: инструкция и setpos под кадрами",
       any("Встань" in t or "На бегу" in t or "Кидай" in t for t in texts)

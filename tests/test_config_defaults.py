@@ -51,6 +51,20 @@ norm = ncfg.normalize_config({"studio": {"lang": "de", "theme": "neon", "start_t
 check("studio values normalized", norm["lang"] == "ru" and norm["theme"] == "dark"
       and norm["start_tab"] == "binds", norm)
 
+# Ширина фото-подсказки: 432 px по умолчанию, старые конфиги (v1 с 296) мигрируют,
+# а собственные значения пользователя остаются.
+check("thumb_width 432 в умолчаниях", ncfg.DEFAULT_LAYOUT["thumb_width"] == 432,
+      ncfg.DEFAULT_LAYOUT["thumb_width"])
+check("thumb_width 432 у пустого конфига",
+      ncfg.normalize_config({})["layout"]["thumb_width"] == 432)
+check("старый конфиг v1 с 296 → 432",
+      ncfg.normalize_config({"version": 1, "layout": {"thumb_width": 296}})["layout"]["thumb_width"] == 432)
+check("своя ширина фото сохраняется",
+      ncfg.normalize_config({"version": 1, "layout": {"thumb_width": 350}})["layout"]["thumb_width"] == 350)
+check("в v2 значение 296 больше не переписывается",
+      ncfg.normalize_config({"version": 2, "layout": {"thumb_width": 296}})["layout"]["thumb_width"] == 296)
+check("normalize повышает версию конфига до 2", ncfg.normalize_config({})["version"] == 2)
+
 os.environ["NADE_SHEET_DEV"] = "1"
 check("dev machine forced on", ncfg.is_dev_machine() is True)
 os.environ["NADE_SHEET_DEV"] = "0"

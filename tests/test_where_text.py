@@ -79,7 +79,8 @@ check("community без координат: без направления и м�
       txt.startswith("Встань на «") and "лицом" not in txt and " м." not in txt, txt)
 
 txt = ncfg.lineup_where_text({"id": "x", "map": "mirage"}, lineups)
-check("без данных — ориентир на кадр", txt == "Встань как на кадре «ВСТАНЬ ЗДЕСЬ».", txt)
+check("без данных — ориентир на правый кадр",
+      txt == "Встань как на правом кадре (точка броска).", txt)
 
 # все раскидки: текст собирается и не разрастается
 longest = max(len(ncfg.lineup_where_text(x, lineups)) for x in lineups)
