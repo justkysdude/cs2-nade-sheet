@@ -355,6 +355,8 @@ class WinOverlay:
         self._mouse_pressed: set[str] = set()
         self._wheel_ts = 0.0
         self._cursor_on_overlay = False
+        self._quit_armed = False
+        self._quit_timer = None
         self._hotkeys_q: "queue.Queue[str]" = queue.Queue()
         self._prev_fg = 0
         self._win_used = False
@@ -1247,10 +1249,12 @@ class WinOverlay:
             self._close_search(render=False)
         if self.help_open and cmd not in ("status", "ping", "toggle_help", "open_help",
                                            "close_help", "set_help", "open_studio",
-                                           "reload", "hide", "toggle"):
+                                           "reload", "hide", "toggle", "quit"):
             self.help_open = False
         if cmd in ("status", "ping"):
             return self.status()
+        if cmd == "quit":
+            return self._quit_command(arg)
         if cmd == "reload":
             self.reload_all()
             return self.status()
@@ -1434,6 +1438,46 @@ class WinOverlay:
         self._save_state()
         self.render()
         return self.status()
+
+    def _quit_command(self, arg) -> dict:
+        """Выход из оверлея: «quit» — сразу, «quit» с arg=ask — по второму клику.
+
+        arg=ask используется кнопкой в панели «?»: случайный клик не должен
+        выгружать оверлей, поэтому сначала включается «взведённое» состояние
+        на 5 секунд.
+        """
+        ask = str(arg or "").strip().lower() in ("ask", "confirm")
+        if ask and not self._quit_armed:
+            self._quit_armed = True
+            try:
+                if self._quit_timer:
+                    self.root.after_cancel(self._quit_timer)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                self._quit_timer = self.root.after(5000, self._disarm_quit)
+            except Exception:  # noqa: BLE001
+                self._quit_timer = None
+            self.render()
+            return self.status()
+        self._quit_armed = False
+        # Отвечаем запросившему (IPC) уже после выхода из главного цикла.
+        try:
+            self.root.after(60, self.quit)
+        except Exception:  # noqa: BLE001
+            pass
+        return self.status()
+
+    def _disarm_quit(self):
+        self._quit_timer = None
+        if not self._quit_armed:
+            return
+        self._quit_armed = False
+        try:
+            if self.visible:
+                self.render()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _show(self):
         self.visible = True
@@ -1993,12 +2037,19 @@ class WinOverlay:
         if self.help_open:
             hc = (PAD + inner - 82.0, cards_top + 6.0, 78.0, 24.0)
             hs = (PAD, self._cards_bottom - 28.0, 150.0, 24.0)
+            hq = (PAD + inner - 156.0, self._cards_bottom - 28.0, 156.0, 24.0)
             self._help_close_rect = hc
             self._help_studio_rect = hs
+            self._help_quit_rect = hq
             hits.append({"key": "help_close", "rect": hc, "cmd": "close_help", "arg": None,
                          "tip_title": "Закрыть помощь", "tip_hint": "ЛКМ — вернуться к карточкам"})
             hits.append({"key": "help_studio", "rect": hs, "cmd": "open_studio", "arg": None,
                          "tip_title": "Открыть Студию", "tip_hint": "ЛКМ — конструктор: бинды, тема, свои раскидки, обновления"})
+            hits.append({"key": "help_quit", "rect": hq, "cmd": "quit", "arg": "ask",
+                         "tip_title": "Выгрузить оверлей из памяти",
+                         "tip_hint": ("Ещё раз — и процесс завершится" if getattr(self, "_quit_armed", False) else
+                                      "ЛКМ — полностью закрыть оверлей: процесс завершится, бинд его не откроет; "
+                                      "второй клик подтверждает")})
         self.hits = hits
         self._page_info = (len(pages), len(filtered))
         return pages
@@ -2057,7 +2108,7 @@ class WinOverlay:
             key = rec["key"]
             if key == "help_btn" or key == "search_box" or key == "search_clear":
                 continue
-            if key.startswith("fav:") or key in ("help_close", "help_studio"):
+            if key.startswith("fav:") or key in ("help_close", "help_studio", "help_quit"):
                 continue
             if key.startswith("footer:"):
                 continue
@@ -2319,6 +2370,8 @@ class WinOverlay:
         self.canvas.create_line(PAD, ly, PAD + inner, ly, fill=th["panel_border"])
         ly += 6
         lines = [
+            "Выгрузить оверлей (кнопка справа внизу): процесс завершится и из памяти пропадёт — "
+            "второй клик подтверждает; запустить снова — ярлык или .bat.",
             "Мышь: клик по чипам, звёздам ☆/★, полю поиска, кнопкам подвала; наведи — подсказка.",
             f"Режим мыши ({self._kb_short('toggle_mouse')}): вся панель ловит мышь; выкл — клики проходят в игру.",
             f"Поиск ({self._kb_short('toggle_search')}): слова через пробел; Enter/Esc — вернуться в игру. "
@@ -2334,6 +2387,24 @@ class WinOverlay:
         sx, sy, sw, sh = self._help_studio_rect
         self._round_rect(sx, sy, sw, sh, 7, fill=th["chip_bg"], outline=th["chip_border"])
         self._text(sx + sw / 2, sy + sh / 2, "Открыть Студию", self.f_small, th["text"], anchor="center")
+        self._draw_help_quit(th)
+
+    def _draw_help_quit(self, th):
+        """Кнопка «выгрузить оверлей»: второй клик подтверждает выход."""
+        qx, qy, qw, qh = self._help_quit_rect
+        hov = self.hover == "help_quit"
+        armed = self._quit_armed
+        if armed:
+            fill, outline, tcol = "#8f2130", "#ff6b7a", "#ffe6ea"
+            label = "Точно выйти? Ещё раз"
+        elif hov:
+            fill, outline, tcol = th["chip_bg"], th["accent"], "#fff"
+            label = "Выгрузить оверлей"
+        else:
+            fill, outline, tcol = th["chip_bg"], "#8c3b46", "#ffb3bd"
+            label = "Выгрузить оверлей"
+        self._round_rect(qx + 0.5, qy + 0.5, qw - 1, qh - 1, 7, fill=fill, outline=outline, width=1)
+        self._text(qx + qw / 2, qy + qh / 2, label, self.f_small, tcol, anchor="center")
 
     def _draw_hover_tip(self):
         self.canvas.delete("tip")
@@ -2421,15 +2492,38 @@ class WinOverlay:
         self.handle_command({"cmd": cmd, "arg": arg} if arg is not None else {"cmd": cmd})
 
     def quit(self):
+        """Полностью выгрузить оверлей: хуки, IPC-сокет и процесс."""
         try:
-            self._ipc = None
-            if IS_WIN and getattr(self, "_hook", None):
-                _UnhookWindowsHookEx(self._hook)
-                self._hook = None
+            self._ipc_close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if IS_WIN:
+                for attr in ("_hook", "_mouse_hook"):
+                    handle = getattr(self, attr, None)
+                    if handle:
+                        _UnhookWindowsHookEx(handle)
+                        setattr(self, attr, None)
         except Exception:  # noqa: BLE001
             pass
         try:
             self.root.destroy()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _ipc_close(self):
+        """Закрыть IPC и удалить файл порта/сокета, чтобы оверлей считался выгруженным."""
+        srv = getattr(self, "_ipc", None)
+        self._ipc = None
+        try:
+            if srv is not None:
+                srv.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            p = Path(str(ncfg.overlay_socket_path()))
+            if p.exists():
+                p.unlink()
         except Exception:  # noqa: BLE001
             pass
 

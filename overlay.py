@@ -252,6 +252,7 @@ class NadeOverlay:
         self._cursor_pointer = None
         self._cursor_default = None
         self.help_open = False
+        self._quit_armed = False
         self._title_text = "CS2 · ШПАРГАЛКА ПО РАСКИДКАМ"
         self._cli_monitor = monitor_index
         self.panel_side = "right"
@@ -1116,12 +1117,14 @@ class NadeOverlay:
             self._set_search_active(False)
         if self.help_open and cmd not in (
                 "status", "ping", "toggle_help", "open_help", "close_help",
-                "open_studio", "reload", "hide", "toggle"):
+                "open_studio", "reload", "hide", "toggle", "quit"):
             self.help_open = False
             self.invalidate()
 
         if cmd in ("status", "ping"):
             return self.status()
+        if cmd == "quit":
+            return self._quit_command(arg)
         if cmd == "reload":
             old_show = self.cfg["layout"].get("show_images")
             old_mm = self.cfg["layout"].get("show_minimap")
@@ -1562,6 +1565,11 @@ class NadeOverlay:
             "rect": (x0, cards_bottom - 28.0, 150.0, 24.0),
             "layout": self._layout("Открыть Студию", FONT_FOOTER_BTN),
         }
+        help_quit = {
+            "key": "help_quit",
+            "rect": (x0 + inner - 156.0, cards_bottom - 28.0, 156.0, 24.0),
+            "layout": self._layout("Выгрузить оверлей", FONT_FOOTER_BTN),
+        }
 
         self.chrome = {
             "divider1": divider1,
@@ -1587,6 +1595,7 @@ class NadeOverlay:
             "help_btn": help_btn,
             "help_close": help_close,
             "help_studio": help_studio,
+            "help_quit": help_quit,
         }
 
     def _rebuild_hit_rects(self) -> None:
@@ -1673,6 +1682,16 @@ class NadeOverlay:
                     "tip_title": "Открыть Студию (конструктор)",
                     "tip_hint": "ЛКМ — открыть приложение: бинды, тема, свои раскидки, "
                                 "обновления · " + self._kb("open_studio"),
+                })
+            hq = ch.get("help_quit")
+            if hq is not None:
+                items.append({
+                    "key": "help_quit", "rect": hq["rect"],
+                    "cmd": "quit", "arg": "ask",
+                    "tip_title": "Выгрузить оверлей из памяти",
+                    "tip_hint": ("Ещё раз — и процесс завершится" if self._quit_armed else
+                                 "ЛКМ — полностью закрыть оверлей: процесс завершится; "
+                                 "второй клик подтверждает. Запустить снова — ./run.sh start"),
                 })
         # Звёздочки избранного на карточках текущей страницы.
         if not self.help_open and self.pages and 0 <= self.page < len(self.pages):
@@ -2331,11 +2350,42 @@ class NadeOverlay:
                 "key": hs["key"], "rect": hs["rect"], "layout": hs["layout"],
                 "cmd": "open_studio", "arg": None, "label": "Открыть Студию",
             })
+        hq = chrome.get("help_quit")
+        if hq is not None:
+            self._draw_help_quit(cr, hq)
             note = "Конструктор: бинды · тема · свои раскидки · обновления"
             nlay = self._layout(note, "Noto Sans 8.4")
             nw, nh = self._pixel_size(nlay)
-            self._draw_layout(cr, nlay, x0 + inner - nw,
-                              hs["rect"][1] + (hs["rect"][3] - nh) / 2.0, DIM)
+            ny = hq["rect"][1] - nh - 3.0
+            if ny > ly:
+                self._draw_layout(cr, nlay, x0 + inner - nw, ny, DIM)
+
+    def _draw_help_quit(self, cr, hq: dict) -> None:
+        """Кнопка «выгрузить оверлей»: второй клик подтверждает выход."""
+        x, y, w, h = hq["rect"]
+        hovered = self._hover_key == "help_quit"
+        armed = self._quit_armed
+        rounded_rect(cr, x, y, w, h, 7.0)
+        if armed:
+            set_color(cr, "#b3261e" if hovered else "#8f2130", 1.0)
+            cr.fill()
+            tcolor = "#ffe6ea"
+            lay = self._layout("Точно выйти? Ещё раз", FONT_FOOTER_BTN)
+        elif hovered:
+            set_color(cr, ACCENT, 1.0)
+            cr.fill()
+            tcolor = "#1c111a"
+            lay = hq["layout"]
+        else:
+            set_color(cr, CHIP_BG, 0.96)
+            cr.fill_preserve()
+            set_color(cr, "#8c3b46", 0.9)
+            cr.set_line_width(1.0)
+            cr.stroke()
+            tcolor = "#ffb3bd"
+            lay = hq["layout"]
+        tw, th = self._pixel_size(lay)
+        self._draw_layout(cr, lay, x + (w - tw) / 2.0, y + (h - th) / 2.0, tcolor)
 
     def _draw_search_box(self, cr) -> None:
         chrome = self.chrome
@@ -2653,6 +2703,31 @@ class NadeOverlay:
     def _quit(self, *_args) -> bool:
         self._cleanup()
         Gtk.main_quit()
+        return False
+
+    def _quit_command(self, arg) -> dict:
+        """Выход из оверлея: «quit» — сразу, «quit» с arg=ask — по второму клику.
+
+        Кнопка «Выгрузить оверлей» в панели «?» сначала взводит подтверждение,
+        чтобы случайный клик не убил оверлей.
+        """
+        ask = str(arg or "").strip().lower() in ("ask", "confirm")
+        if ask and not self._quit_armed:
+            self._quit_armed = True
+            GLib.timeout_add(5000, self._disarm_quit)
+            if self.visible:
+                self.invalidate()
+            return self.status()
+        self._quit_armed = False
+        # Отвечаем запросившему (IPC) уже после выхода из главного цикла.
+        GLib.timeout_add(80, self._quit)
+        return self.status()
+
+    def _disarm_quit(self) -> bool:
+        if self._quit_armed:
+            self._quit_armed = False
+            if self.visible:
+                self.invalidate()
         return False
 
     def _reload(self, *_args) -> bool:

@@ -203,6 +203,26 @@ ow.user32 = None
 ov3 = make_ov()
 check("_kb_short uses Win+", ov3._kb_short("toggle") == "Win+F1", ov3._kb_short("toggle"))
 
+# панель «?»: кнопка выгрузки оверлея на месте и не наезжает на другие
+for width in (720, 520, 420):
+    ov4 = make_ov(width=width)
+    ov4.help_open = True
+    ov4._layout_for_width(ov4._filtered())
+    hits = {h["key"]: h for h in ov4.hits}
+    q = hits.get("help_quit")
+    check(f"w={width}: help panel has quit button", q is not None and q["cmd"] == "quit",
+          str(sorted(hits)))
+    check(f"w={width}: quit button inside panel",
+          q is not None and inside(q["rect"], width, ov4.panel_h), str(q and q["rect"]))
+    cl = hits.get("help_close")
+    st = hits.get("help_studio")
+    bad = [(a, b) for a, ka in (("help_quit", q), ("help_close", cl), ("help_studio", st))
+           for b, kb in (("help_quit", q), ("help_close", cl), ("help_studio", st))
+           if ka is not None and kb is not None and a < b and overlap(ka["rect"], kb["rect"])]
+    check(f"w={width}: quit/close/studio buttons don't overlap", not bad, str(bad))
+    check(f"w={width}: quit button asks for confirmation",
+          (q or {}).get("arg") == "ask", str(q))
+
 print()
 print("RESULT:", "ALL PASS" if not fails else f"FAILED: {fails}")
 sys.exit(1 if fails else 0)

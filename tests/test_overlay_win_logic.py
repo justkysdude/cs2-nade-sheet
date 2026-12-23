@@ -99,6 +99,53 @@ ovm.cfg = ncfg.normalize_config({"keybinds": {"toggle": "Super+Mouse4", "next_ma
 check("kb_short shows Win+M4", ovm._kb_short("toggle") == "Win+M4", ovm._kb_short("toggle"))
 check("kb_short shows M4", ovm._kb_short("next_map") == "M4", ovm._kb_short("next_map"))
 
+# ---------- 2c. выгрузка оверлея кнопкой из панели «?» ----------
+class _QuitRoot:
+    def __init__(self):
+        self.calls = []
+
+    def after(self, ms, fn=None):
+        self.calls.append(("after", ms))
+        return "t1"
+
+    def after_cancel(self, tid):
+        self.calls.append(("cancel", tid))
+
+
+ovq = ow.WinOverlay.__new__(ow.WinOverlay)
+ovq.root = _QuitRoot()
+ovq._quit_armed = False
+ovq._quit_timer = None
+ovq.visible = True
+ovq.render = lambda: None
+ovq.status = lambda: {"ok": True, "visible": True}
+ovq._quit_command("ask")
+check("quit ask only arms the confirmation",
+      ovq._quit_armed is True and ("after", 5000) in ovq.root.calls
+      and ("after", 60) not in ovq.root.calls, str(ovq.root.calls))
+check("quit ask keeps the overlay running", ("after", 60) not in ovq.root.calls)
+ovq._quit_command("ask")
+check("second quit ask schedules exit",
+      ovq._quit_armed is False and ("after", 60) in ovq.root.calls, str(ovq.root.calls))
+ovq.root.calls.clear()
+ovq._quit_command(None)
+check("plain quit exits immediately", ("after", 60) in ovq.root.calls, str(ovq.root.calls))
+ovq.root.calls.clear()
+ovq._quit_command("ask")
+ovq._disarm_quit()
+check("disarm resets the confirmation", ovq._quit_armed is False)
+
+# IPC-файл порта удаляется, иначе оверлей «запущен» и после выхода.
+_tmp_ipc = __import__("tempfile").mkdtemp(prefix="nade-quit-")
+_sock_file = ow.Path(_tmp_ipc) / "cs2-nade-sheet.port"
+_sock_file.write_text("1234", encoding="ascii")
+_orig_sock = ncfg.overlay_socket_path
+ncfg.overlay_socket_path = lambda: _sock_file
+ovq._ipc = None
+ovq._ipc_close()
+ncfg.overlay_socket_path = _orig_sock
+check("quit removes the ipc port file", not _sock_file.exists())
+
 # ---------- 3. reload preserves map/type/side/page ----------
 ov2 = ow.WinOverlay.__new__(ow.WinOverlay)
 ov2.cfg = {"layout": {"show_images": True}}
