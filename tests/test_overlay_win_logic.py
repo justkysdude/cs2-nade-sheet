@@ -218,8 +218,21 @@ ov4._text(10, 20, "hi", Font(), "#fff", width=100)
 check("_text width scaled to physical", ov4.canvas.kw["width"] == 150, str(ov4.canvas.kw))
 check("_lh converts to logical", abs(ov4._lh(Font()) - 18.0) < 1e-6, str(ov4._lh(Font())))
 check("_ms converts to logical", abs(ov4._ms(Font(), "abcd") - 32.0) < 1e-6, str(ov4._ms(Font(), "abcd")))
-# 20 chars * 12 logical px each = 240 logical > width 100 -> 3 lines
+# 20 символов по 8 логических px = 160 px: в строку 100 px влезает 12 символов,
+# значит 12 + 8 -> 2 строки (как и у Tk с этим шрифтом). Ширина строки считается
+# в тех же целых пикселях, что передаются create_text.
 check("_wrap_lines logical width", ov4._wrap_lines("x" * 20, Font(), 100) == 2, str(ov4._wrap_lines("x" * 20, Font(), 100)))
+# обычный текст: слова не рвутся, перенос только по пробелам (aaa bbb = 56 px)
+check("_wrap_lines по словам",
+      ov4._wrap_lines("aaa bbb ccc", Font(), 60) == 2,
+      str(ov4._wrap_lines("aaa bbb ccc", Font(), 60)))
+check("_wrap_lines: пустая строка — 0 строк", ov4._wrap_lines("", Font(), 60) == 0)
+# Tk засчитывает и пробел после слова: «aa bb» ровно в 40 px влезает (последнее
+# слово — конец строки), а «aa bb cc» уже нет.
+check("_wrap_lines: ровно в ширину — одна строка", ov4._wrap_lines("aa bb", Font(), 40) == 1,
+      str(ov4._wrap_lines("aa bb", Font(), 40)))
+check("_wrap_lines: пробел после слова учитывается", ov4._wrap_lines("aa bb cc", Font(), 40) == 2,
+      str(ov4._wrap_lines("aa bb cc", Font(), 40)))
 
 # ---------- 6. click-through exstyle transitions ----------
 ow.IS_WIN = True

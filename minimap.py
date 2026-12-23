@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
 
@@ -151,3 +152,126 @@ def to_pixels(pt: tuple[float, float], box: tuple[float, float, float, float]) -
     """Переводит точку 0…1000 в пиксели внутри вписанного радара."""
     x, y, w, h = box
     return x + pt[0] / 1000.0 * w, y + pt[1] / 1000.0 * h
+
+
+# --------------------------------------------------------------- геометрия
+# Направление взгляда и расстояние до цели для текстовой подсказки «где встать».
+# Радар csnades — вид сверху без поворота: запад-восток по x, север-юг по y.
+# Масштаб «мировые координаты ↔ радар» подбирается методом наименьших квадратов
+# по самим раскидкам (setpos + throwFrom), поэтому метры получаются честные.
+_CAL_CACHE: dict[str, tuple | None] = {}
+_CAL_SIG: dict[str, tuple] = {}
+
+DIRS = ("север", "северо-восток", "восток", "юго-восток",
+        "юг", "юго-запад", "запад", "северо-запад")
+
+
+def _calibration(map_slug: str, lineups) -> tuple | None:
+    """Коэффициенты (a, b, c, d, e, f): radar_x = a*x+b*y+c, radar_y = d*x+e*y+f."""
+    rows = []
+    for r in lineups or ():
+        if str(r.get("map") or "") != map_slug or not r.get("throwFrom"):
+            continue
+        try:
+            x, y, _z = (float(v) for v in str(r.get("setpos") or "").split()[:3])
+            pf = r["throwFrom"]
+            px, py = float(pf["x"]), float(pf["y"])
+        except Exception:  # noqa: BLE001
+            continue
+        rows.append((x, y, px, py))
+    if len(rows) < 8:
+        return None
+    A, B = [], []
+    for x, y, px, py in rows:
+        A.append([x, y, 1.0, 0.0, 0.0, 0.0])
+        B.append(px)
+        A.append([0.0, 0.0, 0.0, x, y, 1.0])
+        B.append(py)
+    n = [[0.0] * 6 for _ in range(6)]
+    rhs = [0.0] * 6
+    for row, val in zip(A, B):
+        for i in range(6):
+            if not row[i]:
+                continue
+            rhs[i] += row[i] * val
+            for j in range(6):
+                n[i][j] += row[i] * row[j]
+    m = [n[i][:] + [rhs[i]] for i in range(6)]
+    for i in range(6):
+        p = max(range(i, 6), key=lambda k: abs(m[k][i]))
+        if abs(m[p][i]) < 1e-9:
+            return None
+        m[i], m[p] = m[p], m[i]
+        piv = m[i][i]
+        m[i] = [v / piv for v in m[i]]
+        for k in range(6):
+            if k != i and m[k][i]:
+                f = m[k][i]
+                m[k] = [m[k][j] - f * m[i][j] for j in range(7)]
+    a, b, c, d, e, f = (m[i][6] for i in range(6))
+    if abs(a * e - b * d) < 1e-12:
+        return None
+    return (a, b, c, d, e, f)
+
+
+def calibration(map_slug: str, lineups) -> tuple | None:
+    sig = (id(lineups), len(lineups) if hasattr(lineups, "__len__") else 0)
+    if _CAL_SIG.get(map_slug) != sig:
+        _CAL_CACHE[map_slug] = _calibration(map_slug, lineups)
+        _CAL_SIG[map_slug] = sig
+    return _CAL_CACHE.get(map_slug)
+
+
+def world_of(pt, cal) -> tuple[float, float] | None:
+    """Радарная точка 0…1000 → мировые координаты."""
+    if not pt or cal is None:
+        return None
+    a, b, c, d, e, f = cal
+    try:
+        px, py = float(pt[0]) - c, float(pt[1]) - f
+    except Exception:  # noqa: BLE001
+        return None
+    det = a * e - b * d
+    return ((e * px - b * py) / det, (-d * px + a * py) / det)
+
+
+def direction_word(angle: float) -> str:
+    """Угол от севера по часовой стрелке → «северо-восток»."""
+    return DIRS[int((angle + 22.5) // 45) % 8]
+
+
+def aim_geometry(lineup: dict, lineups) -> dict | None:
+    """{'dir': «запад», 'dist': 44} — куда смотреть и как далеко цель.
+
+    Направление берётся из setang (куда смотрел прицел при броске), иначе из
+    линии «старт → цель». Расстояние — по координатам, в метрах (± пара метров).
+    """
+    if not isinstance(lineup, dict):
+        return None
+    map_slug = str(lineup.get("map") or "")
+    cal = calibration(map_slug, lineups)
+    start = _point(lineup.get("throwFrom"))
+    target = _point(lineup.get("throwTo"))
+    out: dict = {}
+    dx = dy = None
+    yaw = None
+    try:
+        ang = str(lineup.get("setang") or "").split()
+        if len(ang) >= 2:
+            yaw = float(ang[1])
+    except Exception:  # noqa: BLE001
+        yaw = None
+    if cal is not None and start and target:
+        w1 = world_of(start, cal)
+        w2 = world_of(target, cal)
+        if w1 and w2:
+            dx, dy = w2[0] - w1[0], w2[1] - w1[1]
+            dist = (dx * dx + dy * dy) ** 0.5 / 39.37
+            if 0.5 <= dist <= 400.0:
+                out["dist"] = int(round(dist / 5.0) * 5) if dist >= 12 else int(round(dist))
+    if yaw is not None:
+        # Source: yaw 0 — на восток (+x), растёт против часовой; север — +y.
+        out["dir"] = direction_word((90.0 - yaw) % 360.0)
+    elif dx is not None and dy is not None:
+        out["dir"] = direction_word(math.degrees(math.atan2(dx, dy)) % 360.0)
+    return out or None

@@ -225,6 +225,34 @@ def lineup_guide(r: dict) -> list[str]:
     return [throw[:1].upper() + throw[1:] + "."]
 
 
+def lineup_where_text(r: dict, lineups=None) -> str:
+    """«Встань на «A Ramp», лицом на запад. Цель — «Jungle», в 45 м.»
+
+    Позиции берутся из данных csnades (проверенные имена точек), направление —
+    из setang прицела при броске, расстояние — по координатам (мировые ->
+    радар). Для community-раскидок без координат остаётся только название
+    позиции: в этом случае ориентир — кадр «ВСТАНЬ ЗДЕСЬ».
+    """
+    frm = " ".join(str(r.get("titleFrom") or "").split())
+    to = " ".join(str(r.get("titleTo") or "").split())
+    geo = None
+    try:
+        import minimap as _mm
+        geo = _mm.aim_geometry(r, lineups)
+    except Exception:  # noqa: BLE001
+        geo = None
+    head = f"Встань на «{frm}»" if frm else "Встань как на кадре «ВСТАНЬ ЗДЕСЬ»"
+    if geo and geo.get("dir"):
+        head += f", лицом на {geo['dir']}"
+    out = head + "."
+    if to:
+        if geo and geo.get("dist"):
+            out += f" Цель — «{to}», в {geo['dist']} м."
+        else:
+            out += f" Цель — «{to}»."
+    return out
+
+
 def lineup_guide_text(r: dict, numbered: bool = False) -> str:
     steps = lineup_guide(r)
     if numbered:
