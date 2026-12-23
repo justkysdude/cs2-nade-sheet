@@ -77,6 +77,7 @@ jobs:
           foreach ($t in @("tests/test_launcher_mode.py", "tests/test_config_defaults.py",
                            "tests/test_profile_config.py", "tests/test_minimap.py",
                            "tests/test_overlay_win_layout.py", "tests/test_overlay_win_logic.py",
+                           "tests/test_binds_matrix.py", "tests/test_mouse_binds.py",
                            "tests/test_overlay_ipc_tcp.py", "tests/test_update_helper.py",
                            "tests/test_release_manifest.py")) {
             Write-Host "::group::$t"
