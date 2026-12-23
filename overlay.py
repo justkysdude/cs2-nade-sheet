@@ -16,6 +16,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from collections import OrderedDict
 
@@ -38,6 +39,7 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 import minimap as mmap  # noqa: E402
 import nade_config as ncfg  # noqa: E402
+import updater  # noqa: E402
 
 DATA_PATH = os.environ.get("NADE_SHEET_DATA", os.path.join(BASE_DIR, "data", "lineups.json"))
 IMG_DIR = os.environ.get("NADE_SHEET_IMG", os.path.join(BASE_DIR, "data", "img"))
@@ -253,6 +255,7 @@ class NadeOverlay:
         self._cursor_default = None
         self.help_open = False
         self._quit_armed = False
+        self.update_available = ""
         self._title_text = "CS2 · ШПАРГАЛКА ПО РАСКИДКАМ"
         self._cli_monitor = monitor_index
         self.panel_side = "right"
@@ -1147,18 +1150,9 @@ class NadeOverlay:
             self._set_input_region(self._input_rects(), commit=True)
             return self.status()
         if cmd == "open_studio":
-            app = os.path.join(BASE_DIR, "nade_sheet_app.py")
-            if not os.path.isfile(app):
-                return {"ok": False, "error": "nade_sheet_app.py не найден"}
-            try:
-                env = os.environ.copy()
-                env["NADE_SHEET_HOME"] = BASE_DIR
-                subprocess.Popen([sys.executable, app], cwd=BASE_DIR, env=env,
-                                 stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL,
-                                 start_new_session=True)
-            except Exception as e:  # noqa: BLE001
-                return {"ok": False, "error": f"не удалось открыть Студию: {e}"}
+            ok, info = ncfg.open_studio()
+            if not ok:
+                return {"ok": False, "error": f"не удалось открыть Студию: {info}"}
             return self.status()
         if cmd in ("toggle_help", "open_help", "close_help", "set_help"):
             if cmd == "toggle_help":
@@ -2088,6 +2082,9 @@ class NadeOverlay:
             hint = "Enter — ок · Esc — выйти"
         elif self.query:
             hint = f"× — очистить · {self._kb_short('toggle_search')} — изменить"
+        elif self.update_available:
+            hint = (f"Есть обновление {self.update_available} — "
+                    f"{self._kb_short('open_studio')}: Студия → Обновления")
         elif self._custom_footer:
             hint = self._custom_footer
         elif self.mouse_mode:
@@ -2700,6 +2697,32 @@ class NadeOverlay:
         self._draw_layout(cr, lay, x + 5.0, y + 2.0, "#ffe6f3")
 
     # -------------------------------------------------------------- signals
+    def _check_updates_async(self) -> bool:
+        """Один фоновый вопрос «есть ли новая версия» — окно не блокирует."""
+        cfg = self.cfg.get("updater") or {}
+
+        def worker() -> None:
+            try:
+                if not cfg.get("auto_check", True):
+                    return
+                chk = updater.check_for_update(
+                    cfg.get("manifest_url") or ncfg.DEFAULT_MANIFEST_URL,
+                    channel=cfg.get("channel") or "stable",
+                    public_key=cfg.get("public_key") or ncfg.DEFAULT_PUBLIC_KEY)
+                if chk.get("available"):
+                    GLib.idle_add(self._set_update_available, str(chk.get("latest") or ""))
+            except Exception:  # noqa: BLE001
+                pass
+
+        threading.Thread(target=worker, daemon=True, name="nade-update-check").start()
+        return False
+
+    def _set_update_available(self, ver: str) -> bool:
+        self.update_available = ver
+        if self.visible:
+            self.invalidate()
+        return False
+
     def _quit(self, *_args) -> bool:
         self._cleanup()
         Gtk.main_quit()
@@ -2774,6 +2797,8 @@ class NadeOverlay:
             probe.close()
 
         self._start_server()
+        if os.environ.get("NADE_SHEET_NO_AUTOCHECK") != "1":
+            GLib.timeout_add_seconds(4, self._check_updates_async)
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, self._quit)
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, self._quit)
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGHUP, self._reload)

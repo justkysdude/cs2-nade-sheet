@@ -1,6 +1,6 @@
 name: Build Windows EXE
 
-# Собирает portable-пакет .exe (Studio + Overlay) на windows-latest.
+# Собирает portable-пакет .exe (единый CS2NadeSheet.exe: Studio + оверлей) на windows-latest.
 # Артефакты можно скачать на вкладке Actions -> нужный запуск -> Artifacts.
 on:
   push:
@@ -48,25 +48,30 @@ jobs:
         shell: pwsh
         run: |
           $v = (Get-Content VERSION -Raw).Trim()
-          $studio = "dist\CS2NadeSheet\CS2NadeSheetStudio.exe"
-          $overlay = "dist\CS2NadeSheet\CS2NadeSheetOverlay.exe"
+          $exe = "dist\CS2NadeSheet\CS2NadeSheet.exe"
           $zip = "dist\CS2NadeSheet-$v-windows-x86_64-exe.zip"
-          foreach ($f in @($studio, $overlay, $zip, "dist\CS2NadeSheet\data\lineups.json", "dist\CS2NadeSheet\data\radars\index.json", "dist\CS2NadeSheet\minimap.py", "dist\CS2NadeSheet\VERSION")) {
+          foreach ($f in @($exe, $zip, "dist\CS2NadeSheet\data\lineups.json", "dist\CS2NadeSheet\data\radars\index.json", "dist\CS2NadeSheet\minimap.py", "dist\CS2NadeSheet\VERSION")) {
             if (-not (Test-Path $f)) { throw "Не найден результат сборки: $f" }
           }
+          foreach ($legacy in @("CS2NadeSheetStudio.exe", "CS2NadeSheetOverlay.exe")) {
+            if (Test-Path (Join-Path "dist\CS2NadeSheet" $legacy)) { throw "В сборке остался $legacy" }
+          }
           if (-not (Test-Path "dist\CS2NadeSheet\data\img")) { throw "В пакет не попали data\img" }
-          Get-Item $studio, $overlay, $zip | Select-Object Name, Length
+          Get-Item $exe, $zip | Select-Object Name, Length
 
-      - name: Smoke-test overlay exe
+      - name: Smoke-test EXE
         shell: pwsh
         run: |
-          $overlay = (Resolve-Path "dist\CS2NadeSheet\CS2NadeSheetOverlay.exe").Path
-          $p = Start-Process -FilePath $overlay -ArgumentList "--version" -Wait -PassThru
-          Write-Host "overlay --version exit: $($p.ExitCode)"
-          if ($p.ExitCode -ne 0) { throw "Оверлей не импортируется: --version вернул $($p.ExitCode)" }
-          $p = Start-Process -FilePath $overlay -ArgumentList "--selftest" -Wait -PassThru
+          $exe = (Resolve-Path "dist\CS2NadeSheet\CS2NadeSheet.exe").Path
+          $p = Start-Process -FilePath $exe -ArgumentList "--version" -Wait -PassThru
+          Write-Host "--version exit: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "Приложение не импортируется: --version вернул $($p.ExitCode)" }
+          $p = Start-Process -FilePath $exe -ArgumentList "--selftest" -Wait -PassThru
+          Write-Host "--selftest exit: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "Самопроверка не прошла: --selftest вернул $($p.ExitCode)" }
+          $p = Start-Process -FilePath $exe -ArgumentList "--overlay","--selftest" -Wait -PassThru
           Write-Host "overlay --selftest exit: $($p.ExitCode)"
-          if ($p.ExitCode -ne 0) { throw "Tk не работает в сборке: --selftest вернул $($p.ExitCode)" }
+          if ($p.ExitCode -ne 0) { throw "Tk не работает в сборке: --overlay --selftest вернул $($p.ExitCode)" }
           $log = "dist\CS2NadeSheet\data\overlay-startup.log"
           if (Test-Path $log) { Get-Content $log -Tail 10 }
 

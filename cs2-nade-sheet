@@ -1,0 +1,17 @@
+#!/bin/sh
+# Запуск CS2 Nade Sheet из исходников: Studio + оверлей одним действием.
+#   ./cs2-nade-sheet            Studio и оверлей вместе
+#   ./cs2-nade-sheet --overlay  только оверлей
+#   ./cs2-nade-sheet --version  версия, --selftest — проверка установки
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+PY=""
+if [ -x "$DIR/.venv/bin/python" ]; then
+    PY="$DIR/.venv/bin/python"
+elif command -v python3 >/dev/null 2>&1; then
+    PY=python3
+fi
+if [ -z "$PY" ]; then
+    echo "Не найден Python 3: установи python3 и повтори." >&2
+    exit 1
+fi
+exec "$PY" "$DIR/nade_launcher.py" "$@"

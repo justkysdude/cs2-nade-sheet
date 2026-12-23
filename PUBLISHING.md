@@ -27,7 +27,7 @@
 | `keys/ed25519_public.txt` | копия публичного ключа (то же, что `nade_sheet_public_key.txt`) |
 | `dist/release/` | уже собранные локально файлы релиза `v2.0.0` (на случай ручной загрузки, если не хочешь ждать Actions) |
 | `dist/CS2NadeSheet/` | распакованный Windows `.exe`-пакет, собранный под Wine (проверенный) |
-| `dist/release/CS2NadeSheet-2.0.0-windows-x86_64-exe.zip` | тот же Windows `.exe`-пакет одним архивом |
+| `dist/release/CS2NadeSheet-2.0.0-windows-x86_64-exe.zip` | Windows `.exe`-пакет: единый `CS2NadeSheet.exe` |
 
 `dist/` и `keys/` исключены из git — на GitHub они не попадут, если специально
 не добавить их через `git add -f` (не надо).
@@ -200,8 +200,8 @@ git push -u origin main
 4. Вкладка **Actions**: после push автоматически стартует workflow
    **Build Windows EXE** (`windows-latest` соберёт `.exe`). Дождись зелёной
    галочки; внутри запуска внизу раздел **Artifacts**:
-   - `CS2NadeSheet-windows-exe-<sha>` — zip с `CS2NadeSheetStudio.exe` и
-     `CS2NadeSheetOverlay.exe`;
+   - `CS2NadeSheet-windows-exe-<sha>` — zip с единым `CS2NadeSheet.exe`
+     (Studio + оверлей);
    - `CS2NadeSheet-windows-bundle-<sha>` — распакованный каталог.
    Артефакты Actions хранятся 14 дней; постоянные файлы для скачивания — в
    **Releases** (следующие шаги).
@@ -262,14 +262,13 @@ git push origin v2.0.0
 Что произойдёт:
 
 1. Запустится workflow **Release** (вкладка Actions).
-2. Job `source-archives` (Ubuntu) соберёт:
-   - `cs2-nade-sheet-linux-x86_64-2.0.0.zip`;
-   - `cs2-nade-sheet-windows-x86_64-2.0.0.zip`;
-   - `update-manifest.json` (с подписью Ed25519 из секрета, если он задан);
-   - `SHA256SUMS.txt`.
-3. Job `windows-exe` (Windows) соберёт `CS2NadeSheet-2.0.0-windows-x86_64-exe.zip`.
-4. Job `publish` создаст GitHub Release **v2.0.0** и прикрепит к нему все
-   5 файлов. В логе `publish` будет ссылка на релиз.
+2. Job `linux-archive` (Ubuntu) соберёт `cs2-nade-sheet-linux-x86_64-2.0.0.zip`.
+3. Job `windows-exe` (Windows) соберёт `CS2NadeSheet-2.0.0-windows-x86_64-exe.zip`
+   с единым `CS2NadeSheet.exe` и прогонит `--version` / `--selftest`.
+4. Job `publish` соберёт подписанный `update-manifest.json` (платформа
+   `windows-x86_64` ссылается на `.exe`-архив), `SHA256SUMS.txt`, создаст
+   GitHub Release **v2.0.0** и прикрепит 4 файла. В логе `publish` будет
+   ссылка на релиз.
 
 Открой `https://github.com/ЛОГИН/cs2-nade-sheet/releases` — там должен быть
 релиз `CS2 Nade Sheet 2.0.0` с файлами. Если workflow упал — открой Actions →
@@ -291,7 +290,6 @@ Release → последний запуск → job с красным крест
 Готовые файлы уже лежат в `~/cs2-nade-sheet/dist/release/`:
 
 - `cs2-nade-sheet-linux-x86_64-2.0.0.zip`
-- `cs2-nade-sheet-windows-x86_64-2.0.0.zip`
 - `CS2NadeSheet-2.0.0-windows-x86_64-exe.zip`
 - `update-manifest.json` (подписан ключом `keys/ed25519_private.pem`)
 - `SHA256SUMS.txt`
@@ -303,7 +301,7 @@ Release → последний запуск → job с красным крест
    (или выбери уже существующий тег `v2.0.0`).
 3. **Release title**: `CS2 Nade Sheet 2.0.0`.
 4. Описание — можно скопировать из уже созданного релиза или написать своё.
-5. Блок **Attach binaries** — перетащи туда все 5 файлов из
+5. Блок **Attach binaries** — перетащи туда все 4 файла из
    `~/cs2-nade-sheet/dist/release/`.
 6. Нажми **Publish release**.
 
@@ -325,14 +323,15 @@ Release → последний запуск → job с красным крест
 | Последний релиз | `https://github.com/ЛОГИН/cs2-nade-sheet/releases/latest` |
 | Windows `.exe`-архив (последний релиз) | `https://github.com/ЛОГИН/cs2-nade-sheet/releases/latest/download/CS2NadeSheet-2.0.0-windows-x86_64-exe.zip` |
 | Исходники + данные для Linux | `https://github.com/ЛОГИН/cs2-nade-sheet/releases/latest/download/cs2-nade-sheet-linux-x86_64-2.0.0.zip` |
-| Исходники + данные для Windows | `https://github.com/ЛОГИН/cs2-nade-sheet/releases/latest/download/cs2-nade-sheet-windows-x86_64-2.0.0.zip` |
 | Манифест обновлений | `https://github.com/ЛОГИН/cs2-nade-sheet/releases/latest/download/update-manifest.json` |
 
 В ссылках `latest/download` имя файла должно совпадать с именем в **последнем**
 релизе (с каждой новой версией в имени меняется номер). Для письма друзьям
 проще давать общую ссылку на `releases/latest` или на `releases`.
 
-**Чтобы автообновление работало у пользователей**, в Studio → **Обновления**
+Автообновление уже настроено в приложении: URL манифеста и публичный ключ
+прописаны по умолчанию, пользователю ничего вводить не нужно. При желании их
+можно изменить в **Обновления → Дополнительно**. Значения по умолчанию:
 нужно указать:
 
 - **URL манифеста**:
@@ -343,11 +342,11 @@ Release → последний запуск → job с красным крест
   (`6e443eef3ac002dd6e2dd8a0edbfb067f7e18a6abf1acd7734de51b8f2f4e24e`).
 - Нажать **Сохранить настройки**, затем **Проверить обновления**.
 
-После правок в Studio страница Студии сразу видит релиз; Windows `.exe`-сборка
-обновляется вручную (скачать новый `CS2NadeSheet-<версия>-windows-x86_64-exe.zip`
-и заменить папку, сохранив `data/config.json`, `data/favorites.json`,
-`data/custom_lineups.json`, `data/img/custom_*`) — автоустановка в `.exe`
-отключена намеренно, чтобы новый Python-код не смешивался со старым `.exe`.
+Windows `.exe`-сборка обновляется так же, как и Linux: помощник `data\updater\apply-*.cmd`
+ждёт выхода приложения, копирует файлы (`robocopy`) и запускает новый
+`CS2NadeSheet.exe`. Пользовательские файлы `data/config.json`,
+`data/favorites.json`, `data/custom_lineups.json` и `data/img/custom_*` при
+замене пропускаются.
 
 Проверить контрольные суммы скачанных архивов:
 
@@ -501,16 +500,23 @@ git tag v2.1.0 && git push origin v2.1.0
 ```bash
 cd ~/cs2-nade-sheet
 
-# архивы Linux/Windows + подписанный манифест (относительные ссылки на zip)
+# Linux-архив + подписанный манифест (относительные ссылки на файлы)
 python3 tools/make_release.py \
   --version 2.1.0 \
   --notes "Что нового в 2.1.0" \
+  --platforms linux-x86_64 \
   --out-dir dist/release \
   --private-key keys/ed25519_private.pem
 
-# Windows .exe на Linux без Windows можно собрать под Wine (как делал я)
-# либо на Windows: packaging\windows\build-exe.ps1
-# получившийся dist/CS2NadeSheet-2.1.0-windows-x86_64-exe.zip положить в dist/release
+# Windows .exe собирается на Windows (packaging\windows\build-exe.ps1)
+# или под Wine; затем манифест пересобирается с готовыми архивами:
+python3 tools/make_release.py \
+  --version 2.1.0 \
+  --platforms linux-x86_64,windows-x86_64 \
+  --linux-zip dist/release/cs2-nade-sheet-linux-x86_64-2.1.0.zip \
+  --windows-exe-zip dist/CS2NadeSheet-2.1.0-windows-x86_64-exe.zip \
+  --out-dir dist/release \
+  --private-key keys/ed25519_private.pem
 ```
 
 Затем либо загрузи файлы вручную в GitHub Release (Вариант В выше), либо

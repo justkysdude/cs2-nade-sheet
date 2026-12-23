@@ -4,8 +4,8 @@ rem `&&` вместо `if %errorlevel%` — внутри блоков cmd рас
 rem заранее, из-за чего проверки срабатывали неверно.
 setlocal
 set "NADE_SHEET_HOME=%~dp0"
-if exist "%~dp0CS2NadeSheetOverlay.exe" (
-  start "" "%~dp0CS2NadeSheetOverlay.exe" %*
+if exist "%~dp0CS2NadeSheet.exe" (
+  start "" "%~dp0CS2NadeSheet.exe" --overlay %*
   exit /b 0
 )
 where pyw >nul 2>nul && (
@@ -26,7 +26,7 @@ where python >nul 2>nul && (
 )
 chcp 65001 >nul 2>nul
 echo.
-echo Не найден CS2NadeSheetOverlay.exe рядом с этим файлом и не установлен Python.
+echo Не найден CS2NadeSheet.exe рядом с этим файлом и не установлен Python.
 echo Скачай готовую сборку: https://github.com/justkysdude/cs2-nade-sheet/releases/latest
 echo.
 pause

@@ -64,6 +64,7 @@ env.update({
     "NADE_SHEET_CUSTOM": str(data / "custom_lineups.json"),
     "NADE_SHEET_IMG": str(data / "img"),
     "NADE_SHEET_SKIP_SWAY": "1",
+    "NADE_SHEET_NO_AUTOCHECK": "1",
     "NADE_TEST_SOCK": str(SOCK),
     "NADE_TEST_STATE": str(tmp / "state.json"),
 })

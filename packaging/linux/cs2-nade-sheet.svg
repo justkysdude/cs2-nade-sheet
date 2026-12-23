@@ -7,6 +7,9 @@
   </defs>
   <rect x="6" y="6" width="116" height="116" rx="30" fill="#1a111d"/>
   <rect x="12" y="12" width="104" height="104" rx="25" fill="url(#g)"/>
-  <text x="64" y="86" font-family="DejaVu Sans, Arial, sans-serif" font-size="62" font-weight="800" text-anchor="middle" fill="#1a0f18">✦</text>
-  <circle cx="96" cy="34" r="9" fill="#1a111d" opacity=".35"/>
+  <g fill="none" stroke="#1a0f18" stroke-width="7" stroke-linecap="round">
+    <circle cx="64" cy="64" r="26"/>
+    <path d="M64 22v14M64 92v14M22 64h14M92 64h14"/>
+  </g>
+  <circle cx="64" cy="64" r="7" fill="#1a0f18"/>
 </svg>

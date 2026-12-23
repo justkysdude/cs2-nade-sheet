@@ -28,7 +28,8 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 os.environ.setdefault("NADE_SHEET_HOME", str(BASE_DIR))
 import minimap as mmap  # noqa: E402
-import nade_config as ncfg  # noqa: E402
+import nade_config as ncfg
+import updater  # noqa: E402
 
 try:
     import tkinter as tk
@@ -358,6 +359,8 @@ class WinOverlay:
         self._quit_armed = False
         self._quit_timer = None
         self._hotkeys_q: "queue.Queue[str]" = queue.Queue()
+        self._updates_q: "queue.Queue[str]" = queue.Queue()
+        self.update_available = ""
         self._prev_fg = 0
         self._win_used = False
         self._last_ex = None
@@ -394,6 +397,32 @@ class WinOverlay:
             pass
         self._raise_topmost()
         self._poll_cursor()
+        self._start_update_check()
+
+    def _start_update_check(self):
+        """Фоновый вопрос «есть ли новая версия» — без задержки запуска окна."""
+        if os.environ.get("NADE_SHEET_NO_AUTOCHECK") == "1":
+            return
+        cfg = self.cfg.get("updater") or {}
+
+        def worker():
+            try:
+                time.sleep(4.0)
+                if not cfg.get("auto_check", True):
+                    return
+                chk = updater.check_for_update(
+                    cfg.get("manifest_url") or ncfg.DEFAULT_MANIFEST_URL,
+                    channel=cfg.get("channel") or "stable",
+                    public_key=cfg.get("public_key") or ncfg.DEFAULT_PUBLIC_KEY)
+                if chk.get("available"):
+                    self._updates_q.put(str(chk.get("latest") or ""))
+            except Exception:  # noqa: BLE001
+                pass
+
+        try:
+            threading.Thread(target=worker, daemon=True, name="nade-update-check").start()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _report_cb_exception(self, exc, val, tb):
         """Ошибки в Tk-колбэках — в data/overlay-error.log, а не в никуда
@@ -772,6 +801,20 @@ class WinOverlay:
                     break
                 try:
                     self._do_action(aid)
+                except Exception:  # noqa: BLE001
+                    _log_error("overlay-error.log", traceback.format_exc())
+        uq = getattr(self, "_updates_q", None)
+        if uq is not None:
+            while True:
+                try:
+                    ver = uq.get_nowait()
+                except queue.Empty:
+                    break
+                except Exception:  # noqa: BLE001
+                    break
+                self.update_available = str(ver or "")
+                try:
+                    self.render()
                 except Exception:  # noqa: BLE001
                     _log_error("overlay-error.log", traceback.format_exc())
         try:
@@ -1259,29 +1302,11 @@ class WinOverlay:
             self.reload_all()
             return self.status()
         if cmd == "open_studio":
-            if getattr(sys, "frozen", False):
-                candidates = [BASE_DIR / "CS2NadeSheetStudio.exe",
-                              Path(sys.executable).resolve().parent / "CS2NadeSheetStudio.exe"]
-                for exe in candidates:
-                    if exe.is_file():
-                        try:
-                            subprocess.Popen([str(exe)], cwd=str(exe.parent),
-                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        except OSError as e:
-                            return {"ok": False, "error": f"не удалось запустить {exe.name}: {e}"}
-                        self.render()
-                        return self.status()
-                return {"ok": False, "error": "CS2NadeSheetStudio.exe не найден рядом с оверлеем"}
-            app = BASE_DIR / "nade_sheet_app.py"
-            if app.is_file():
-                try:
-                    subprocess.Popen([sys.executable, str(app)], cwd=str(BASE_DIR),
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                except OSError as e:
-                    return {"ok": False, "error": f"не удалось запустить Studio: {e}"}
-                self.render()
-                return self.status()
-            return {"ok": False, "error": "nade_sheet_app.py не найден"}
+            ok, info = ncfg.open_studio()
+            if not ok:
+                return {"ok": False, "error": f"не удалось открыть Studio: {info}"}
+            self.render()
+            return self.status()
         if cmd in ("toggle_help", "open_help", "close_help", "set_help"):
             if cmd == "toggle_help":
                 self.help_open = not self.help_open
@@ -2144,6 +2169,9 @@ class WinOverlay:
                 hint = f"× — очистить · {self._kb_short('toggle_search')} — изменить"
             elif self.cfg["texts"].get("footer_hint"):
                 hint = self.cfg["texts"]["footer_hint"]
+            elif getattr(self, "update_available", ""):
+                hint = (f"Есть обновление {self.update_available} — "
+                        f"{self._kb_short('open_studio')}: Студия → Обновления")
             elif self.mouse_mode:
                 hint = f"Мышь вкл: колесо — стр. · {self._kb_short('toggle_mouse')} — выкл"
             else:
@@ -2370,6 +2398,9 @@ class WinOverlay:
         self.canvas.create_line(PAD, ly, PAD + inner, ly, fill=th["panel_border"])
         ly += 6
         lines = [
+            *(["Доступно обновление " + self.update_available +
+               " — открой Студию (кнопка ниже), вкладка «Обновления»."]
+              if getattr(self, "update_available", "") else []),
             "Выгрузить оверлей (кнопка справа внизу): процесс завершится и из памяти пропадёт — "
             "второй клик подтверждает; запустить снова — ярлык или .bat.",
             "Мышь: клик по чипам, звёздам ☆/★, полю поиска, кнопкам подвала; наведи — подсказка.",
@@ -2535,7 +2566,8 @@ def _safe_launch() -> bool:
     """Запустить оверлей в безопасном режиме отдельным процессом."""
     try:
         if getattr(sys, "frozen", False):
-            cmd = [sys.executable, "--safe"]
+            # Единая сборка: тот же exe, только оверлей и только безопасный режим.
+            cmd = [sys.executable, "--overlay", "--safe"]
         else:
             cmd = [ncfg.python_executable(), str(Path(__file__).resolve()), "--safe"]
         subprocess.Popen(cmd, cwd=str(BASE_DIR))

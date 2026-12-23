@@ -34,6 +34,10 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+# Платформу определяем один раз при импорте: тесты подменяют флаг, не трогая
+# os.name (иначе pathlib начинает создавать WindowsPath на Linux).
+_IS_WIN = os.name == "nt"
+
 BASE_DIR = Path(os.environ.get("NADE_SHEET_HOME") or Path(__file__).resolve().parent)
 VERSION_PATH = BASE_DIR / "VERSION"
 MAX_ARCHIVE_SIZE = 512 * 1024 * 1024  # 512 МБ
@@ -419,6 +423,39 @@ def _spawn_detached(cmd: list[str]) -> None:
                          stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
 
 
+def perform_rollback_deferred(backup_dir: str | Path, target_dir: str | Path,
+                              exe_name: str = "CS2NadeSheet.exe",
+                              wait_pid: int | None = None) -> dict:
+    """Откат к резервной копии после выхода .exe (Windows-сборка).
+
+    Содержимое копии копируется поверх установки после закрытия приложения:
+    работающий .exe и его DLL нельзя перезаписать. Пользовательские файлы
+    помощник пропускает.
+    """
+    backup = Path(backup_dir).resolve()
+    target = Path(target_dir).resolve()
+    if not backup.is_dir():
+        raise FileNotFoundError(f"резервная копия не найдена: {backup}")
+    if not target.is_dir():
+        raise ValueError(f"каталог установки не найден: {target}")
+    old_version = _read_version_dir(target)
+    helper = _write_apply_helper(target, backup, exe_name, wait_pid=wait_pid,
+                                 remove_source=False)
+    info = {
+        "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "fromVersion": old_version,
+        "toVersion": _read_version_dir(backup) or old_version,
+        "notes": "откат к резервной копии",
+        "backup": str(backup),
+        "rollback": True,
+    }
+    write_update_state(target, info)
+    _spawn_detached(["cmd.exe", "/c", str(helper)])
+    return {"ok": True, "updated": True, "pending": True, "rollback": True,
+            "fromVersion": old_version, "toVersion": info["toVersion"],
+            "helper": str(helper), "state": info}
+
+
 def apply_staged_update(stage_dir: str | Path, target_dir: str | Path | None = None,
                         version: str = "", notes: str = "",
                         restart_cmd: list[str] | None = None,
@@ -467,6 +504,120 @@ def _read_version_dir(target: Path) -> str:
         return (target / "VERSION").read_text(encoding="utf-8").strip()
     except OSError:
         return ""
+
+
+def _write_apply_helper(target: Path, stage: Path, exe_name: str,
+                        wait_pid: int | None = None,
+                        remove_source: bool = True) -> Path:
+    """Скрипт, который заменит файлы после выхода приложения и запустит .exe.
+
+    Запущенный .exe и его _internal\\*.dll заблокированы Windows, поэтому
+    копировать обновление поверх работающего приложения нельзя. Помощник
+    лежит в data\\updater, пишет журнал apply.log и удаляет себя в конце.
+    """
+    helpers = target / "data" / "updater"
+    helpers.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    if not _IS_WIN:
+        raise RuntimeError("отложенное обновление поддерживается только в Windows-сборке")
+    path = helpers / f"apply-{stamp}.cmd"
+    rel_stage = os.path.relpath(str(stage), str(helpers))
+    lines = [
+        "@echo off",
+        "setlocal",
+        "cd /d \"%~dp0\"",
+        f'set "STAGE=%~dp0{rel_stage}"',
+        'set "TARGET=%~dp0..\\.."',
+        'set "LOG=%~dp0apply.log"',
+        "echo [%DATE% %TIME%] update %STAGE% -> %TARGET%>> \"%LOG%\"",
+        ":wait",
+    ]
+    if wait_pid:
+        lines += [
+            f'tasklist /FI "PID eq {int(wait_pid)}" 2>nul | find "{int(wait_pid)}" >nul',
+            "if not errorlevel 1 (",
+            "  timeout /t 1 /nobreak >nul",
+            "  goto wait",
+            ")",
+        ]
+    else:
+        lines += [
+            f'tasklist /FI "IMAGENAME eq {exe_name}" 2>nul | find /I "{exe_name}" >nul',
+            "if not errorlevel 1 (",
+            "  timeout /t 1 /nobreak >nul",
+            "  goto wait",
+            ")",
+        ]
+    lines += [
+        # дочерний процесс (оверлей) мог пережить родителя — ждём и его, но не вечно
+        "set /a TRIES=0",
+        ":waitimg",
+        f'tasklist /FI "IMAGENAME eq {exe_name}" 2>nul | find /I "{exe_name}" >nul',
+        "if errorlevel 1 goto copy",
+        "set /a TRIES+=1",
+        "if %TRIES% GEQ 20 goto copy",
+        "timeout /t 1 /nobreak >nul",
+        "goto waitimg",
+        ":copy",
+        'robocopy "%STAGE%" "%TARGET%" /E /IS /IT /NFL /NDL /NJH /NJS /NP /R:3 /W:1'
+        ' /XF config.json favorites.json custom_lineups.json update_state.json'
+        ' >> "%LOG%" 2>&1',
+        "echo [%DATE% %TIME%] robocopy=%ERRORLEVEL%>> \"%LOG%\"",
+        'del /q "%TARGET%\\CS2NadeSheetStudio.exe" 2>nul',
+        'del /q "%TARGET%\\CS2NadeSheetOverlay.exe" 2>nul',
+    ]
+    if remove_source:
+        lines.append('rd /s /q "%STAGE%" 2>nul')
+    lines += [
+        f'start "" "%TARGET%\\{exe_name}"',
+        '(goto) 2>nul & del "%~f0"',
+    ]
+    path.write_text("\r\n".join(lines) + "\r\n", encoding="ascii")
+    return path
+
+
+def perform_update_deferred(manifest_url: str, target_dir: str | Path,
+                            channel: str = "stable", public_key: str = "",
+                            current: str | None = None, plat: str | None = None,
+                            exe_name: str = "CS2NadeSheet.exe",
+                            wait_pid: int | None = None,
+                            progress=None) -> dict:
+    """Скачать обновление и применить его после выхода .exe (Windows-сборка)."""
+    target = Path(target_dir).resolve()
+    plat = plat or platform_key()
+    chk = check_for_update(manifest_url, current=current, channel=channel,
+                           plat=plat, public_key=public_key)
+    if not chk.get("ok"):
+        return {"ok": False, "updated": False, "stage": "check", "check": chk,
+                "error": chk.get("error") or "ошибка проверки обновлений"}
+    if not chk.get("available"):
+        return {"ok": True, "updated": False, "stage": "check", "check": chk,
+                "error": "", "message": "установлена актуальная версия"}
+    tmp = Path(tempfile.mkdtemp(prefix="nade-sheet-dl-"))
+    try:
+        archive = download_update(chk["url"], tmp, chk["sha256"],
+                                  expected_size=chk.get("size") or 0,
+                                  progress=progress)
+        stage = stage_archive(archive, tmp / "unpacked")
+        if not (stage / exe_name).is_file():
+            return {"ok": False, "updated": False, "stage": "apply", "check": chk,
+                    "error": ("в архиве обновления нет " + exe_name +
+                              ": для .exe-сборки манифест должен указывать на exe-архив")}
+        dest = target / "data" / "updater" / ("stage-" + time.strftime("%Y%m%d-%H%M%S"))
+        if dest.exists():
+            shutil.rmtree(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(stage), str(dest))
+        helper = _write_apply_helper(target, dest, exe_name, wait_pid=wait_pid)
+        _spawn_detached(["cmd.exe", "/c", str(helper)])
+        return {"ok": True, "updated": True, "pending": True,
+                "toVersion": chk["latest"], "helper": str(helper),
+                "fromVersion": chk.get("current") or "", "check": chk}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "updated": False, "stage": "apply",
+                "error": str(e)}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def rollback_update(backup_dir: str | Path, target_dir: str | Path | None = None,

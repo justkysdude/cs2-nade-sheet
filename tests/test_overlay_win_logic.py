@@ -372,7 +372,7 @@ _hook_src = _inspect.getsource(ow.WinOverlay._install_keyboard_hook)
 check("hook does not call Tk directly", "root.after" not in _hook_src)
 check("hook queues the action", "_hotkeys_q.put(aid)" in _hook_src)
 
-# ---------- 9. безопасный режим: fallback запускается как <exe> --safe ----------
+# ---------- 9. безопасный режим: fallback запускается как <exe> --overlay --safe ----------
 _launched = []
 _RealPopen = ow.subprocess.Popen
 
@@ -394,8 +394,8 @@ finally:
         sys.frozen = _old_frozen
     else:
         del sys.frozen
-check("safe_launch uses <exe> --safe",
-      bool(_ok and _launched and _launched[0][0][-1] == "--safe"), str(_launched))
+check("safe_launch uses <exe> --overlay --safe",
+      bool(_ok and _launched and _launched[0][0][-2:] == ["--overlay", "--safe"]), str(_launched))
 check("safe_launch keeps cwd", bool(_launched and _launched[0][1].get("cwd")), str(_launched))
 
 print()

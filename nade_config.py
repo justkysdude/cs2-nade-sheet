@@ -123,11 +123,25 @@ DEFAULT_TEXTS = {
     "footer_hint": "",
 }
 
+GITHUB_REPO = "justkysdude/cs2-nade-sheet"
+DEFAULT_MANIFEST_URL = (
+    f"https://github.com/{GITHUB_REPO}/releases/latest/download/update-manifest.json")
+# Публичный Ed25519-ключ релизов (тот же, что в nade_sheet_public_key.txt).
+DEFAULT_PUBLIC_KEY = "6e443eef3ac002dd6e2dd8a0edbfb067f7e18a6abf1acd7734de51b8f2f4e24e"
+
 DEFAULT_UPDATER = {
-    "manifest_url": "",
-    "auto_check": False,
+    "manifest_url": DEFAULT_MANIFEST_URL,
+    "auto_check": True,
     "channel": "stable",
-    "public_key": "",
+    "public_key": DEFAULT_PUBLIC_KEY,
+}
+
+# Настройки самой Studio (язык интерфейса, тема, поведение при запуске).
+DEFAULT_STUDIO = {
+    "lang": "ru",
+    "theme": "dark",
+    "start_tab": "binds",
+    "open_browser": True,
 }
 
 DEFAULT_CONFIG = {
@@ -137,7 +151,23 @@ DEFAULT_CONFIG = {
     "layout": DEFAULT_LAYOUT,
     "texts": DEFAULT_TEXTS,
     "updater": DEFAULT_UPDATER,
+    "studio": DEFAULT_STUDIO,
 }
+
+
+def is_dev_machine() -> bool:
+    """Машина разработчика: только там Studio показывает блок публикации релизов."""
+    env = os.environ.get("NADE_SHEET_DEV", "").strip()
+    if env == "1":
+        return True
+    if env == "0":
+        return False
+    if os.name == "nt":
+        return False
+    try:
+        return Path.home().name == "pisya_popa123"
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def read_version() -> str:
@@ -275,10 +305,24 @@ def normalize_config(cfg: dict) -> dict:
     # updater
     up = c.get("updater") or {}
     c["updater"] = {
-        "manifest_url": str(up.get("manifest_url") or "").strip()[:500],
-        "auto_check": bool(up.get("auto_check", False)),
+        "manifest_url": str(up.get("manifest_url") or DEFAULT_MANIFEST_URL).strip()[:500]
+                        or DEFAULT_MANIFEST_URL,
+        "auto_check": bool(up.get("auto_check", True)),
         "channel": str(up.get("channel") or "stable").strip()[:40] or "stable",
-        "public_key": str(up.get("public_key") or "").strip()[:200],
+        "public_key": str(up.get("public_key") or DEFAULT_PUBLIC_KEY).strip()[:200]
+                      or DEFAULT_PUBLIC_KEY,
+    }
+    # studio
+    st = c.get("studio") or {}
+    lang = str(st.get("lang") or DEFAULT_STUDIO["lang"]).strip().lower()
+    theme = str(st.get("theme") or DEFAULT_STUDIO["theme"]).strip().lower()
+    start_tab = str(st.get("start_tab") or DEFAULT_STUDIO["start_tab"]).strip().lower()
+    c["studio"] = {
+        "lang": "en" if lang == "en" else "ru",
+        "theme": theme if theme in ("dark", "light") else "dark",
+        "start_tab": start_tab if start_tab in (
+            "binds", "look", "custom", "profile", "updates", "settings", "help") else "binds",
+        "open_browser": bool(st.get("open_browser", True)),
     }
     # Старые конфиги (<=2.1.x) содержали блок авторежима GSI — убираем его,
     # чтобы в файле не оставалось мёртвых настроек и токена.
@@ -1394,6 +1438,68 @@ def overlay_request(req: dict, timeout: float = 2.0) -> dict:
                 s.close()
             except OSError:
                 pass
+
+
+def studio_url_path() -> Path:
+    return DATA_DIR / "studio-url.txt"
+
+
+def studio_running_url() -> str:
+    """URL уже запущенной Studio (проверяется живым запросом /api/ping)."""
+    try:
+        p = studio_url_path()
+        url = p.read_text(encoding="utf-8").splitlines()[0].strip() if p.is_file() else ""
+        if not url.startswith("http://127.0.0.1:"):
+            return ""
+        port = url.split("127.0.0.1:", 1)[1].split("/", 1)[0]
+        if not port.isdigit():
+            return ""
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/ping", timeout=0.7) as r:
+            return url if getattr(r, "status", 200) == 200 else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def open_url(url: str) -> bool:
+    try:
+        if os.name == "nt":
+            os.startfile(url)  # type: ignore[attr-defined]
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    for cmd in (["xdg-open", url], ["gio", "open", url]):
+        try:
+            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             stdin=subprocess.DEVNULL)
+            return True
+        except Exception:  # noqa: BLE001
+            continue
+    return False
+
+
+def open_studio() -> tuple[bool, str]:
+    """Открыть Studio: сначала уже запущенную, иначе запустить приложение."""
+    url = studio_running_url()
+    if url:
+        return open_url(url), url
+    try:
+        if getattr(sys, "frozen", False):
+            # Единая сборка: тот же exe без --overlay сам поднимет Studio и оверлей.
+            cur = Path(sys.executable).resolve()
+            exe = cur.parent / "CS2NadeSheet.exe"
+            target = exe if exe.is_file() else cur
+            subprocess.Popen([str(target)], cwd=str(target.parent),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             stdin=subprocess.DEVNULL)
+            return True, str(target)
+        app = BASE_DIR / "nade_launcher.py"
+        if app.is_file():
+            subprocess.Popen([python_executable(), str(app)], cwd=str(BASE_DIR),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True, str(app)
+    except Exception as e:  # noqa: BLE001
+        return False, str(e)
+    return False, "Studio не найдена рядом с оверлеем"
 
 
 def project_env() -> dict:

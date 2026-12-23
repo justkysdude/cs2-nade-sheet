@@ -3,8 +3,8 @@ rem CS2 Nade Sheet Overlay из каталога packaging\windows.
 setlocal
 set "ROOT=%~dp0..\.."
 set "NADE_SHEET_HOME=%ROOT%"
-if exist "%ROOT%\CS2NadeSheetOverlay.exe" (
-  start "" "%ROOT%\CS2NadeSheetOverlay.exe" %*
+if exist "%ROOT%\CS2NadeSheet.exe" (
+  start "" "%ROOT%\CS2NadeSheet.exe" --overlay %*
   exit /b 0
 )
 where pyw >nul 2>nul

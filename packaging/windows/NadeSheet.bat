@@ -3,8 +3,8 @@ rem CS2 Nade Sheet Studio из каталога packaging\windows.
 setlocal
 set "ROOT=%~dp0..\.."
 set "NADE_SHEET_HOME=%ROOT%"
-if exist "%ROOT%\CS2NadeSheetStudio.exe" (
-  start "" "%ROOT%\CS2NadeSheetStudio.exe" %*
+if exist "%ROOT%\CS2NadeSheet.exe" (
+  start "" "%ROOT%\CS2NadeSheet.exe" %*
   exit /b 0
 )
 where pyw >nul 2>nul

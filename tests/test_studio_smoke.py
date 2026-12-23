@@ -14,6 +14,8 @@ env.update({
     "NADE_SHEET_CUSTOM": str(tmp / "data" / "custom_lineups.json"),
     "NADE_SHEET_IMG": str(tmp / "data" / "img"),
     "NADE_SHEET_SKIP_SWAY": "1",
+    "NADE_SHEET_DEV": "0",
+    "NADE_SHEET_NO_AUTOCHECK": "1",
     "TEMP": str(tmp), "TMP": str(tmp),
 })
 env.pop("XDG_RUNTIME_DIR", None)
@@ -71,6 +73,30 @@ try:
         check("no token rejected", e.code in (401, 403), e.code)
     code, body = req("/api/ping", headers={"Host": f"[::1]:8791"})
     check("IPv6 Host accepted", code == 200, (code, body[:200]))
+    # --- v2.7: настройки Studio, автообновление, скрытый блок публикации ---
+    page = urllib.request.urlopen(urllib.request.Request(base + "/?token=" + tok), timeout=5)
+    html = page.read().decode("utf-8")
+    check("page has no unreplaced placeholders",
+          not any(x in html for x in ("{{TOKEN}}", "{{VERSION}}", "{{DEV_DISPLAY}}", "{{STUDIO_LANG}}", "{{STUDIO_THEME}}")),
+          [x for x in ("{{TOKEN}}", "{{VERSION}}", "{{DEV_DISPLAY}}", "{{STUDIO_LANG}}", "{{STUDIO_THEME}}") if x in html])
+    check("page has settings tab and update banner",
+          'data-tab="settings"' in html and 'id="updateBanner"' in html and 'id="segLang"' in html, "")
+    check("publish block hidden for non-dev", 'id="publishCard" style="display:none"' in html,
+          html[html.find("publishCard") - 60:html.find("publishCard") + 60])
+    code, body = req("/api/state")
+    st = json.loads(body)
+    check("state reports dev flag and update cache", st.get("dev") is False and isinstance(st.get("update"), dict), str(st.get("dev")))
+    check("state has studio settings", isinstance(st.get("config", {}).get("studio"), dict)
+          and st["config"]["studio"].get("lang") in ("ru", "en"), str(st.get("config", {}).get("studio")))
+    code, body = req("/api/studio", "POST", {"studio": {"lang": "en", "theme": "light", "start_tab": "help", "open_browser": False}})
+    stc = json.loads(body).get("state", {}).get("config", {}).get("studio", {}) if code == 200 else {}
+    check("studio settings saved", code == 200 and stc.get("lang") == "en" and stc.get("theme") == "light"
+          and stc.get("start_tab") == "help" and stc.get("open_browser") is False, (code, body[:300]))
+    code, body = req("/api/studio", "POST", {"studio": {"lang": "de", "theme": "neon", "start_tab": "nope"}})
+    stc = json.loads(body).get("state", {}).get("config", {}).get("studio", {}) if code == 200 else {}
+    check("studio settings normalized", code == 200 and stc.get("lang") == "ru" and stc.get("theme") == "dark"
+          and stc.get("start_tab") == "binds", (code, body[:300]))
+
     code, body = req("/api/custom/save", "POST", {})
     check("custom validation 400", code == 400, (code, body[:200]))
 

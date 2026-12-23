@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru">
+<html lang="{{STUDIO_LANG}}" data-theme="{{STUDIO_THEME}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -129,28 +129,92 @@ kbd{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:11.5px;backgro
 details summary{cursor:pointer;color:var(--accent2);font-weight:700;font-size:12.5px;margin:9px 0}
 .small-btn-row{display:flex;gap:6px;flex-wrap:wrap}
 footer.foot{max-width:1280px;margin:0 auto;padding:0 22px 26px;color:var(--dim);font-size:11.5px}
+
+html[data-theme="light"]{
+  --bg:#f5f1f4; --bg2:#ffffff; --card:#ffffff; --card2:#f3ecf1;
+  --border:#e3d7e0; --border2:#cbb9c8; --text:#231a21; --muted:#6b5866;
+  --dim:#8c7a87; --accent:#c2476c; --accent2:#a33557; --warn:#9a6d00;
+  --ok:#2f7d3a; --err:#c02b3c; --blue:#2f6cb5;
+}
+html[data-theme="light"] body{
+  background:
+    radial-gradient(1100px 500px at 85% -10%, rgba(194,71,108,.10), transparent 55%),
+    var(--bg);
+}
+html[data-theme="light"] header.top{background:rgba(250,246,249,.9)}
+html[data-theme="light"] .card{background:#fff;box-shadow:0 6px 20px rgba(60,30,50,.08)}
+html[data-theme="light"] .logo{color:#fff;background:linear-gradient(135deg,var(--accent),#7d4b86)}
+html[data-theme="light"] .toast{background:#fff;color:var(--text)}
+html[data-theme="light"] .pre{background:#f3edf1;color:#2a1e28}
+.icon{width:15px;height:15px;display:inline-block;vertical-align:-2px;margin-right:6px;
+  stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.icon.only{width:16px;height:16px;margin:0}
+.brand .logo .icon{width:19px;height:19px;margin:0;stroke:#1a0f18;stroke-width:1.8}
+html[data-theme="light"] .brand .logo .icon{stroke:#fff}
+.banner{display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap;
+  border:1px solid var(--accent);border-radius:var(--radius);padding:12px 16px;margin-bottom:16px;
+  background:linear-gradient(180deg,rgba(255,133,162,.12),rgba(255,133,162,.04))}
+.banner .ttl{font-weight:800;font-size:14px}
+.banner .sub{margin:2px 0 0}
+.seg{display:inline-flex;border:1px solid var(--border);border-radius:10px;overflow:hidden}
+.seg button{border:none;border-radius:0;background:transparent;color:var(--muted);padding:7px 14px;font-size:12.5px;font-weight:700;cursor:pointer}
+.seg button.active{background:var(--accent);color:#1c111a}
+html[data-theme="light"] .seg button.active{color:#fff}
+.settings-row{display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap;
+  padding:12px 0;border-bottom:1px solid var(--border)}
+.settings-row:last-child{border-bottom:none}
+.settings-row .name{font-weight:700;font-size:13.5px}
+.settings-row .desc{color:var(--muted);font-size:12px;margin-top:2px}
+.settings-row select{min-width:190px;width:auto}
 </style>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-mark" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-keys" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M6 14h12"/></symbol>
+  <symbol id="i-look" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18h1.4a2 2 0 0 0 0-4h-1a2 2 0 0 1 0-4H17a4 4 0 0 0 4-4c0-3.3-4-6-9-6z"/></symbol>
+  <symbol id="i-custom" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M12 8v8M8 12h8"/></symbol>
+  <symbol id="i-profile" viewBox="0 0 24 24"><path d="M3 7l9-4 9 4v10l-9 4-9-4z"/><path d="M3 7l9 4 9-4M12 11v10"/></symbol>
+  <symbol id="i-update" viewBox="0 0 24 24"><path d="M12 3v11m0 0l-4-4m4 4l4-4"/><path d="M4 17v3h16v-3"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9L7 7M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 1-1 1.7v.4"/><path d="M12 17h.01"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v4h-4"/></symbol>
+  <symbol id="i-bug" viewBox="0 0 24 24"><rect x="7" y="8" width="10" height="12" rx="5"/><path d="M12 4v4M9 3l1.5 2M15 3l-1.5 2M4 11h3M17 11h3M4 15h3M17 15h3M6 19l2-2M18 19l-2-2"/></symbol>
+  <symbol id="i-idea" viewBox="0 0 24 24"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/></symbol>
+  <symbol id="i-release" viewBox="0 0 24 24"><path d="M12 3v11m0 0l-4-4m4 4l4-4"/><path d="M4 17v3h16v-3"/></symbol>
+  <symbol id="i-readme" viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 19a2 2 0 0 1 2-2h13"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+</svg>
 <header class="top">
   <div class="top-inner">
-    <div class="brand"><div class="logo">✦</div><div>CS2 Nade Sheet <span class="badge">Studio</span></div></div>
+    <div class="brand"><div class="logo"><svg class="icon"><use href="#i-mark"/></svg></div><div>CS2 Nade Sheet <span class="badge">Studio</span></div></div>
     <span class="ver" id="verBadge">v{{VERSION}}</span>
     <div class="spacer"></div>
-    <span class="pill" id="overlayPill"><span class="dot" id="overlayDot"></span><span id="overlayText">оверлей: проверяю…</span></span>
-    <button class="small ghost" id="btnOverlayToggle" title="Показать / скрыть оверлей">Показать / скрыть</button>
-    <button class="small ghost" id="btnRefresh" title="Перечитать состояние">↻</button>
+    <span class="pill" id="overlayPill"><span class="dot" id="overlayDot"></span><span id="overlayText">оверлей: проверка…</span></span>
+    <button class="small ghost" id="btnOverlayToggle" title="Показать или скрыть оверлей">Показать / скрыть</button>
+    <button class="small ghost" id="btnRefresh" title="Перечитать состояние"><svg class="icon only"><use href="#i-refresh"/></svg></button>
   </div>
   <nav class="tabs" id="tabs">
-    <div class="tab active" data-tab="binds">⌨ Бинды</div>
-    <div class="tab" data-tab="look">🎨 Оформление</div>
-    <div class="tab" data-tab="custom">✦ Свои раскидки</div>
-    <div class="tab" data-tab="profile">📦 Профиль</div>
-    <div class="tab" data-tab="updates">☁ Обновления</div>
-    <div class="tab" data-tab="help">? Помощь</div>
+    <div class="tab active" data-tab="binds"><svg class="icon"><use href="#i-keys"/></svg>Бинды</div>
+    <div class="tab" data-tab="look"><svg class="icon"><use href="#i-look"/></svg>Оформление</div>
+    <div class="tab" data-tab="custom"><svg class="icon"><use href="#i-custom"/></svg>Свои раскидки</div>
+    <div class="tab" data-tab="profile"><svg class="icon"><use href="#i-profile"/></svg>Профиль</div>
+    <div class="tab" data-tab="updates"><svg class="icon"><use href="#i-update"/></svg>Обновления</div>
+    <div class="tab" data-tab="settings"><svg class="icon"><use href="#i-settings"/></svg>Настройки</div>
+    <div class="tab" data-tab="help"><svg class="icon"><use href="#i-help"/></svg>Помощь</div>
   </nav>
 </header>
 <main>
+  <div class="banner" id="updateBanner" style="display:none">
+    <div style="min-width:0">
+      <div class="ttl" id="updateBannerTitle">Доступно обновление</div>
+      <p class="sub" id="updateBannerText">Скачается и установится автоматически, данные сохранятся.</p>
+    </div>
+    <div class="row">
+      <button class="primary" id="btnBannerUpdate">Обновить</button>
+      <button class="ghost" id="btnBannerLater">Позже</button>
+    </div>
+  </div>
   <div class="card" id="onboarding" style="display:none;margin-bottom:16px;border-color:var(--accent)">
     <div class="row between" style="align-items:flex-start">
       <div style="min-width:0;flex:1">
@@ -179,7 +243,7 @@ footer.foot{max-width:1280px;margin:0 auto;padding:0 22px 26px;color:var(--dim);
         <div class="card">
           <div class="row between">
             <div><h2>Горячие клавиши</h2>
-              <p class="sub">Кликни в поле и нажми комбинацию (кнопка «Записать») или впиши вручную, например <code>Super+Shift+F1</code>. Мышь тоже работает: во время записи нажми кнопку мыши — <code>MouseLeft</code> (ЛКМ), <code>MouseRight</code> (ПКМ), <code>MouseMiddle</code>, <code>Mouse4</code>/<code>Mouse5</code> (боковые) или колесо (<code>WheelUp</code>/<code>WheelDown</code>), с модификатором или без — например <code>Mouse4</code> или <code>Ctrl+Mouse5</code>. Проверка дублей и формата — при сохранении. На Linux бинды записываются в Sway-конфиг и применяются сразу (кнопку мыши без модификатора Sway забирает у игры, поэтому на Linux назначай её с модификатором: <code>Super+Mouse4</code>); на Windows — сохраняются в конфиг приложения и применяются в оверлее по «Сохранить бинды» или Win+F8, клики и колесо при этом продолжают доходить до игры.</p></div>
+              <p class="sub">Нажми «Записать» и нужную комбинацию или впиши её вручную, например <code>Super+Shift+F1</code>. Подходят кнопки мыши: <code>MouseLeft</code> (ЛКМ), <code>MouseRight</code> (ПКМ), <code>MouseMiddle</code> (СКМ), <code>Mouse4</code> / <code>Mouse5</code> (боковые) и колесо (<code>WheelUp</code> / <code>WheelDown</code>), с модификатором или без: <code>Mouse4</code>, <code>Ctrl+Mouse5</code>. На Windows клики и колесо продолжают доходить до игры. На Linux бинды пишутся в Sway и применяются сразу; кнопку мыши Sway забирает у всех приложений, поэтому там назначай её с модификатором (<code>Super+Mouse4</code>).</p></div>
           </div>
           <div id="bindErrors"></div>
           <div id="bindsList"></div>
@@ -376,68 +440,83 @@ footer.foot{max-width:1280px;margin:0 auto;padding:0 22px 26px;color:var(--dim);
     <div class="grid2">
       <div>
         <div class="card">
-          <h2>Удалённые обновления</h2>
-          <p class="sub">Приложение и код обновляются из zip-архива по манифесту. Скачивается архив для текущей ОС (Linux/Windows), проверяется SHA-256 и (если задан публичный ключ) подпись Ed25519, затем файлы заменяются с резервной копией. Пользовательские данные — избранное, свои раскидки, настройки — сохраняются.</p>
-          <div class="field"><label class="f">URL манифеста (HTTPS) или <code>владелец/репозиторий</code> GitHub</label>
-            <input type="text" id="upUrl" placeholder="https://example.com/cs2-nade-sheet/update-manifest.json"></div>
-          <div class="frow3">
-            <div class="field"><label class="f">Канал</label><select id="upChannel"><option value="stable">stable</option><option value="beta">beta</option></select></div>
-            <div class="field"><label class="f">Публичный ключ Ed25519 (hex/base64)</label><input type="text" id="upPubKey" placeholder="необязательно, но рекомендуется"></div>
-            <div class="field" style="display:flex;align-items:flex-end;padding-bottom:8px"><label class="check"><input type="checkbox" id="upAuto"> проверять при запуске</label></div>
+          <h2>Обновления</h2>
+          <p class="sub">Studio сама проверяет новые версии и показывает уведомление. Установка — одной кнопкой: архив скачивается, проверяется по SHA-256 и подписи, после чего приложение перезапускается. Настройки, избранное и свои раскидки сохраняются.</p>
+          <div class="row between" style="margin-bottom:12px">
+            <div>
+              <div class="small muted">Установленная версия</div>
+              <div id="upCurrent" style="font-weight:800;font-size:15px"></div>
+            </div>
+            <div>
+              <div class="small muted">Последняя версия</div>
+              <div id="upLatest" style="font-weight:800;font-size:15px">—</div>
+            </div>
+            <div>
+              <div class="small muted">Проверка</div>
+              <div id="upChecked" class="small">ещё не выполнялась</div>
+            </div>
           </div>
           <div class="row">
-            <button class="primary" id="btnSaveUpdater">Сохранить настройки</button>
-            <button id="btnCheckUpdate">Проверить обновления</button>
+            <button class="primary" id="btnCheckUpdate">Проверить обновления</button>
+            <button class="primary" id="btnInstallUpdate" style="display:none">Установить обновление</button>
+            <span class="small muted" id="btnUpdateHint"></span>
           </div>
-          <div id="frozenNotice" class="notice" style="display:none">Это portable .exe-сборка. Автоустановка обновлений отключена: скачай новый релизный архив и замени папку <code>CS2NadeSheet</code>, сохранив свои <code>data\\config.json</code>, <code>favorites.json</code> и <code>custom_lineups.json</code>.</div>
           <div id="updateNotice"></div>
           <div id="updateResult" style="display:none;margin-top:12px">
             <div class="divider"></div>
             <div id="updateResultText" class="small"></div>
-            <div class="row" style="margin-top:10px">
-              <label class="check"><input type="checkbox" id="upAutoRestart" checked> перезапустить Студию и оверлей после установки</label>
+            <div class="row" style="margin-top:10px" id="updateRestartRow">
+              <label class="check"><input type="checkbox" id="upAutoRestart" checked> перезапустить приложение после установки</label>
             </div>
-            <div class="row" style="margin-top:10px"><button class="primary" id="btnInstallUpdate">Установить обновление</button></div>
           </div>
           <div id="jobBox" style="display:none;margin-top:14px">
-            <div class="row between"><b id="jobTitle">Операция…</b><span class="small muted" id="jobStatus"></span></div>
+            <div class="row between"><b id="jobTitle">Операция</b><span class="small muted" id="jobStatus"></span></div>
             <div class="progress"><div id="jobBar"></div></div>
             <div class="pre" id="jobLog"></div>
             <div id="jobNotice"></div>
           </div>
+          <details style="margin-top:12px">
+            <summary>Дополнительно: канал, адрес манифеста, ключ подписи</summary>
+            <div class="field" style="margin-top:8px"><label class="f">URL манифеста обновлений</label>
+              <input type="text" id="upUrl" placeholder="https://github.com/justkysdude/cs2-nade-sheet/releases/latest/download/update-manifest.json"></div>
+            <div class="frow3">
+              <div class="field"><label class="f">Канал</label><select id="upChannel"><option value="stable">stable</option><option value="beta">beta</option></select></div>
+              <div class="field"><label class="f">Публичный ключ Ed25519</label><input type="text" id="upPubKey" placeholder="hex или base64"></div>
+              <div class="field" style="display:flex;align-items:flex-end;padding-bottom:8px"><label class="check"><input type="checkbox" id="upAuto"> проверять автоматически</label></div>
+            </div>
+            <div class="row"><button id="btnSaveUpdater">Сохранить параметры</button></div>
+          </details>
         </div>
       </div>
       <div>
         <div class="card">
           <h2>Установка</h2>
-          <div class="small muted">Версия:</div><div class="pre" id="upCurrent" style="margin-bottom:10px"></div>
-          <div class="small muted">Платформа:</div><div class="pre" id="upPlatform" style="margin-bottom:10px"></div>
-          <div class="small muted">Последнее обновление:</div><div class="pre" id="upState" style="margin-bottom:10px"></div>
+          <div class="small muted">Платформа</div><div class="pre" id="upPlatform" style="margin-bottom:10px"></div>
+          <div class="small muted">Последнее обновление</div><div class="pre" id="upState" style="margin-bottom:10px"></div>
           <h3>Резервные копии</h3>
-          <p class="sub">Создаются перед каждой установкой. Откат вернёт код и базовые данные, сохранив избранное и твои раскидки.</p>
+          <p class="sub">Создаются перед установкой обновлений. Откат вернёт файлы приложения, а избранное и свои раскидки останутся текущими.</p>
           <div id="backupsList"></div>
         </div>
-        <div class="card">
+        <div class="card" id="publishCard" style="{{DEV_DISPLAY}}">
           <h2>Как публиковать обновления</h2>
-          <p class="sub">На машине разработчика:</p>
+          <p class="sub">Только для машины разработчика.</p>
           <div class="pre">python3 tools/make_release.py \
-  --version 2.1.0 \
+  --version 2.7.0 \
   --notes "Что нового" \
   --base-url https://example.com/releases \
   --out-dir dist/release
 
 # в dist/release появятся:
-#   cs2-nade-sheet-linux-x86_64-2.1.0.zip
-#   cs2-nade-sheet-windows-x86_64-2.1.0.zip
-#   update-manifest.json  (+ подпись, если задан --private-key)</div>
+#   cs2-nade-sheet-linux-x86_64-2.7.0.zip
+#   update-manifest.json  (+ подпись при --private-key)</div>
           <details><summary>Манифест: формат и подпись</summary>
             <div class="pre">{
-  "version": "2.1.0",
+  "version": "2.7.0",
   "channel": "stable",
   "notes": "Что нового",
   "platforms": {
     "linux-x86_64": {
-      "url": "cs2-nade-sheet-linux-x86_64-2.1.0.zip",
+      "url": "cs2-nade-sheet-linux-x86_64-2.7.0.zip",
       "sha256": "…64 hex…",
       "size": 123456,
       "signature": "…ed25519 base64/hex…"
@@ -447,7 +526,59 @@ footer.foot{max-width:1280px;margin:0 auto;padding:0 22px 26px;color:var(--dim);
 }
 Подпись = Ed25519("версия|платформа|sha256")</div>
           </details>
-          <p class="small dim" style="margin-bottom:0">Положи содержимое <code>dist/release</code> на любой HTTPS-хостинг или GitHub Releases и укажи в поле URL манифеста. Windows/Linux-клиенты обновятся одной кнопкой.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= НАСТРОЙКИ ================= -->
+  <section class="panel" id="panel-settings">
+    <div class="grid2">
+      <div>
+        <div class="card">
+          <h2>Настройки Studio</h2>
+          <p class="sub">Интерфейс и поведение конструктора. На оформление оверлея не влияет.</p>
+          <div class="settings-row">
+            <div><div class="name">Язык интерфейса</div><div class="desc">Русский или английский. Применяется сразу.</div></div>
+            <div class="seg" id="segLang"><button type="button" data-lang="ru">Русский</button><button type="button" data-lang="en">English</button></div>
+          </div>
+          <div class="settings-row">
+            <div><div class="name">Тема Studio</div><div class="desc">Светлая или тёмная. Цвета оверлея настраиваются во вкладке «Оформление».</div></div>
+            <div class="seg" id="segTheme"><button type="button" data-theme="dark">Тёмная</button><button type="button" data-theme="light">Светлая</button></div>
+          </div>
+          <div class="settings-row">
+            <div><div class="name">Вкладка при запуске</div><div class="desc">Что открывать первым при загрузке Studio.</div></div>
+            <select id="stStartTab">
+              <option value="binds">Бинды</option>
+              <option value="look">Оформление</option>
+              <option value="custom">Свои раскидки</option>
+              <option value="profile">Профиль</option>
+              <option value="updates">Обновления</option>
+              <option value="settings">Настройки</option>
+              <option value="help">Помощь</option>
+            </select>
+          </div>
+          <div class="settings-row">
+            <div><div class="name">Открывать браузер при запуске</div><div class="desc">Если выключено, Studio всё равно работает: ссылка с токеном лежит в <code>data/studio-url.txt</code>.</div></div>
+            <label class="check"><input type="checkbox" id="stOpenBrowser"> открывать</label>
+          </div>
+          <div class="row" style="margin-top:14px">
+            <button class="primary" id="btnSaveStudio">Сохранить настройки</button>
+          </div>
+          <div id="studioNotice"></div>
+        </div>
+      </div>
+      <div>
+        <div class="card">
+          <h2>Подсказка при запуске</h2>
+          <p class="sub">Блок «С чего начать» на главной. Можно вернуть, если скрыл его.</p>
+          <div class="row"><button id="btnResetOnboarding">Показать снова</button></div>
+        </div>
+        <div class="card">
+          <h2>Данные и пути</h2>
+          <div class="small muted">Папка данных</div><div class="pre" id="stDataDir"></div>
+          <div class="small muted" style="margin-top:8px">Файл настроек</div><div class="pre" id="stConfigPath"></div>
+          <p class="small muted" style="margin:10px 0 0">Избранное, свои раскидки и настройки обновление не затрагивает.</p>
         </div>
       </div>
     </div>
@@ -480,10 +611,10 @@ footer.foot{max-width:1280px;margin:0 auto;padding:0 22px 26px;color:var(--dim);
           <h3>Обратная связь и данные</h3>
           <p class="small muted">Нашёл баг или есть идея? Напиши в GitHub Issues — приложи версию, ОС и что делал. Данные приложения лежат в <code id="helpDataDir"></code>.</p>
           <div class="small-btn-row" style="margin-top:8px">
-            <a id="fbBug" href="https://github.com/justkysdude/cs2-nade-sheet/issues/new" target="_blank" rel="noopener"><button class="small" type="button">🐞 Сообщить об ошибке</button></a>
-            <a id="fbIdea" href="https://github.com/justkysdude/cs2-nade-sheet/issues/new" target="_blank" rel="noopener"><button class="small" type="button">💡 Предложить идею</button></a>
-            <a href="https://github.com/justkysdude/cs2-nade-sheet/releases/latest" target="_blank" rel="noopener"><button class="small" type="button">⬇ Релизы</button></a>
-            <a href="https://github.com/justkysdude/cs2-nade-sheet/blob/main/README.md" target="_blank" rel="noopener"><button class="small" type="button">📖 README</button></a>
+            <a id="fbBug" href="https://github.com/justkysdude/cs2-nade-sheet/issues/new" target="_blank" rel="noopener"><button class="small" type="button"><svg class="icon"><use href="#i-bug"/></svg>Сообщить об ошибке</button></a>
+            <a id="fbIdea" href="https://github.com/justkysdude/cs2-nade-sheet/issues/new" target="_blank" rel="noopener"><button class="small" type="button"><svg class="icon"><use href="#i-idea"/></svg>Предложить идею</button></a>
+            <a href="https://github.com/justkysdude/cs2-nade-sheet/releases/latest" target="_blank" rel="noopener"><button class="small" type="button"><svg class="icon"><use href="#i-release"/></svg>Релизы</button></a>
+            <a href="https://github.com/justkysdude/cs2-nade-sheet/blob/main/README.md" target="_blank" rel="noopener"><button class="small" type="button"><svg class="icon"><use href="#i-readme"/></svg>README</button></a>
           </div>
         </div>
         <div class="card" style="margin:0">
@@ -493,6 +624,7 @@ footer.foot{max-width:1280px;margin:0 auto;padding:0 22px 26px;color:var(--dim);
             <button class="small" data-ov="hide">Скрыть</button>
             <button class="small" data-ov="toggle_help">Помощь ?</button>
             <button class="small" data-ov="reload">Перечитать базу</button>
+            <button class="small danger" id="btnQuitOverlay">Выгрузить оверлей</button>
           </div>
           <div id="helpOvNotice" class="notice" style="display:none"></div>
         </div>
@@ -555,7 +687,7 @@ function toast(msg, kind){
 function showNotice(id, lines, kind){
   const el = $(id);
   if (!lines || !lines.length){ el.innerHTML = ""; return; }
-  el.innerHTML = `<div class="notice ${kind || ""}">${lines.map(esc).join("\n")}</div>`;
+  el.innerHTML = `<div class="notice ${kind || ""}">${lines.map(x => esc(t(x))).join("\n")}</div>`;
 }
 async function api(path, method, body){
   const opts = {method: method || "GET", headers: {"X-Nade-Token": TOKEN}};
@@ -595,6 +727,9 @@ function renderAll(){
   renderUpdates();
   renderHelp();
   renderOnboarding();
+  renderSettings();
+  syncStudio();
+  applyStartTab();
 }
 
 function renderHelp(){
@@ -671,7 +806,7 @@ function renderBinds(){
       }
     });
     showNotice("bindNotice", conflicts.map(c =>
-      `⚠ «${c.label}» (${c.binding}) уже занят в Sway: ${c.combo} → ${c.command} (${(c.path || "").split("/").pop()}:${c.line}). ` +
+      `Внимание: «${c.label}» (${c.binding}) уже занят в Sway: ${c.combo} → ${c.command} (${(c.path || "").split("/").pop()}:${c.line}). ` +
       "Выбери другую комбинацию или убери/закомментируй старый бинд в конфиге Sway."), "warn");
   }
 }
@@ -976,7 +1111,7 @@ async function importCustomUrl(){
     if (res.id) editCustom(res.id);
     $("cImportUrl").value = "";
     toast(res.existing ? "Раскидка уже была импортирована" : "Импортировано с csnades.gg", "ok");
-    const lines = (res.notes || []).concat((res.warnings || []).map(w => "⚠ " + w));
+    const lines = (res.notes || []).concat((res.warnings || []).map(w => "Внимание: " + w));
     showNotice("customNotice", lines, (res.warnings && res.warnings.length) ? "warn" : "ok");
   } catch(e){
     showNotice("customNotice", [e.message], "err");
@@ -1006,7 +1141,7 @@ async function saveCustom(){
   try {
     const res = await api("/api/custom/save", "POST", payload);
     STATE = res.state; renderAll();
-    const lines = ["Раскидка сохранена."].concat(res.notes || []).concat((res.warnings || []).map(w => "⚠ " + w));
+    const lines = ["Раскидка сохранена."].concat(res.notes || []).concat((res.warnings || []).map(w => "Внимание: " + w));
     resetCustomForm();
     if (res.id){
       const r = (STATE.customs || []).find(x => x.id === res.id);
@@ -1110,9 +1245,19 @@ function renderUpdates(){
   $("upChannel").value = up.channel || "stable";
   $("upPubKey").value = up.public_key || "";
   $("upAuto").checked = !!up.auto_check;
-  $("frozenNotice").style.display = STATE.frozen ? "" : "none";
   $("upCurrent").textContent = "CS2 Nade Sheet " + STATE.version;
-  $("upPlatform").textContent = STATE.platform;
+  $("upPlatform").textContent = STATE.platform + (STATE.frozen ? " · установленная сборка" : " · из исходников");
+  const upd = STATE.update || {};
+  $("upLatest").textContent = upd.latest ? upd.latest : "—";
+  $("upChecked").textContent = upd.checkedAt ? upd.checkedAt.replace("T", " ") : "ещё не выполнялась";
+  renderUpdateBanner();
+  if (upd.available){
+    $("btnInstallUpdate").style.display = "";
+    $("btnUpdateHint").textContent = "Доступна версия " + upd.latest;
+  } else {
+    $("btnInstallUpdate").style.display = "none";
+    $("btnUpdateHint").textContent = upd.error ? ("Проверка не удалась: " + upd.error) : "";
+  }
   const us = STATE.updateState || {};
   $("upState").textContent = Object.keys(us).length ? JSON.stringify(us, null, 2) : "ещё не обновлялось через приложение";
   const backups = STATE.backups || [];
@@ -1137,7 +1282,7 @@ $("btnSaveUpdater").addEventListener("click", async () => {
 });
 $("btnCheckUpdate").addEventListener("click", async () => {
   const btn = $("btnCheckUpdate");
-  btn.disabled = true; btn.textContent = "Проверяю…";
+  btn.disabled = true; btn.textContent = t("Проверяю…");
   showNotice("updateNotice", ["Проверка манифеста…"], "");
   try {
     // сначала сохраняем поля, чтобы проверка шла с актуальным URL
@@ -1170,7 +1315,10 @@ function renderCheckResult(){
   }
   if (c.signatureMessage) lines.push("Подпись: " + c.signatureMessage);
   $("updateResultText").textContent = lines.join("\n");
-  $("btnInstallUpdate").style.display = (c.available && !STATE.frozen) ? "" : "none";
+  const upd2 = STATE.update || {};
+  $("btnInstallUpdate").style.display = (c.available || upd2.available) ? "" : "none";
+  $("upLatest").textContent = c.latest || "—";
+  renderUpdateBanner();
   showNotice("updateNotice", c.available ? ["Найдено обновление — можно установить."] : ["Обновлений нет."], "ok");
 }
 $("btnInstallUpdate").addEventListener("click", async () => {
@@ -1253,6 +1401,150 @@ function waitForRestart(){
   }, 700);
 }
 
+/* ---------------- ЯЗЫК И НАСТРОЙКИ STUDIO ---------------- */
+const EN = {"(ЛКМ),": "(LMB),", "(ПКМ),": "(RMB),", "(СКМ),": "(MMB),", "(боковые) и колесо (": "(side) and the wheel (", "(можно и": "(you can also use", "(резервная копия": "(backup", ") и отправляет": ") and sends", "), с модификатором или без:": "), with a modifier or alone:", ", поле «setpos» в карточке появится автоматически.": ", the card gets a \"setpos\" field automatically.", ", участвует в поиске и избранном. Её можно удалить или отредактировать в любой момент.": ", takes part in search and favorites, and can be edited or deleted anytime.", ". В карточке будет короткая подсказка про бросок («на бегу», «с места», «из приседа»). Картинка-подсказка — по желанию (JPG/PNG/WebP, до 15 МБ); она показывается слева от текста, как у официальных раскидок.": ". The card gets a short throw hint (running, standing, crouched). A photo is optional (JPG/PNG/WebP, up to 15 MB) and shows left of the text, like official lineups.", ". Закрыть Studio можно просто закрыв вкладку/терминал или": ". Close Studio by closing the tab/terminal or with", ". На Windows клики и колесо продолжают доходить до игры. На Linux бинды пишутся в Sway и применяются сразу; кнопку мыши Sway забирает у всех приложений, поэтому там назначай её с модификатором (": ". On Windows clicks and the wheel still reach the game. On Linux binds go to Sway and apply instantly; Sway takes mouse buttons away from every app, so add a modifier there (", ". Подходят кнопки мыши:": ". Mouse buttons work too:", "; оверлей для Windows читает их при запуске/перезагрузке.": "; the Windows overlay reads them on start/reload.", "; оверлей перечитывает настройки по сокету. На Windows бинды хранятся в": "; the overlay reloads settings over the socket. On Windows binds live in", "= клавиша Windows / Meta / Mod4.": "= the Windows / Meta / Mod4 key.", "CS2 Nade Sheet Studio · v{{VERSION}} · Linux / Windows · оверлей не изменяет файлы игры": "CS2 Nade Sheet Studio · v{{VERSION}} · Linux / Windows · the overlay never changes game files",
+"Записать": "Record",
+"Нажми и введи комбинацию: клавиши или кнопку мыши": "Click, then press a combo: keys or a mouse button",
+"Русский": "Russian", "Studio сама проверяет новые версии и показывает уведомление. Установка — одной кнопкой: архив скачивается, проверяется по SHA-256 и подписи, после чего приложение перезапускается. Настройки, избранное и свои раскидки сохраняются.": "Studio checks for new versions on its own and shows a notice. One button installs it: the archive is downloaded, checked by SHA-256 and signature, then the app restarts. Settings, favorites and your lineups stay.", "Studio — отдельное приложение-конструктор для Linux и Windows. Оно не вмешивается в игру: оверлей остаётся click-through и не забирает мышь/клавиатуру, пока ты сам не откроешь поиск.": "Studio is a separate constructor app for Linux and Windows. It does not interfere with the game: the overlay stays click-through and never takes the mouse or keyboard until you open search yourself.", "T/CT (любая)": "T/CT (any)", "URL манифеста обновлений": "Update manifest URL", "YouTube ID (необязательно)": "YouTube ID (optional)", "hex или base64": "hex or base64", "«Записать»": "\"Record\"", "Автор": "Author", "Акцент": "Accent", "Бинд": "The bind", "Бинды": "Binds", "Бинды и Sway": "Binds and Sway", "Бинды сброшены.": "Binds reset.", "Бинды сохранены": "Binds saved", "Бинды сохранены.": "Binds saved.", "Блок «С чего начать» на главной. Можно вернуть, если скрыл его.": "The \"Getting started\" block on the main page. Bring it back if you hid it.", "В соревновательном режиме setpos недоступен — это ориентир координат; в оверлее карточка покажет команду, если она задана. Если вставлена строка вида": "setpos is unavailable in competitive mode; it is a coordinate reference. The overlay card shows the command if set. If you pasted a line like", "Вкл — вся панель ловит мышь и колесо; выкл — только кнопки": "On: the whole panel grabs mouse and wheel; off: buttons only", "Вкладка при запуске": "Start tab", "Время в воздухе, с": "Air time, s", "Все действия оверлея — в одном месте.": "Every overlay action in one place.", "Все → Дым → Флеш → Молотов → ХЕ": "All → Smoke → Flash → Molotov → HE", "Вставить из буфера": "Paste from clipboard", "Вставить команду из буфера обмена": "Paste the command from the clipboard", "Вставь ссылку на официальную или community-раскидку csnades.gg — поля, координаты, видео и фото заполнятся автоматически.": "Paste a link to an official or community csnades.gg lineup; fields, coordinates, video and photo fill in automatically.", "Вторичный текст": "Secondary text", "Горячие клавиши": "Hotkeys", "Готово.": "Done.", "Данные и пути": "Data and paths", "Движение": "Movement", "Добавить свою раскидку": "Add my lineup", "Дополнительно: канал, адрес манифеста, ключ подписи": "Advanced: channel, manifest URL, signing key", "Доступна версия": "Version available", "Доступно обновление": "Update available", "Дым": "Smoke", "Если выключено, Studio всё равно работает: ссылка с токеном лежит в": "If off, Studio still runs; the link with the token is in", "Заголовок панели": "Panel title", "Загрузить раскидку и фото по ссылке": "Load a lineup and photo from a link", "Зазор между карточками, px": "Card gap, px", "Заполни карту, «Откуда» и «Куда», добавь описание и при желании картинку. Своя раскидка получает бейдж": "Fill in the map, \"From\" and \"Aim\", add a description and an optional photo. Your lineup gets a badge", "Звёздочка ☆/★ на карточке добавляет раскидку в избранное": "The ☆/★ star on a card adds the lineup to favorites", "Звёзды / предупреждения": "Stars / warnings", "Избранное, свои раскидки и настройки обновление не затрагивает.": "Updates never touch favorites, your lineups or settings.", "Избранное:": "Favorites:", "Импорт по ссылке csnades.gg": "Import from a csnades.gg link", "Импорт профиля": "Import profile", "Импортировать": "Import", "Импортировать профиль": "Import profile", "Интерфейс и поведение конструктора. На оформление оверлея не влияет.": "Constructor interface and behavior. Does not affect the overlay look.", "Как публиковать обновления": "How to publish updates", "Как это работает": "How it works", "Канал": "Channel", "Карта *": "Map *", "Картинка-подсказка": "Hint photo", "Кнопка": "The button", "Консольная команда (необязательно):": "Console command (optional):", "Короткая экскурсия по Studio — займёт полминуты. Этот блок можно закрыть, он больше не появится.": "A quick tour of Studio, half a minute. You can close this block; it will not come back.", "Куда кидать *": "Aim at *", "ЛКМ": "LMB", "ЛКМ+ПКМ": "LMB+RMB", "Листать карточки вперёд": "Next cards", "Листать карточки назад": "Previous cards", "Листать карты назад": "Cycle maps backwards", "Листать карты по кругу": "Cycle through maps", "Локальный сервер слушает только 127.0.0.1 и требует сессионный токен. Данные:": "The local server listens on 127.0.0.1 only and requires a session token. Data:", "Манифест: формат и подпись": "Manifest: format and signature", "Масштаб шрифтов": "Font scale", "Мои раскидки": "My lineups", "Молотов": "Molotov", "На Linux Studio перегенерирует": "On Linux Studio regenerates", "На Windows браузер не видит нажатие клавиши Win (её перехватывает система), поэтому бинд с Win впиши вручную: например,": "On Windows the browser cannot see the Win key (the system grabs it), so type Win binds by hand, e.g.", "Навигация": "Navigation", "Нажми": "Press", "Нажми «Записать» и нужную комбинацию или впиши её вручную, например": "Press \"Record\" and your combo, or type it by hand, e.g.", "Найдено обновление — можно установить.": "Update found; you can install it.", "Например: кидай с угла у ящика, ЛКМ без задержки…": "e.g. throw from the crate corner, LMB without delay…", "Настроить бинды": "Set up binds", "Настройки": "Settings", "Настройки Studio": "Studio settings", "Настройки Studio сохранены": "Studio settings saved", "Настройки Studio сохранены.": "Studio settings saved.", "Настройки обновлений сохранены.": "Update settings saved.", "Нашёл баг или есть идея? Напиши в GitHub Issues — приложи версию, ОС и что делал. Данные приложения лежат в": "Found a bug or have an idea? Open a GitHub issue with your version, OS and steps. App data lives in", "Не удалось сохранить бинды": "Could not save binds", "Новая (очистить форму)": "New (clear form)", "Обновить": "Update", "Обновить базу, картинки, конфиг": "Reload data, images, config", "Обновлений нет.": "No updates.", "Обновления": "Updates", "Обратная связь и данные": "Feedback and data", "Оверлей": "Overlay", "Оверлей переключён": "Overlay toggled", "Окно со списком всех горячих клавиш и кнопок": "Window with every hotkey and button", "Операция": "Operation", "Описание / как кидать": "Description / how to throw", "Основное": "Main", "Основной текст": "Primary text", "Откат версии": "Rolling back", "Открывать браузер при запуске": "Open the browser on start", "Открыть конструктор (Студию)": "Open Studio", "Откуда кидать *": "Throw from *", "Отступ от края экрана, px": "Screen margin, px", "Оформление": "Appearance", "Оформление и сервис": "Appearance and tools", "Оформление сброшено.": "Appearance reset.", "Оформление сохранено.": "Appearance saved.", "Ошибка": "Error", "ПКМ": "RMB", "Палитра панели и карточек. Меняется на лету.": "Panel and card palette. Applies live.", "Папка данных": "Data folder", "Перед импортом текущие данные автоматически копируются в": "Before importing, current data is copied to", "Перезапускаю Студию… страница обновится автоматически.": "Restarting Studio; the page reloads automatically.", "Перезапуск…": "Restarting…", "Перечитать lineups.json, свои раскидки и настройки": "Reload lineups.json, your lineups and settings", "Перечитать базу": "Reload data", "Платформа": "Platform", "Подсказка при запуске": "Startup hint", "Позже": "Later", "Поиск и избранное": "Search and favorites", "Поиск по словам (ввод / выход)": "Word search (enter / exit)", "Поиск:": "Search:", "Пока идёт ввод, клавиатура у оверлея; Enter/Esc возвращают её игре": "While typing the overlay owns the keyboard; Enter/Esc give it back", "Показать": "Show", "Показать / скрыть оверлей": "Show / hide overlay", "Показать / скрыть помощь (все бинды)": "Show / hide help (all binds)", "Показать снова": "Show again", "Помощь": "Help", "Помощь ?": "Help ?", "Понятно, скрыть": "Got it, hide", "После сохранения Sway перечитывает конфиг, а оверлей — настройки, без перезапуска игры.": "After saving, Sway reloads its config and the overlay reloads settings, without restarting the game.", "Последнее обновление": "Last update", "Последняя версия": "Latest version", "Предложить идею": "Suggest an idea", "Предпросмотр": "Preview", "Предыдущая карта": "Previous map", "Предыдущая страница": "Previous page", "Предыдущий тип гранаты": "Previous grenade type", "Проверить обновления": "Check for updates", "Проверка": "Check", "Проверка манифеста…": "Checking the manifest…", "Проверяю…": "Checking…", "Прозрачность влияет на фон панели. Картинки-подсказки можно выключить или включить в подвале оверлея и здесь галочкой «Фото-подсказки».": "Opacity affects the panel background. Photos can be toggled in the overlay footer and here with the \"Photos\" checkbox.", "Прозрачность фона": "Background opacity", "Профиль": "Profile", "Профиль импортирован": "Profile imported", "Профиль импортирован.": "Profile imported.", "Профиль можно перенести на другой компьютер или сохранить перед переустановкой. База официальных раскидок в профиль не входит — она уже есть в приложении.": "You can move the profile to another PC or keep it before reinstalling. The official lineup database is not included; it ships with the app.", "Прыжок": "Jump", "Прыжок + ЛКМ": "Jump + LMB", "Прыжок + ЛКМ+ПКМ": "Jump + LMB+RMB", "Прыжок + ПКМ": "Jump + RMB", "Публичный ключ Ed25519": "Ed25519 public key", "Размер панели, отступ от края, прозрачность, масштаб текста, ширина фото-подсказок и прочее.": "Panel size, screen margin, opacity, text scale, photo width and more.", "Рамка карточки": "Card border", "Рамка панели": "Panel border", "Рамка чипов": "Chip border", "Раскидка появится в оверлее на выбранной карте и сохранится в": "The lineup appears in the overlay on the selected map and is saved to", "Раскидка сохранена.": "Lineup saved.", "Раскидка удалена.": "Lineup deleted.", "Раскладка и шрифты": "Layout and fonts", "Редактирование и удаление. Изменения сразу попадают в оверлей.": "Edit and delete. Changes reach the overlay immediately.", "Редактор биндов, внешнего вида и своих раскидок": "Editor for binds, appearance and your lineups", "Режим мыши вкл / выкл": "Mouse mode on / off", "Режим мыши:": "Mouse mode:", "Резервные копии": "Backups", "Релизы": "Releases", "Русский": "Russian", "Русский или английский. Применяется сразу.": "Russian or English. Applies immediately.", "С чего начать": "Getting started", "СВОЯ РАСКИДКА": "MY LINEUP", "Сбросить оформление": "Reset appearance", "Сбросить по умолчанию": "Reset to defaults", "Светлая": "Light", "Светлая или тёмная. Цвета оверлея настраиваются во вкладке «Оформление».": "Light or dark. Overlay colors live in the \"Appearance\" tab.", "Свои раскидки": "My lineups", "Своя строка-подсказка в подвале (пусто — автоматическая)": "Custom footer hint (empty means automatic)", "Скачается и установится автоматически, данные сохранятся.": "Downloads and installs automatically; your data stays.", "Скачать профиль (.zip)": "Download profile (.zip)", "Скопируй строку из консоли CS2 (например, после": "Copy the line from the CS2 console (e.g. after", "Скрывает или показывает панель поверх игры": "Hides or shows the panel over the game", "Скрыть": "Hide", "Скрыть подсказку": "Hide hint", "Следующая карта": "Next map", "Следующая страница": "Next page", "Следующий тип гранаты": "Next grenade type", "Сначала выбери zip-файл профиля.": "Choose a profile zip first.", "Создаются перед установкой обновлений. Откат вернёт файлы приложения, а избранное и свои раскидки останутся текущими.": "Made before each update. Rollback restores app files; favorites and your lineups stay current.", "Сообщить об ошибке": "Report a bug", "Состояние обновлено": "State refreshed", "Сохранено": "Saved", "Сохранить бинды": "Save binds", "Сохранить настройки": "Save settings", "Сохранить оформление": "Save appearance", "Сохранить параметры": "Save parameters", "Сохранить раскидку": "Save lineup", "Сохраняет в один zip-архив: настройки (бинды, оформление, обновления), избранное, свои раскидки и их картинки-подсказки.": "Packs settings (binds, appearance, updates), favorites, your lineups and their photos into one zip.", "Справка Studio": "Studio help", "Ссылка на источник / видео": "Source / video link", "Сторона": "Side", "Сторона: Все → T → CT": "Side: All → T → CT", "Текстовый компактный режим без картинок": "Compact text mode without photos", "Тексты": "Texts", "Тема Studio": "Studio theme", "Тема изменена": "Theme changed", "Техника броска": "Throw technique", "Тип гранаты *": "Grenade type *", "Тип гранаты назад": "Previous grenade type", "Только для машины разработчика.": "Developer machine only.", "Только избранные на карте": "Favorites only on the map", "Точность": "Accuracy", "Третий текст": "Tertiary text", "Тёмная": "Dark", "Управление оверлеем": "Overlay control", "Упрощённый вид панели с текущими цветами.": "Simplified panel view with the current colors.", "Установить обновление": "Install update", "Установка": "Installation", "Установка обновления": "Installing update", "Установленная версия": "Installed version", "Файл конфигурации:": "Config file:", "Файл настроек": "Settings file", "Файл профиля (.zip)": "Profile file (.zip)", "Фильтр по стороне": "Filter by side", "Флеш": "Flash", "Фон карточки": "Card background", "Фон консоли": "Console background", "Фон панели": "Panel background", "Фон чипов": "Chip background", "Фото-подсказки вкл / выкл": "Photos on / off", "ХЕ": "HE", "Цвета": "Colors", "Что внутри профиля": "What is inside the profile", "Что открывать первым при загрузке Studio.": "What opens first when Studio loads.", "Ширина панели, px": "Panel width, px", "Ширина фото-подсказки, px": "Photo width, px", "Экспорт профиля": "Export profile", "Язык изменён": "Language changed", "Язык интерфейса": "Interface language", "в правом верхнем углу оверлея показывает все текущие бинды.": "in the top-right corner of the overlay lists every current bind.", "в правом верхнем углу панели показывает все горячие клавиши, подсказки по мыши и кнопку открытия Студии. Наведи курсор на любой чип, звёздочку или кнопку — появится подсказка.": "in the top-right corner of the panel shows every hotkey, mouse hint and the button that opens Studio. Hover any chip, star or button for a hint.", "в режиме практики) и нажми кнопку — или вставь вручную": "in practice mode) and press the button, or paste it by hand", "в терминале.": "in the terminal.", "версия приложения и дата экспорта.": "app version and export date.", "включает/выключает захват мыши всей панелью (колесо листает страницы).": "toggles whether the whole panel grabs the mouse (the wheel pages).", "выполняется…": "running…", "должен оставаться рабочим — иначе оверлей не открыть клавиатурой (мышью ? тоже открывает помощь).": "must keep working, otherwise the overlay cannot be opened from the keyboard (the ? mouse button opens help too).", "ещё не выполнялась": "not run yet", "жду новую версию": "waiting for the new version", "заменить настройки, избранное и свои раскидки данными из профиля": "replace settings, favorites and your lineups with the profile", "и нужную комбинацию — поле заполнится само.": "and the combo; the field fills itself.", "из приседа": "crouched", "избранное, community": "favorites, community", "кнопки, активные чипы, «?»": "buttons, active chips, \"?\"", "на бегу": "running", "на ходу": "walking", "на ходу в приседе": "walk-crouched", "например: F1 — скрыть · F11 — поиск": "e.g. F1 — hide · F11 — search", "например: T-спавн, у ящика": "e.g. T spawn, by the crate", "например: Рэмп, за угол": "e.g. Ramp, around the corner", "неизвестно": "unknown", "объединить с текущим: добавить избранное и свои раскидки, настройки не менять": "merge: add favorites and your lineups, keep settings", "открывать": "open", "очень точно": "very exact", "перезапустить приложение после установки": "restart the app after installing", "перечитывает базу). На Linux они пишутся в Sway и применяются сразу.": "reloads the data). On Linux they go to Sway and apply instantly.", "подложка": "backdrop", "подписи": "captions", "подсказки": "hints", "показать/скрыть": "show/hide", "показывает/скрывает панель и": "shows/hides the panel and", "поле в шапке; слова через пробел, русские и латинские. Enter/Esc возвращают клавиатуру игре.": "the header field; space-separated words, Russian or Latin. Enter/Esc give the keyboard back to the game.", "проверять автоматически": "check automatically", "с места": "standing", "свободно": "free", "твой ник": "your nick", "точно": "exact", "файл не выбран": "no file selected", "— выбери монитор, сторону панели, цвета и размер шрифта. Всё применяется на лету.": "— pick the monitor, panel side, colors and font size. Everything applies live.", "— добавь свою точку вручную или импортируй по ссылке csnades.gg вместе с фото: она сразу появится в оверлее.": "— add your own spot by hand or import a csnades.gg link with its photo; it appears in the overlay right away.", "— если что-то пойдёт не так, всё можно вернуть.": "— so you can roll back if anything goes wrong.", "— картинки-подсказки твоих раскидок;": "— hint photos of your lineups;", "— настройки, избранное и список своих раскидок;": "— settings, favorites and your lineup list;", "— проверь горячие клавиши (по умолчанию": "— check hotkeys (by default", "— сохрани настройки, избранное и свои раскидки в zip или перенеси их на другой компьютер.": "— save settings, favorites and your lineups to a zip, or move them to another computer.", "★ Избранное": "★ Favorites", "Выгрузить оверлей": "Unload overlay", "Выгрузить оверлей? Studio закроется следом.": "Unload the overlay? Studio closes right after.", "Оверлей выгружен, Studio закрывается…": "Overlay unloaded; Studio is closing…", "☆/★ на карточке, чип «★ Избранное» в строке СТОРОНА. Хранится отдельно для каждой карты.": "☆/★ on a card, the \"★ Favorites\" chip in the SIDE row. Stored per map."};
+let LANG = "{{STUDIO_LANG}}" === "en" ? "en" : "ru";
+let startTabDone = false;
+const RU_TEXT = new WeakMap();
+const RU_ATTR = new WeakMap();
+const DYN = new WeakMap();  // элементы с переведённым текстом из JS
+
+function t(s){
+  if (LANG !== "en") return s;
+  const key = String(s == null ? "" : s).replace(/\s+/g, " ").trim();
+  return EN[key] || s;
+}
+function normText(v){ return String(v).replace(/\s+/g, " ").trim(); }
+function applyLang(){
+  document.documentElement.lang = LANG;
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+    acceptNode(n){
+      const tag = n.parentNode && n.parentNode.nodeName;
+      if (tag === "SCRIPT" || tag === "STYLE" || tag === "PRE" || tag === "CODE") return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    }
+  });
+  let n;
+  while ((n = walker.nextNode())){
+    if (!RU_TEXT.has(n)) RU_TEXT.set(n, n.nodeValue);
+    const orig = RU_TEXT.get(n);
+    const key = normText(orig);
+    if (!key || !/[А-Яа-яЁё]/.test(key)) continue;
+    const tr = EN[key];
+    if (!tr) { if (n.nodeValue !== orig) n.nodeValue = orig; continue; }
+    const lead = (orig.match(/^\s*/) || [""])[0];
+    const tail = (orig.match(/\s*$/) || [""])[0];
+    const val = lead + tr + tail;
+    if (n.nodeValue !== val) n.nodeValue = val;
+  }
+  document.querySelectorAll("[placeholder],[title],[aria-label]").forEach(el => {
+    let saved = RU_ATTR.get(el);
+    if (!saved){ saved = {}; RU_ATTR.set(el, saved); }
+    ["placeholder", "title", "aria-label"].forEach(a => {
+      const v = el.getAttribute(a);
+      if (!v) return;
+      if (!(a in saved)) saved[a] = v;
+      const orig = saved[a];
+      if (!/[А-Яа-яЁё]/.test(orig)) return;
+      el.setAttribute(a, LANG === "en" ? (EN[normText(orig)] || orig) : orig);
+    });
+  });
+}
+function syncStudio(){
+  if (!STATE) return;
+  const st = STATE.config.studio || {};
+  LANG = st.lang === "en" ? "en" : "ru";
+  const theme = st.theme === "light" ? "light" : "dark";
+  if (document.documentElement.dataset.theme !== theme) document.documentElement.dataset.theme = theme;
+  applyLang();
+}
+function renderSettings(){
+  const st = STATE.config.studio || {};
+  document.querySelectorAll("#segLang button").forEach(b =>
+    b.classList.toggle("active", b.dataset.lang === (st.lang === "en" ? "en" : "ru")));
+  document.querySelectorAll("#segTheme button").forEach(b =>
+    b.classList.toggle("active", b.dataset.theme === (st.theme === "light" ? "light" : "dark")));
+  $("stStartTab").value = st.start_tab || "binds";
+  $("stOpenBrowser").checked = st.open_browser !== false;
+  $("stDataDir").textContent = STATE.dataDir || "";
+  $("stConfigPath").textContent = STATE.configPath || "";
+}
+async function saveStudio(patch){
+  try {
+    const res = await api("/api/studio", "POST", {studio: patch});
+    STATE = res.state;
+    renderAll();
+    return true;
+  } catch(e){
+    showNotice("studioNotice", [e.message], "err");
+    return false;
+  }
+}
+function applyStartTab(){
+  if (startTabDone || !STATE) return;
+  startTabDone = true;
+  const st = STATE.config.studio || {};
+  const name = ["binds", "look", "custom", "profile", "updates", "settings", "help"].includes(st.start_tab)
+    ? st.start_tab : "binds";
+  switchTab(name);
+}
+function renderUpdateBanner(){
+  const box = $("updateBanner");
+  if (!box) return;
+  const upd = STATE.update || {};
+  let dismissed = "";
+  try { dismissed = localStorage.getItem("nadeUpdateDismissed") || ""; } catch(e){}
+  const show = !!(upd.available && upd.latest && upd.latest !== STATE.version && dismissed !== upd.latest);
+  box.style.display = show ? "" : "none";
+  if (show){
+    $("updateBannerTitle").textContent = t("Доступна версия") + " " + upd.latest;
+    $("updateBannerText").textContent = t("Скачается и установится автоматически, данные сохранятся.");
+    const b = $("btnBannerUpdate");
+    b.textContent = t("Обновить");
+    $("btnBannerLater").textContent = t("Позже");
+  }
+}
+document.querySelectorAll("#segLang button").forEach(b => b.addEventListener("click", async () => {
+  LANG = b.dataset.lang === "en" ? "en" : "ru";
+  applyLang();
+  document.querySelectorAll("#segLang button").forEach(x => x.classList.toggle("active", x === b));
+  setThemeLabels();
+  if (await saveStudio({lang: LANG})) toast(t("Язык изменён"), "ok");
+}));
+document.querySelectorAll("#segTheme button").forEach(b => b.addEventListener("click", async () => {
+  document.documentElement.dataset.theme = b.dataset.theme === "light" ? "light" : "dark";
+  document.querySelectorAll("#segTheme button").forEach(x => x.classList.toggle("active", x === b));
+  if (await saveStudio({theme: document.documentElement.dataset.theme})) toast(t("Тема изменена"), "ok");
+}));
+$("btnSaveStudio").addEventListener("click", async () => {
+  const ok = await saveStudio({start_tab: $("stStartTab").value, open_browser: $("stOpenBrowser").checked});
+  if (ok) showNotice("studioNotice", [t("Настройки Studio сохранены.")], "ok");
+});
+$("btnResetOnboarding").addEventListener("click", () => {
+  try { localStorage.removeItem("nadeOnboardingDone"); } catch(e){}
+  $("onboarding").style.display = "";
+  switchTab("binds");
+});
+$("btnBannerUpdate").addEventListener("click", () => {
+  switchTab("updates");
+  $("btnInstallUpdate").click();
+});
+$("btnBannerLater").addEventListener("click", () => {
+  try { localStorage.setItem("nadeUpdateDismissed", (STATE.update || {}).latest || ""); } catch(e){}
+  renderUpdateBanner();
+});
+(function setThemeLabels(){
+  document.querySelectorAll("#segTheme button").forEach(x => {
+    x.textContent = t(x.dataset.theme === "light" ? "Светлая" : "Тёмная");
+  });
+  document.querySelectorAll("#segLang button").forEach(x => {
+    x.textContent = t(x.dataset.lang === "en" ? "English" : "Русский");
+  });
+})();
+
 /* ---------------- ОБЩЕЕ ---------------- */
 document.querySelectorAll(".tab").forEach(t => t.addEventListener("click", () => {
   document.querySelectorAll(".tab").forEach(x => x.classList.toggle("active", x === t));
@@ -1264,6 +1556,15 @@ $("btnOverlayToggle").addEventListener("click", async () => {
     const res = await api("/api/overlay", "POST", {cmd: "toggle"});
     STATE = res; renderAll(); toast("Оверлей переключён", "ok");
   } catch(e){ toast(e.message, "err"); }
+});
+$("btnQuitOverlay").addEventListener("click", async () => {
+  if (!confirm("Выгрузить оверлей? Studio закроется следом.")) return;
+  try {
+    await api("/api/overlay", "POST", {cmd: "quit"});
+    showNotice("helpOvNotice", ["Оверлей выгружен, Studio закрывается…"], "ok");
+  } catch(e){
+    showNotice("helpOvNotice", [e.message], "err");
+  }
 });
 document.querySelectorAll("[data-ov]").forEach(b => b.addEventListener("click", async () => {
   try {
@@ -1287,7 +1588,12 @@ loadState(true);
 setInterval(async () => {
   try {
     const r = await fetch("/api/ping");
-    if (r.ok){ const st = await api("/api/state"); STATE = st; renderOverlayState(); }
+    if (r.ok){
+      const st = await api("/api/state");
+      STATE = st;
+      renderOverlayState();
+      if (!$("panel-updates").classList.contains("active")) renderUpdateBanner();
+    }
   } catch(e){ $("overlayText").textContent = "Studio перезапускается…"; }
 }, 5000);
 </script>

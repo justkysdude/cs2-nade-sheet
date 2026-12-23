@@ -3,9 +3,7 @@
 # Запуск из корня репозитория:
 #   powershell -ExecutionPolicy Bypass -File packaging\windows\build-exe.ps1
 # Результат:
-#   dist\CS2NadeSheet\CS2NadeSheet.exe          — Studio по умолчанию
-#   dist\CS2NadeSheet\CS2NadeSheetStudio.exe    — Studio
-#   dist\CS2NadeSheet\CS2NadeSheetOverlay.exe   — оверлей
+#   dist\CS2NadeSheet\CS2NadeSheet.exe          — единый запуск: Studio + оверлей
 #   dist\CS2NadeSheet\_internal\...             — общий Python/Tk runtime
 #   dist\CS2NadeSheet-<версия>-windows-x86_64-exe.zip
 #
@@ -54,12 +52,14 @@ try {
     if (-not (Test-Path (Join-Path $AppDir "CS2NadeSheet.exe"))) {
         throw "PyInstaller не создал CS2NadeSheet.exe"
     }
+    foreach ($legacy in @("CS2NadeSheetStudio.exe", "CS2NadeSheetOverlay.exe")) {
+        $p = Join-Path $AppDir $legacy
+        if (Test-Path $p) { Remove-Item -Force $p }
+    }
 
-    # Единый каталог: общий runtime, три имени .exe и общие данные рядом.
+    # Единый каталог: общий runtime, один .exe и общие данные рядом.
     if (Test-Path $Bundle) { Remove-Item -Recurse -Force $Bundle }
     Copy-Item -Recurse -Force $AppDir $Bundle
-    Copy-Item -Force (Join-Path $Bundle "CS2NadeSheet.exe") (Join-Path $Bundle "CS2NadeSheetStudio.exe")
-    Copy-Item -Force (Join-Path $Bundle "CS2NadeSheet.exe") (Join-Path $Bundle "CS2NadeSheetOverlay.exe")
 
     New-Item -ItemType Directory -Force -Path (Join-Path $Bundle "data") | Out-Null
     foreach ($f in @("VERSION", "studio.html", "README.md", "PUBLISHING.md", "nade_sheet_public_key.txt", "run.sh", "overlay.py", "overlay_win.py", "nade_config.py", "minimap.py", "nade_launcher.py", "updater.py", "nade_sheet_app.py", "nade_sheet_ctl", "NadeSheet.bat", "OverlayWindows.bat")) {
@@ -83,7 +83,7 @@ try {
 
     Write-Host "Готово: $Bundle"
     Write-Host "Архив:  $Zip"
-    Write-Host "Запускай CS2NadeSheetStudio.exe (конструктор) или CS2NadeSheetOverlay.exe (оверлей)."
+    Write-Host "Запускай CS2NadeSheet.exe: откроется Studio, оверлей запустится вместе с ней."
 } finally {
     Pop-Location
 }

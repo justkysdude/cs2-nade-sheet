@@ -1,10 +1,11 @@
 name: Release
 
 # Публикация релиза по тегу vX.Y.Z (или вручную через Actions -> Release -> Run workflow).
-# Что делает:
-#   1) собирает zip-архивы Linux/Windows + update-manifest.json (+ подпись, если задан секрет ED25519_PRIVATE_KEY);
-#   2) собирает portable Windows .exe-пакет на windows-latest;
-#   3) создаёт GitHub Release и прикрепляет все файлы.
+# Порядок:
+#   1) linux source archive (Python 3, запуск ./cs2-nade-sheet);
+#   2) portable Windows .exe (один CS2NadeSheet.exe: Studio + оверлей);
+#   3) подписанный update-manifest.json, где windows-x86_64 указывает на .exe-архив;
+#   4) GitHub Release со всеми файлами.
 on:
   push:
     tags:
@@ -23,7 +24,7 @@ env:
   RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
 jobs:
-  source-archives:
+  linux-archive:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout tag
@@ -36,45 +37,30 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install cryptography (для подписи манифеста)
-        run: python -m pip install --upgrade cryptography
-
-      - name: Build source archives and signed manifest
-        env:
-          ED25519_PRIVATE_KEY: ${{ secrets.ED25519_PRIVATE_KEY }}
+      - name: Check tag matches VERSION
         run: |
           set -euo pipefail
-          TAG="$RELEASE_TAG"
-          VERSION="${TAG#v}"
+          VERSION="${RELEASE_TAG#v}"
           FILE_VERSION="$(tr -d ' \r\n' < VERSION)"
           if [ "$VERSION" != "$FILE_VERSION" ]; then
-            echo "::error::Тег $TAG не совпадает с VERSION=$FILE_VERSION. Обнови VERSION, закоммить и создай тег заново."
+            echo "::error::Тег $RELEASE_TAG не совпадает с VERSION=$FILE_VERSION. Обнови VERSION, закоммить и создай тег заново."
             exit 1
           fi
-          BASE_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}"
-          ARGS=(
-            --version "$VERSION"
-            --channel stable
-            --notes "CS2 Nade Sheet ${VERSION}"
-            --base-url "$BASE_URL"
-            --out-dir dist/release
-          )
-          if [ -n "${ED25519_PRIVATE_KEY:-}" ]; then
-            KEY_FILE="$RUNNER_TEMP/ed25519_private.pem"
-            printf '%s\n' "$ED25519_PRIVATE_KEY" > "$KEY_FILE"
-            chmod 600 "$KEY_FILE"
-            ARGS+=(--private-key "$KEY_FILE")
-          else
-            echo "::warning::Секрет ED25519_PRIVATE_KEY не задан — манифест будет без подписи."
-          fi
-          python tools/make_release.py "${ARGS[@]}"
+
+      - name: Build Linux archive
+        run: |
+          set -euo pipefail
+          VERSION="${RELEASE_TAG#v}"
+          python -m pip install --upgrade cryptography
+          python tools/make_release.py --version "$VERSION" --channel stable \
+            --platforms linux-x86_64 --out-dir dist/release
           ls -lh dist/release
 
-      - name: Upload release files
+      - name: Upload Linux archive
         uses: actions/upload-artifact@v4
         with:
-          name: release-source
-          path: dist/release/*
+          name: release-linux
+          path: dist/release/*.zip
           if-no-files-found: error
 
   windows-exe:
@@ -100,9 +86,28 @@ jobs:
           $v = (Get-Content VERSION -Raw).Trim()
           $tagVersion = "$env:RELEASE_TAG" -replace '^v', ''
           if ($v -ne $tagVersion) { throw "VERSION=$v не совпадает с тегом $env:RELEASE_TAG" }
+          $exe = "dist\CS2NadeSheet\CS2NadeSheet.exe"
           $zip = "dist\CS2NadeSheet-$v-windows-x86_64-exe.zip"
+          if (-not (Test-Path $exe)) { throw "Нет $exe" }
           if (-not (Test-Path $zip)) { throw "Нет $zip" }
-          Get-Item "dist\CS2NadeSheet\CS2NadeSheetStudio.exe", "dist\CS2NadeSheet\CS2NadeSheetOverlay.exe", $zip | Select-Object Name, Length
+          foreach ($legacy in @("CS2NadeSheetStudio.exe", "CS2NadeSheetOverlay.exe")) {
+            if (Test-Path (Join-Path "dist\CS2NadeSheet" $legacy)) { throw "В сборке остался $legacy" }
+          }
+          foreach ($f in @("dist\CS2NadeSheet\data\lineups.json", "dist\CS2NadeSheet\data\radars\index.json", "dist\CS2NadeSheet\VERSION")) {
+            if (-not (Test-Path $f)) { throw "Не найден результат сборки: $f" }
+          }
+          Get-Item $exe, $zip | Select-Object Name, Length
+
+      - name: Smoke-test EXE
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path "dist\CS2NadeSheet\CS2NadeSheet.exe").Path
+          $p = Start-Process -FilePath $exe -ArgumentList "--version" -Wait -PassThru
+          Write-Host "--version exit: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "--version вернул $($p.ExitCode)" }
+          $p = Start-Process -FilePath $exe -ArgumentList "--selftest" -Wait -PassThru
+          Write-Host "--selftest exit: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "--selftest вернул $($p.ExitCode)" }
 
       - name: Upload EXE archive
         uses: actions/upload-artifact@v4
@@ -112,9 +117,19 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [source-archives, windows-exe]
+    needs: [linux-archive, windows-exe]
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
@@ -122,14 +137,37 @@ jobs:
           pattern: release-*
           merge-multiple: true
 
-      - name: List files and add EXE zip checksum
+      - name: Build signed manifest
+        env:
+          ED25519_PRIVATE_KEY: ${{ secrets.ED25519_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          if ls dist/CS2NadeSheet-*-windows-x86_64-exe.zip >/dev/null 2>&1; then
-            (cd dist && sha256sum CS2NadeSheet-*-windows-x86_64-exe.zip >> SHA256SUMS.txt)
+          TAG="$RELEASE_TAG"
+          VERSION="${TAG#v}"
+          python -m pip install --upgrade cryptography
+          BASE_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          ARGS=(
+            --version "$VERSION"
+            --channel stable
+            --notes "CS2 Nade Sheet ${VERSION}"
+            --base-url "$BASE_URL"
+            --platforms linux-x86_64,windows-x86_64
+            --linux-zip "dist/cs2-nade-sheet-linux-x86_64-${VERSION}.zip"
+            --windows-exe-zip "dist/CS2NadeSheet-${VERSION}-windows-x86_64-exe.zip"
+            --out-dir dist/release
+          )
+          if [ -n "${ED25519_PRIVATE_KEY:-}" ]; then
+            KEY_FILE="$RUNNER_TEMP/ed25519_private.pem"
+            printf '%s\n' "$ED25519_PRIVATE_KEY" > "$KEY_FILE"
+            chmod 600 "$KEY_FILE"
+            ARGS+=(--private-key "$KEY_FILE")
+          else
+            echo "::warning::Секрет ED25519_PRIVATE_KEY не задан — манифест будет без подписи."
           fi
-          cat dist/SHA256SUMS.txt
-          ls -lh dist
+          python tools/make_release.py "${ARGS[@]}"
+          cat dist/release/update-manifest.json
+          cat dist/release/SHA256SUMS.txt
+          ls -lh dist/release
 
       - name: Create or update GitHub Release
         env:
@@ -140,15 +178,16 @@ jobs:
           TAG="$RELEASE_TAG"
           VERSION="${TAG#v}"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
+            gh release upload "$TAG" dist/release/* --clobber
           else
             NOTES=$(cat <<EOF
           CS2 Nade Sheet ${VERSION}
 
+          Один файл — и всё работает: CS2NadeSheet.exe запускает Studio и оверлей, а когда оверлей выгружен, Studio тоже закрывается. Обновления проверяются и ставятся сами, по кнопке.
+
           Файлы релиза:
+          - CS2NadeSheet-${VERSION}-windows-x86_64-exe.zip — portable-сборка для Windows 10/11 (Python не нужен), внутри CS2NadeSheet.exe
           - cs2-nade-sheet-linux-x86_64-${VERSION}.zip — приложение и данные для Linux (Python 3, запуск ./cs2-nade-sheet)
-          - cs2-nade-sheet-windows-x86_64-${VERSION}.zip — исходники и данные для Windows (Python 3, запуск NadeSheet.bat / OverlayWindows.bat)
-          - CS2NadeSheet-${VERSION}-windows-x86_64-exe.zip — готовый portable .exe-пакет для Windows 10/11 (без установки Python)
           - update-manifest.json — манифест автообновления (URL: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/latest/download/update-manifest.json)
           - SHA256SUMS.txt — контрольные суммы SHA-256
 
@@ -156,5 +195,5 @@ jobs:
           Инструкция по запуску: README.md и packaging/windows/README-windows.txt.
           EOF
           )
-          gh release create "$TAG" dist/* --title "CS2 Nade Sheet ${VERSION}" --notes "$NOTES"
+          gh release create "$TAG" dist/release/* --title "CS2 Nade Sheet ${VERSION}" --notes "$NOTES"
           fi

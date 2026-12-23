@@ -194,6 +194,8 @@ def api_state() -> dict:
         "maps": _maps_for_studio(),
         "customs": customs,
         "overlay": overlay,
+        "update": update_snapshot(),
+        "dev": ncfg.is_dev_machine(),
         "updateState": updater.read_update_state(),
         "backups": _backups(),
         "job": JOB.snapshot(),
@@ -220,7 +222,7 @@ def api_save_binds(payload: dict) -> tuple[int, dict]:
                  for aid, val in cfg["keybinds"].items()
                  if ncfg.mouse_button(val) and not ncfg.binding_mods(val)]
         if plain:
-            notes.append("⚠ Sway забирает кнопку мыши у всех приложений, поэтому без "
+            notes.append("Внимание: Sway забирает кнопку мыши у всех приложений, поэтому без "
                          "модификатора она не назначается (в игре сломается клик): "
                          + ", ".join(plain) + ". Добавь, например, Super+.")
     if os.name != "nt" and os.environ.get("NADE_SHEET_SKIP_SWAY") != "1":
@@ -244,7 +246,7 @@ def api_save_binds(payload: dict) -> tuple[int, dict]:
         try:
             conflicts = ncfg.sway_conflicts(cfg["keybinds"])
             if conflicts:
-                notes.append("⚠ Конфликты с биндами Sway: " + "; ".join(
+                notes.append("Внимание: конфликты с биндами Sway: " + "; ".join(
                     f"{c['label']} ({c['binding']}) — {Path(c['path']).name}:{c['line']}"
                     for c in conflicts[:6]) + (" …" if len(conflicts) > 6 else ""))
         except Exception:  # noqa: BLE001
@@ -469,6 +471,12 @@ def _overlay_launch_args(cmd: str) -> list[str] | None:
     """Команда запуска оверлея, если он ещё не запущен (Linux/Windows, exe/скрипт)."""
     if os.name == "nt":
         if getattr(sys, "frozen", False):
+            # Единая сборка: оверлей — тот же exe с флагом --overlay.
+            if Path(sys.executable).name.lower().startswith("cs2nadesheet"):
+                args = [sys.executable, "--overlay"]
+                if cmd == "hide":
+                    args.append("--hidden")
+                return args
             for name in ("CS2NadeSheetOverlay.exe", "OverlayWindows.exe"):
                 cand = BASE_DIR / name
                 if cand.is_file():
@@ -493,10 +501,13 @@ def api_overlay(payload: dict) -> tuple[int, dict]:
     allowed = {"status", "toggle", "show", "hide", "reload", "toggle_help", "open_help",
                "close_help", "open_studio", "next_map", "prev_map", "next_type",
                "next_page", "prev_page", "next_side", "toggle_mouse", "toggle_images",
-               "toggle_search", "toggle_fav_only"}
+               "toggle_search", "toggle_fav_only", "quit"}
     if cmd not in allowed:
         return 400, {"ok": False, "error": "неизвестная команда оверлея"}
-    resp = ncfg.overlay_request({"cmd": cmd}, timeout=2.0)
+    msg = {"cmd": cmd}
+    if cmd == "quit" and payload.get("arg"):
+        msg["arg"] = str(payload.get("arg"))[:20]
+    resp = ncfg.overlay_request(msg, timeout=2.0)
     if not resp.get("ok") and cmd in ("toggle", "show"):
         args = _overlay_launch_args(cmd)
         if args:
@@ -523,6 +534,16 @@ def api_overlay(payload: dict) -> tuple[int, dict]:
     return (200 if resp.get("ok") else 500), resp
 
 
+def api_save_studio(payload: dict) -> tuple[int, dict]:
+    """Настройки самой Studio: язык, тема, стартовая вкладка, браузер."""
+    cfg = ncfg.load_config()
+    if "studio" in payload and isinstance(payload["studio"], dict):
+        cfg["studio"].update(payload["studio"])
+    cfg["studio"] = ncfg.normalize_config(cfg)["studio"]
+    ncfg.save_config(cfg)
+    return 200, {"ok": True, "notes": ["Настройки Studio сохранены"], "state": api_state()}
+
+
 def api_updater_save(payload: dict) -> tuple[int, dict]:
     cfg = ncfg.load_config()
     up = cfg["updater"]
@@ -541,12 +562,63 @@ def api_updater_save(payload: dict) -> tuple[int, dict]:
 def api_updater_check() -> tuple[int, dict]:
     cfg = ncfg.load_config()
     up = cfg["updater"]
-    if not up.get("manifest_url"):
-        return 400, {"ok": False, "error": "сначала укажи URL манифеста обновлений"}
     chk = updater.check_for_update(up["manifest_url"], channel=up.get("channel") or "stable",
                                    public_key=up.get("public_key") or "")
+    _remember_update(chk)
     return (200 if chk.get("ok") else 400), {"ok": bool(chk.get("ok")), "check": chk,
                                               "error": chk.get("error") or ""}
+
+
+# ------------------------------------------------------------------ updates
+# Кэш проверки: Studio и оверлей показывают «есть новая версия», не дёргая
+# GitHub при каждом запросе страницы.
+UPDATE_LOCK = threading.Lock()
+UPDATE_CACHE: dict = {"ok": False, "available": False, "latest": "", "current": "",
+                      "checkedAt": "", "error": "", "notes": ""}
+
+
+def _remember_update(chk: dict) -> dict:
+    snap = {
+        "ok": bool(chk.get("ok")),
+        "available": bool(chk.get("available")),
+        "latest": str(chk.get("latest") or ""),
+        "current": str(chk.get("current") or ncfg.APP_VERSION),
+        "checkedAt": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "error": str(chk.get("error") or ""),
+        "notes": str(chk.get("notes") or "")[:300],
+    }
+    with UPDATE_LOCK:
+        UPDATE_CACHE.update(snap)
+    return snap
+
+
+def update_snapshot() -> dict:
+    with UPDATE_LOCK:
+        return dict(UPDATE_CACHE)
+
+
+def refresh_update_cache() -> dict:
+    cfg = ncfg.load_config()
+    up = cfg["updater"]
+    try:
+        chk = updater.check_for_update(up["manifest_url"], channel=up.get("channel") or "stable",
+                                       public_key=up.get("public_key") or "")
+    except Exception as e:  # noqa: BLE001
+        chk = {"ok": False, "available": False, "latest": "", "error": str(e),
+               "current": ncfg.APP_VERSION}
+    return _remember_update(chk)
+
+
+def _update_watch_loop() -> None:
+    time.sleep(1.5)
+    while True:
+        try:
+            cfg = ncfg.load_config()
+            if cfg["updater"].get("auto_check", True):
+                refresh_update_cache()
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(3 * 3600)
 
 
 def _restart_studio_cmd(port: int) -> list[str]:
@@ -554,6 +626,11 @@ def _restart_studio_cmd(port: int) -> list[str]:
         # В собранном .exe sys.executable — сам exe; путь к __file__ (в _MEIPASS)
         # передавать нельзя, иначе argparse увидит лишний аргумент.
         return [sys.executable, "--no-browser", "--port", str(port)]
+    if os.environ.get("NADE_SHEET_COMBINED") == "1":
+        # В режиме «Studio + оверлей» перезапускаем лаунчер, иначе новый сервер
+        # останется без наблюдения за оверлеем.
+        return [sys.executable, str(Path(__file__).resolve().parent / "nade_launcher.py"),
+                "--no-browser", "--port", str(port)]
     return [sys.executable, str(Path(__file__).resolve()), "--no-browser", "--port", str(port)]
 
 
@@ -571,38 +648,46 @@ def _overlay_restart_after_update() -> str:
         return f"overlay restart error: {e}"
 
 
-FROZEN_UPDATE_ERROR = (
-    "Это portable .exe-сборка: автоустановка обновлений отключена, чтобы не "
-    "смешивать новый код с прежним exe. Скачай новый релизный архив и замени "
-    "папку CS2NadeSheet целиком, сохранив свои data\\config.json, "
-    "favorites.json и custom_lineups.json."
-)
-
-
 def start_install_job(port: int, payload: dict) -> tuple[int, dict]:
-    if getattr(sys, "frozen", False):
-        return 409, {"ok": False, "error": FROZEN_UPDATE_ERROR}
     cfg = ncfg.load_config()
     up = cfg["updater"]
-    if not up.get("manifest_url"):
-        return 400, {"ok": False, "error": "не задан URL манифеста обновлений"}
     no_restart = bool(payload.get("no_restart"))
+    frozen = bool(getattr(sys, "frozen", False))
 
     def job():
         JOB.set(message="проверка манифеста…")
         JOB.log("Проверка обновлений…")
-        res = updater.perform_update(
-            up["manifest_url"], channel=up.get("channel") or "stable",
-            public_key=up.get("public_key") or "",
-            target_dir=ncfg.BASE_DIR,
-            restart_cmd=(None if no_restart else _restart_studio_cmd(port)),
-            wait_pid=None if no_restart else os.getpid(),
-            progress=lambda done, total: JOB.progress(done, total),
-        )
+        progress = lambda done, total: JOB.progress(done, total)  # noqa: E731
+        if frozen:
+            res = updater.perform_update_deferred(
+                up["manifest_url"], channel=up.get("channel") or "stable",
+                public_key=up.get("public_key") or "",
+                target_dir=ncfg.BASE_DIR,
+                exe_name=Path(sys.executable).name,
+                wait_pid=os.getpid(),
+                progress=progress,
+            )
+        else:
+            res = updater.perform_update(
+                up["manifest_url"], channel=up.get("channel") or "stable",
+                public_key=up.get("public_key") or "",
+                target_dir=ncfg.BASE_DIR,
+                restart_cmd=(None if no_restart else _restart_studio_cmd(port)),
+                wait_pid=None if no_restart else os.getpid(),
+                progress=progress,
+            )
         JOB.set(progress=(res.get("check", {}).get("size") or 0),
                 total=(res.get("check", {}).get("size") or 0))
-        if res.get("updated"):
+        if res.get("pending"):
+            _remember_update({"ok": True, "available": False, "latest": res.get("toVersion"),
+                              "current": ncfg.APP_VERSION, "error": ""})
+            JOB.log(f"Обновление {res.get('toVersion')} скачано и проверено")
+            JOB.log("Закрываю приложение, файлы заменятся автоматически…")
+            JOB.restart_requested = True
+        elif res.get("updated"):
             JOB.log(f"Файлы обновлены: {res.get('fromVersion')} → {res.get('toVersion')}")
+            _remember_update({"ok": True, "available": False, "latest": res.get("toVersion"),
+                              "current": res.get("toVersion") or ncfg.APP_VERSION, "error": ""})
             if not no_restart and os.name != "nt":
                 msg = _overlay_restart_after_update()
                 if msg:
@@ -616,24 +701,35 @@ def start_install_job(port: int, payload: dict) -> tuple[int, dict]:
             JOB.log("Ошибка: " + str(res.get("error")))
         return res
 
+    if not up.get("manifest_url"):
+        return 400, {"ok": False, "error": "не задан URL манифеста обновлений"}
     if not JOB.start("install", job):
         return 409, {"ok": False, "error": "другая операция обновления уже выполняется"}
     return 200, {"ok": True, "started": True}
 
 
 def start_rollback_job(port: int, payload: dict) -> tuple[int, dict]:
-    if getattr(sys, "frozen", False):
-        return 409, {"ok": False, "error": FROZEN_UPDATE_ERROR}
     backup = str(payload.get("backup") or "").strip()
     if not backup or not Path(backup).is_dir():
         return 400, {"ok": False, "error": "резервная копия не найдена"}
     no_restart = bool(payload.get("no_restart"))
 
+    frozen = bool(getattr(sys, "frozen", False))
+
     def job():
         JOB.set(message="откат…")
         JOB.log(f"Откат из {backup}")
-        res = updater.rollback_update(backup, ncfg.BASE_DIR,
-                                      restart_cmd=(None if no_restart else _restart_studio_cmd(port)))
+        if frozen:
+            res = updater.perform_rollback_deferred(backup, ncfg.BASE_DIR,
+                                                    exe_name=Path(sys.executable).name,
+                                                    wait_pid=os.getpid())
+        else:
+            res = updater.rollback_update(backup, ncfg.BASE_DIR,
+                                          restart_cmd=(None if no_restart else _restart_studio_cmd(port)))
+        if res.get("ok") and res.get("pending"):
+            JOB.log(f"Восстановлю версию {res.get('toVersion')} после выхода")
+            JOB.restart_requested = True
+            return res
         if res.get("ok"):
             JOB.log(f"Восстановлена версия {res.get('toVersion')}")
             if not no_restart and os.name != "nt":
@@ -789,6 +885,8 @@ class Handler(BaseHTTPRequestHandler):
                 code, obj = api_delete_custom(payload)
             elif path == "/api/overlay":
                 code, obj = api_overlay(payload)
+            elif path == "/api/studio":
+                code, obj = api_save_studio(payload)
             elif path == "/api/updater/save":
                 code, obj = api_updater_save(payload)
             elif path == "/api/updater/check":
@@ -816,8 +914,13 @@ class Handler(BaseHTTPRequestHandler):
             tpl = TEMPLATE_PATH.read_text(encoding="utf-8")
         except OSError as e:
             return f"<!doctype html><meta charset=utf-8><p>Ошибка чтения studio.html: {e}</p>"
+        cfg = ncfg.load_config()
+        dev = "" if ncfg.is_dev_machine() else "display:none"
         return (tpl.replace("{{TOKEN}}", self.token)
-                   .replace("{{VERSION}}", ncfg.APP_VERSION))
+                   .replace("{{VERSION}}", ncfg.APP_VERSION)
+                   .replace("{{DEV_DISPLAY}}", dev)
+                   .replace("{{STUDIO_LANG}}", cfg["studio"]["lang"])
+                   .replace("{{STUDIO_THEME}}", cfg["studio"]["theme"]))
 
 
 class StudioHTTPServer(ThreadingHTTPServer):
@@ -834,11 +937,18 @@ class StudioHTTPServer(ThreadingHTTPServer):
         log_error("studio-error.log", traceback.format_exc())
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, watch=None) -> int:
+    """Запустить Studio. `watch` — функция, возвращающая False, когда пора выйти.
+
+    Так запускается единый режим «Studio + оверлей»: когда оверлей выгружен,
+    Studio тоже завершается и не остаётся в памяти.
+    """
     ap = argparse.ArgumentParser(description="CS2 Nade Sheet Studio — конструктор оверлея")
     ap.add_argument("--port", type=int, default=int(os.environ.get("NADE_SHEET_STUDIO_PORT") or 8765),
                     help="порт локального сервера (по умолчанию 8765)")
     ap.add_argument("--no-browser", action="store_true", help="не открывать браузер")
+    ap.add_argument("--browser", action="store_true",
+                    help="открыть браузер, даже если это выключено в настройках Studio")
     ap.add_argument("--headless", action="store_true", help="то же, что --no-browser")
     ap.add_argument("--token", default="", help="свой токен сессии (для тестов)")
     ap.add_argument("--print-token", action="store_true", help="напечатать токен и выйти")
@@ -871,14 +981,22 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[studio] токен сессии: {token}", flush=True)
     # У .exe/pythonw нет консоли: если браузер не открылся, ссылку можно взять здесь.
     link_path = None
-    if os.name == "nt" or getattr(sys, "frozen", False):
+    combined = os.environ.get("NADE_SHEET_COMBINED") == "1"
+    if os.name == "nt" or getattr(sys, "frozen", False) or combined:
         try:
             link_path = ncfg.DATA_DIR / "studio-url.txt"
             link_path.parent.mkdir(parents=True, exist_ok=True)
             link_path.write_text(url + "\n", encoding="utf-8")
         except OSError:
             link_path = None
-    if not (args.no_browser or args.headless):
+    open_browser = True
+    try:
+        open_browser = bool(ncfg.load_config()["studio"].get("open_browser", True))
+    except Exception:  # noqa: BLE001
+        pass
+    if args.browser:
+        open_browser = True
+    if open_browser and not (args.no_browser or args.headless):
         def _open():
             time.sleep(0.35)
             # На Windows webbrowser иногда выбирает консольный браузер или падает
@@ -913,10 +1031,19 @@ def main(argv: list[str] | None = None) -> int:
     server_thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.25},
                                      daemon=True, name="nade-studio-http")
     server_thread.start()
+    if os.environ.get("NADE_SHEET_NO_AUTOCHECK") != "1":
+        threading.Thread(target=_update_watch_loop, daemon=True,
+                         name="nade-update-watch").start()
     try:
         while server_thread.is_alive():
             if getattr(httpd, "_nade_stop", False):
                 break
+            if watch is not None:
+                try:
+                    if not watch():
+                        break
+                except Exception:  # noqa: BLE001
+                    pass
             if JOB.restart_requested:
                 time.sleep(0.9)  # дать ответу polling дойти до браузера
                 break

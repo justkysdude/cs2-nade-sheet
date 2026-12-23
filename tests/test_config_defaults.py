@@ -1,0 +1,90 @@
+"""Проверка настроек по умолчанию: автообновление, Studio и флаг машины разработчика."""
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+tmp = Path(tempfile.mkdtemp(prefix="nade-config-test-"))
+os.environ["NADE_SHEET_HOME"] = str(REPO)
+os.environ["NADE_SHEET_CONFIG"] = str(tmp / "config.json")
+os.environ["NADE_SHEET_DATA_DIR"] = str(tmp / "data")
+os.environ["NADE_SHEET_DATA"] = str(tmp / "data" / "lineups.json")
+os.environ["NADE_SHEET_SKIP_SWAY"] = "1"
+os.environ.pop("NADE_SHEET_DEV", None)
+sys.path.insert(0, str(REPO))
+
+import nade_config as ncfg  # noqa: E402
+
+fails = []
+
+
+def check(name, cond, extra=""):
+    print(("PASS " if cond else "FAIL ") + name + ("" if cond else " :: " + str(extra)))
+    if not cond:
+        fails.append(name)
+
+
+cfg = ncfg.DEFAULT_CONFIG["updater"]
+check("manifest url filled by default",
+      cfg["manifest_url"] == "https://github.com/justkysdude/cs2-nade-sheet/releases/latest/download/update-manifest.json",
+      cfg["manifest_url"])
+check("public key filled by default", len(cfg["public_key"]) == 64, cfg["public_key"])
+check("auto check on by default", cfg.get("auto_check") is True, cfg)
+check("channel stable", cfg.get("channel") == "stable", cfg)
+
+studio = ncfg.normalize_config({})["studio"]
+check("studio defaults", studio.get("lang") == "ru" and studio.get("theme") == "dark"
+      and studio.get("start_tab") == "binds" and studio.get("open_browser") is True, studio)
+
+norm = ncfg.normalize_config({"updater": {"manifest_url": "", "public_key": "", "channel": ""}})["updater"]
+check("empty updater values fall back to defaults",
+      norm["manifest_url"] == ncfg.DEFAULT_MANIFEST_URL
+      and norm["public_key"] == ncfg.DEFAULT_PUBLIC_KEY
+      and norm["channel"] == "stable", norm)
+norm = ncfg.normalize_config({"studio": {"lang": "en", "theme": "light", "start_tab": "settings",
+                                        "open_browser": False}})["studio"]
+check("studio values keep when valid", norm == {"lang": "en", "theme": "light", "start_tab": "settings",
+                                                "open_browser": False}, norm)
+norm = ncfg.normalize_config({"studio": {"lang": "de", "theme": "neon", "start_tab": "zzz"}})["studio"]
+check("studio values normalized", norm["lang"] == "ru" and norm["theme"] == "dark"
+      and norm["start_tab"] == "binds", norm)
+
+os.environ["NADE_SHEET_DEV"] = "1"
+check("dev machine forced on", ncfg.is_dev_machine() is True)
+os.environ["NADE_SHEET_DEV"] = "0"
+check("dev machine forced off", ncfg.is_dev_machine() is False)
+os.environ.pop("NADE_SHEET_DEV", None)
+check("dev machine by home dir", ncfg.is_dev_machine() is (os.name != "nt" and Path.home().name == "pisya_popa123"),
+      Path.home())
+
+# конфиг на диске после сохранения тоже содержит дефолты
+saved = ncfg.save_config({})
+on_disk = json.loads((tmp / "config.json").read_text(encoding="utf-8"))
+check("saved config keeps defaults", on_disk["updater"]["manifest_url"] == ncfg.DEFAULT_MANIFEST_URL
+      and on_disk["studio"]["lang"] == "ru", on_disk["updater"])
+
+# --- оверлей открывает Студию: в .exe-сборке это тот же exe без --overlay ---
+_launched: list[list[str]] = []
+_real_popen = ncfg.subprocess.Popen
+ncfg.subprocess.Popen = lambda cmd, **kw: _launched.append(list(cmd))
+ncfg.studio_running_url = lambda: ""
+_had = hasattr(sys, "frozen")
+_old = getattr(sys, "frozen", None)
+sys.frozen = True
+try:
+    ok, target = ncfg.open_studio()
+finally:
+    if _had:
+        sys.frozen = _old
+    else:
+        del sys.frozen
+    ncfg.subprocess.Popen = _real_popen
+check("open_studio in frozen build launches the single exe",
+      bool(ok and _launched and _launched[0] == [target] and "--overlay" not in _launched[0]),
+      (_launched, target))
+
+print()
+print("RESULT:", "ALL PASS" if not fails else f"FAILED: {fails}")
+sys.exit(1 if fails else 0)

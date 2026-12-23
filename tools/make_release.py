@@ -31,6 +31,7 @@ DEFAULT_PLATFORMS = ["linux-x86_64", "windows-x86_64"]
 COMMON_FILES = [
     "overlay.py", "overlay_win.py", "nade_config.py", "updater.py",
     "nade_sheet_app.py", "nade_launcher.py", "minimap.py", "studio.html", "nade_sheet_ctl", "run.sh",
+    "cs2-nade-sheet",
     "README.md", "PUBLISHING.md", "nade_sheet_public_key.txt", "VERSION",
 ]
 COMMON_DIRS = ["tools"]
@@ -138,7 +139,7 @@ def build_stage(stage: Path, platform: str, no_images: bool, version: str = "") 
     if src_rad.is_dir():
         shutil.copytree(src_rad, root / "data" / "radars", copy_function=shutil.copy2)
     # исполняемые биты скриптов
-    for rel in ("run.sh", "nade_sheet_ctl", "overlay.py", "nade_sheet_app.py"):
+    for rel in ("run.sh", "cs2-nade-sheet", "nade_sheet_ctl", "overlay.py", "nade_sheet_app.py"):
         p = root / rel
         if p.is_file():
             try:
@@ -157,24 +158,25 @@ def build_stage(stage: Path, platform: str, no_images: bool, version: str = "") 
         (root / "VERSION").write_text(v + "\n", encoding="utf-8")
     if platform.startswith("linux"):
         launch = root / "cs2-nade-sheet"
-        launch.write_text(
-            "#!/usr/bin/env bash\n"
-            "# Запуск CS2 Nade Sheet Studio (конструктор + обновления).\n"
-            "set -e\n"
-            'DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"\n'
-            'export NADE_SHEET_HOME="$DIR"\n'
-            'PY="${NADE_SHEET_PYTHON:-python3}"\n'
-            'exec "$PY" "$DIR/nade_sheet_app.py" "$@"\n', encoding="utf-8")
+        if not launch.is_file():
+            launch.write_text(
+                "#!/usr/bin/env bash\n"
+                "# Запуск CS2 Nade Sheet: Studio и оверлей одним процессом.\n"
+                "set -e\n"
+                'DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"\n'
+                'export NADE_SHEET_HOME="$DIR"\n'
+                'PY="${NADE_SHEET_PYTHON:-python3}"\n'
+                'exec "$PY" "$DIR/nade_launcher.py" "$@"\n', encoding="utf-8")
         os.chmod(launch, 0o755)
     else:
         (root / "NadeSheet.bat").write_bytes(
             ("@echo off\r\nsetlocal\r\nset NADE_SHEET_HOME=%~dp0\r\n"
              "where py >nul 2>nul\r\n"
-             "if %errorlevel%==0 (\r\n  start \"\" pyw -3 \"%~dp0nade_sheet_app.py\" %*\r\n"
-             ") else (\r\n  start \"\" pythonw \"%~dp0nade_sheet_app.py\" %*\r\n)\r\n").encode("utf-8"))
+             "if %errorlevel%==0 (\r\n  start \"\" pyw -3 \"%~dp0nade_launcher.py\" %*\r\n"
+             ") else (\r\n  start \"\" pythonw \"%~dp0nade_launcher.py\" %*\r\n)\r\n").encode("utf-8"))
         (root / "OverlayWindows.bat").write_bytes(
             ("@echo off\r\nsetlocal\r\nset NADE_SHEET_HOME=%~dp0\r\n"
-             "start \"\" pythonw \"%~dp0overlay_win.py\" %*\r\n").encode("utf-8"))
+             "start \"\" pythonw \"%~dp0nade_launcher.py\" --overlay %*\r\n").encode("utf-8"))
 
 
 def make_zip(stage: Path, zip_path: Path) -> None:
@@ -206,6 +208,9 @@ def main(argv=None) -> int:
     ap.add_argument("--private-key", default="", help="Ed25519 private key (PEM или raw hex/base64)")
     ap.add_argument("--generate-key", default="", help="сгенерировать пару ключей в каталог и выйти")
     ap.add_argument("--no-images", action="store_true", help="не включать data/img (для тестов/лёгкой сборки)")
+    ap.add_argument("--linux-zip", default="", help="готовый архив Linux (не пересобирать)")
+    ap.add_argument("--windows-exe-zip", default="",
+                    help="готовый архив .exe для Windows: он и станет обновлением windows-x86_64")
     args = ap.parse_args(argv)
     if args.generate_key:
         return generate_key(Path(args.generate_key))
@@ -228,11 +233,30 @@ def main(argv=None) -> int:
     tmp_root = Path(tempfile.mkdtemp(prefix="nade-release-"))
     try:
         for plat in platforms:
-            stage = tmp_root / plat
-            build_stage(stage, plat, args.no_images, version)
-            zname = f"cs2-nade-sheet-{plat}-{version}.zip"
-            zpath = out_dir / zname
-            make_zip(stage, zpath)
+            if plat == "windows-x86_64" and args.windows_exe_zip:
+                zname = f"CS2NadeSheet-{version}-windows-x86_64-exe.zip"
+                zpath = out_dir / zname
+                src_zip = Path(args.windows_exe_zip).resolve()
+                if not src_zip.is_file():
+                    print(f"Нет архива .exe: {src_zip}", file=sys.stderr)
+                    return 2
+                if src_zip != zpath:
+                    shutil.copy2(src_zip, zpath)
+            elif plat.startswith("linux") and args.linux_zip:
+                zname = f"cs2-nade-sheet-{plat}-{version}.zip"
+                zpath = out_dir / zname
+                src_zip = Path(args.linux_zip).resolve()
+                if not src_zip.is_file():
+                    print(f"Нет архива Linux: {src_zip}", file=sys.stderr)
+                    return 2
+                if src_zip != zpath:
+                    shutil.copy2(src_zip, zpath)
+            else:
+                stage = tmp_root / plat
+                build_stage(stage, plat, args.no_images, version)
+                zname = f"cs2-nade-sheet-{plat}-{version}.zip"
+                zpath = out_dir / zname
+                make_zip(stage, zpath)
             digest = sha256_file(zpath)
             size = zpath.stat().st_size
             asset = {
