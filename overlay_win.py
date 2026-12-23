@@ -1301,26 +1301,33 @@ class WinOverlay:
         self.visible = True
         # Сначала раскладка/прозрачность, потом показ — без мигания на старом месте.
         self._apply_geometry()
-        if not self._native_show():
-            # Не Windows (или нет hwnd) — обычный путь Tk.
-            try:
-                self.root.deiconify()
-                self.root.lift()
-            except Exception:  # noqa: BLE001
-                pass
+        # Показываем двумя путями сразу: если Tk не может вернуть окно на экран
+        # (известная беда deiconify у overrideredirect на Windows), окно
+        # показывает нативный ShowWindow; если нативный путь недоступен
+        # (не Windows), остаётся обычный Tk.
+        try:
+            self.root.deiconify()
+            self.root.lift()
+        except Exception:  # noqa: BLE001
+            pass
+        self._native_show()
         self._last_ex = None
         self.root.after(50, self._update_click_through)
         self.root.after(60, self._raise_topmost)
         self.root.after(120, self.render)
         if IS_WIN:
-            # Страховка: если окно так и не стало видимым, пишем в журнал —
-            # по нему видно, что бинд сработал, а окно не показалось.
+            # Страховка: если окно так и не стало видимым, пробуем ещё раз и
+            # пишем в журнал — по нему видно, что бинд сработал, а окно не
+            # показалось.
             self.root.after(400, self._verify_shown)
 
     def _verify_shown(self):
         try:
             if self.visible and not self._window_visible():
-                _log_startup("show: window is still not visible after native show")
+                _log_startup("show: window is not visible after show, retrying")
+                self._native_show()
+                if not self._window_visible():
+                    _log_startup("show: window is still not visible after native show")
         except Exception:  # noqa: BLE001
             pass
 
@@ -1329,11 +1336,11 @@ class WinOverlay:
         if self.search_active:
             self._close_search(render=False)
         self.visible = False
-        if not self._native_hide():
-            try:
-                self.root.withdraw()
-            except Exception:  # noqa: BLE001
-                pass
+        try:
+            self.root.withdraw()
+        except Exception:  # noqa: BLE001
+            pass
+        self._native_hide()
 
     def _after_map_change(self):
         if self.side != "all" and self._count(self.map_slug, self.side, "all") == 0:

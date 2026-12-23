@@ -217,6 +217,26 @@ check("show: schedules click-through/topmost/render",
       sum(1 for c in ov_sh.root.calls if isinstance(c, tuple)) >= 3, str(ov_sh.root.calls))
 check("no-windows: _window_visible is False", ow.WinOverlay._window_visible(ov_sh) is False)
 
+# show: нативный показ не отменяет Tk-путь — работают оба механизма
+ov_both = ow.WinOverlay.__new__(ow.WinOverlay)
+ov_both.root = _FakeRoot()
+ov_both.visible = False
+ov_both.search_active = False
+ov_both.help_open = False
+ov_both._last_ex = None
+ov_both._apply_geometry = lambda: ov_both.root.calls.append("geometry")
+ov_both.render = lambda: None
+ov_both._update_click_through = lambda: None
+ov_both._raise_topmost = lambda: None
+ov_both._native_show = lambda: True
+ov_both._native_hide = lambda: True
+ov_both._show()
+check("show: deiconify runs even when native show works",
+      "deiconify" in ov_both.root.calls, str(ov_both.root.calls))
+ov_both.hide()
+check("hide: withdraw runs even when native hide works",
+      "withdraw" in ov_both.root.calls and ov_both.visible is False, str(ov_both.root.calls))
+
 # ---------- 8c. хук клавиатуры кладёт действия в очередь, а не в Tk ----------
 import queue as _queue
 
