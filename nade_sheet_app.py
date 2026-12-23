@@ -215,6 +215,14 @@ def api_save_binds(payload: dict) -> tuple[int, dict]:
     cfg["keybinds"] = norm
     cfg = ncfg.save_config(cfg)
     notes = []
+    if os.name != "nt":
+        plain = [f"{ncfg.ACTION_BY_ID[aid]['label']} ({val})"
+                 for aid, val in cfg["keybinds"].items()
+                 if ncfg.mouse_button(val) and not ncfg.binding_mods(val)]
+        if plain:
+            notes.append("⚠ Sway забирает кнопку мыши у всех приложений, поэтому без "
+                         "модификатора она не назначается (в игре сломается клик): "
+                         + ", ".join(plain) + ". Добавь, например, Super+.")
     if os.name != "nt" and os.environ.get("NADE_SHEET_SKIP_SWAY") != "1":
         try:
             w = ncfg.write_sway_conf(cfg)

@@ -334,6 +334,35 @@ _MOD_ALIASES = {
     "alt": "Alt", "mod1": "Alt", "option": "Alt",
     "shift": "Shift",
 }
+# Кнопки мыши: одно имя в конфиге, Studio, Sway и Windows-оверлее.
+# Mouse4/Mouse5 — боковые кнопки (как в играх), WheelUp/WheelDown — колесо.
+_MOUSE_ALIASES = {
+    "mouseleft": "MouseLeft", "lmb": "MouseLeft", "mouse1": "MouseLeft",
+    "btn1": "MouseLeft", "button1": "MouseLeft",
+    "mousemiddle": "MouseMiddle", "mmb": "MouseMiddle", "mouse2": "MouseMiddle",
+    "btn2": "MouseMiddle", "button2": "MouseMiddle",
+    "mouseright": "MouseRight", "rmb": "MouseRight", "mouse3": "MouseRight",
+    "btn3": "MouseRight", "button3": "MouseRight",
+    "mouse4": "Mouse4", "xbutton1": "Mouse4", "mouseback": "Mouse4",
+    "btn8": "Mouse4", "button8": "Mouse4",
+    "mouse5": "Mouse5", "xbutton2": "Mouse5", "mouseforward": "Mouse5",
+    "btn9": "Mouse5", "button9": "Mouse5",
+    "wheelup": "WheelUp", "scrollup": "WheelUp", "button4": "WheelUp",
+    "wheeldown": "WheelDown", "scrolldown": "WheelDown", "button5": "WheelDown",
+}
+MOUSE_KEYS = ("MouseLeft", "MouseRight", "MouseMiddle", "Mouse4", "Mouse5",
+              "WheelUp", "WheelDown")
+# Как та же кнопка называется в Sway (номера кнопок X11).
+MOUSE_SWAY = {
+    "MouseLeft": "button1", "MouseMiddle": "button2", "MouseRight": "button3",
+    "WheelUp": "button4", "WheelDown": "button5", "Mouse4": "button8", "Mouse5": "button9",
+}
+# Короткие подписи для оверлея: «Win+ЛКМ», «M4» и т. п.
+MOUSE_LABEL = {
+    "MouseLeft": "ЛКМ", "MouseRight": "ПКМ", "MouseMiddle": "СКМ",
+    "Mouse4": "M4", "Mouse5": "M5", "WheelUp": "Колесо↑", "WheelDown": "Колесо↓",
+}
+
 _KEY_ALIASES = {
     "escape": "Escape", "esc": "Escape", "return": "Return", "enter": "Return",
     "space": "Space", "tab": "Tab", "backspace": "BackSpace", "delete": "Delete",
@@ -354,7 +383,13 @@ def normalize_binding(text) -> str | None:
         return None
     key = parts[-1]
     mods = parts[:-1]
-    if len(key) == 1:
+    if key.lower() in _MOUSE_ALIASES:
+        key = _MOUSE_ALIASES[key.lower()]
+    elif key.lower().startswith(("mouse", "button", "btn", "wheel", "scroll", "xbutton")):
+        # Похоже на кнопку мыши, но такой кнопки нет (например Mouse99) —
+        # молча делать из этого клавишу нельзя.
+        return None
+    elif len(key) == 1:
         key = key.upper()
     else:
         kl = key.lower()
@@ -377,6 +412,24 @@ def normalize_binding(text) -> str | None:
     if not re.fullmatch(r"[^\s+]+", key):
         return None
     return "+".join(canon_mods + [key])
+
+
+def mouse_button(binding) -> str | None:
+    """Кнопка мыши из бинда: 'Super+Mouse4' → 'Mouse4'; иначе None."""
+    parts = [p for p in str(binding or "").split("+") if p.strip()]
+    if not parts:
+        return None
+    return _MOUSE_ALIASES.get(parts[-1].strip().lower())
+
+
+def is_mouse_binding(binding) -> bool:
+    return mouse_button(binding) is not None
+
+
+def binding_mods(binding) -> list[str]:
+    """Модификаторы бинда в каноническом виде (Super/Ctrl/Alt/Shift)."""
+    norm = normalize_binding(binding) or ""
+    return [p for p in norm.split("+")[:-1] if p]
 
 
 def validate_keybinds(kb: dict) -> tuple[dict, list[str]]:
@@ -407,12 +460,16 @@ def sway_binding(binding: str) -> str:
     mods = []
     for m in parts[:-1]:
         mods.append("Mod4" if m == "Super" else ("Control" if m == "Ctrl" else m))
-    return "+".join(mods + [parts[-1]])
+    key = MOUSE_SWAY.get(parts[-1], parts[-1])
+    return "+".join(mods + [key])
 
 
 def short_binding(binding: str) -> str:
     b = normalize_binding(binding) or str(binding)
-    return b.replace("Super+", "")
+    b = b.replace("Super+", "")
+    parts = b.split("+")
+    parts[-1] = MOUSE_LABEL.get(parts[-1], parts[-1])
+    return "+".join(parts)
 
 
 def render_sway_conf(cfg: dict | None = None, run_script: str | None = None) -> str:
@@ -427,7 +484,25 @@ def render_sway_conf(cfg: dict | None = None, run_script: str | None = None) -> 
         "# Управление: см. кнопку ? в оверлее или %s toggle-help." % rs,
     ]
     for a in ACTIONS:
-        b = sway_binding(kb[a["id"]])
+        raw = kb[a["id"]]
+        btn = mouse_button(raw)
+        if btn:
+            # В Sway бинд кнопки мыши забирает её у всех приложений, поэтому
+            # без модификатора кнопку не назначаем (иначе в игре не работает
+            # стрельба/голос). На Windows такие бинды работают без ограничений.
+            if not binding_mods(raw):
+                lines.append(
+                    f"# {a['label']}\n"
+                    f"# кнопка мыши без модификатора в Sway забирает её у игры — "
+                    f"назначь, например, Super+{MOUSE_LABEL.get(btn, btn)}"
+                )
+                continue
+            lines.append(
+                f"# {a['label']}\n"
+                f"bindsym {sway_binding(raw)} exec {rs} {a['cmd']}"
+            )
+            continue
+        b = sway_binding(raw)
         lines.append(
             f"# {a['label']}\n"
             f"bindsym --to-code {b} exec {rs} {a['cmd']}"

@@ -179,7 +179,7 @@ footer.foot{max-width:1280px;margin:0 auto;padding:0 22px 26px;color:var(--dim);
         <div class="card">
           <div class="row between">
             <div><h2>Горячие клавиши</h2>
-              <p class="sub">Кликни в поле и нажми комбинацию (кнопка «Записать») или впиши вручную, например <code>Super+Shift+F1</code>. Проверка дублей и формата — при сохранении. На Linux бинды записываются в Sway-конфиг и применяются сразу; на Windows — сохраняются в конфиг приложения и применяются в оверлее по «Сохранить бинды» или Win+F8.</p></div>
+              <p class="sub">Кликни в поле и нажми комбинацию (кнопка «Записать») или впиши вручную, например <code>Super+Shift+F1</code>. Мышь тоже работает: во время записи нажми кнопку мыши — <code>MouseLeft</code> (ЛКМ), <code>MouseRight</code> (ПКМ), <code>MouseMiddle</code>, <code>Mouse4</code>/<code>Mouse5</code> (боковые) или колесо (<code>WheelUp</code>/<code>WheelDown</code>), с модификатором или без — например <code>Mouse4</code> или <code>Ctrl+Mouse5</code>. Проверка дублей и формата — при сохранении. На Linux бинды записываются в Sway-конфиг и применяются сразу (кнопку мыши без модификатора Sway забирает у игры, поэтому на Linux назначай её с модификатором: <code>Super+Mouse4</code>); на Windows — сохраняются в конфиг приложения и применяются в оверлее по «Сохранить бинды» или Win+F8, клики и колесо при этом продолжают доходить до игры.</p></div>
           </div>
           <div id="bindErrors"></div>
           <div id="bindsList"></div>
@@ -512,6 +512,7 @@ let STATE = null;
 let checkResult = null;
 let jobTimer = null;
 let recording = null;
+let swallowClick = false;
 let pendingImage = null;
 let lastJobRunning = false;
 let jobPollFails = 0;
@@ -648,7 +649,7 @@ function renderBinds(){
       html += `<div class="bind-row" data-id="${esc(a.id)}">
         <div><div class="lbl">${esc(a.label)}</div><div class="hint">${esc(a.hint || "")}</div></div>
         <input type="text" class="bind-input" data-id="${esc(a.id)}" value="${esc(a.binding)}" spellcheck="false" autocomplete="off">
-        <button class="small rec-btn" data-id="${esc(a.id)}" title="Нажми и введи комбинацию">Записать</button>
+        <button class="small rec-btn" data-id="${esc(a.id)}" title="Нажми и введи комбинацию: клавиши или кнопку мыши">Записать</button>
       </div>`;
     }
     html += "</div>";
@@ -682,16 +683,55 @@ function stopRecord(){
   if (row) row.classList.remove("rec");
   if (btn){ btn.textContent = "Записать"; btn.classList.remove("primary"); }
   document.removeEventListener("keydown", onRecordKey, true);
+  document.removeEventListener("mousedown", onRecordMouse, true);
+  document.removeEventListener("wheel", onRecordWheel, true);
 }
 function toggleRecord(id, btn){
+  if (swallowClick){ swallowClick = false; return; }
   if (recording && recording.id === id){ stopRecord(); return; }
   stopRecord();
   recording = {id, btn};
   const row = document.querySelector(`.bind-row[data-id="${id}"]`);
   if (row) row.classList.add("rec");
-  btn.textContent = "Нажми… (отмена)";
+  btn.textContent = "Нажми… (клавиша или мышь)";
   btn.classList.add("primary");
   document.addEventListener("keydown", onRecordKey, true);
+  document.addEventListener("mousedown", onRecordMouse, true);
+  document.addEventListener("wheel", onRecordWheel, true);
+}
+const MOUSE_BTN_NAMES = ["MouseLeft", "MouseMiddle", "MouseRight", "Mouse4", "Mouse5"];
+function recordMods(e){
+  const mods = [];
+  if (e.metaKey) mods.push("Super");
+  if (e.ctrlKey) mods.push("Ctrl");
+  if (e.altKey) mods.push("Alt");
+  if (e.shiftKey) mods.push("Shift");
+  return mods;
+}
+function applyRecorded(combo){
+  if (!recording) return;
+  const id = recording.id;
+  const inp = document.querySelector(`.bind-input[data-id="${id}"]`);
+  if (inp){ inp.value = combo.join("+"); inp.focus(); }
+  stopRecord();
+}
+function onRecordMouse(e){
+  if (!recording) return;
+  const name = MOUSE_BTN_NAMES[e.button];
+  if (!name) return;                 // колесо и прочее — отдельными событиями
+  e.preventDefault();
+  e.stopPropagation();
+  swallowClick = true;               // этот же клик не должен снова включить запись
+  setTimeout(() => { swallowClick = false; }, 400);
+  applyRecorded(recordMods(e).concat([name]));
+}
+function onRecordWheel(e){
+  if (!recording) return;
+  e.preventDefault();
+  e.stopPropagation();
+  swallowClick = true;
+  setTimeout(() => { swallowClick = false; }, 400);
+  applyRecorded(recordMods(e).concat([e.deltaY < 0 ? "WheelUp" : "WheelDown"]));
 }
 function onRecordKey(e){
   if (!recording) return;
@@ -700,11 +740,7 @@ function onRecordKey(e){
   const isMod = ["Control","Shift","Alt","Meta","Super","OS","AltGraph"].includes(e.key);
   if (isMod) return;
   if (e.key === "Escape" && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey){ stopRecord(); return; }
-  const mods = [];
-  if (e.metaKey) mods.push("Super");
-  if (e.ctrlKey) mods.push("Ctrl");
-  if (e.altKey) mods.push("Alt");
-  if (e.shiftKey) mods.push("Shift");
+  const mods = recordMods(e);
   let key = "";
   const c = e.code || "";
   if (/^F([1-9]|1[0-9]|2[0-4])$/.test(c)) key = c;
@@ -725,10 +761,7 @@ function onRecordKey(e){
   else if (c.startsWith("Arrow")) key = c.slice(5);
   else if (e.key.length === 1) key = e.key.toUpperCase();
   if (!key || ["Super","Meta","Control","Ctrl","Alt","Shift","OS"].includes(key)) return;
-  const id = recording.id;
-  const inp = document.querySelector(`.bind-input[data-id="${id}"]`);
-  if (inp){ inp.value = mods.concat([key]).join("+"); inp.focus(); }
-  stopRecord();
+  applyRecorded(mods.concat([key]));
 }
 async function saveBinds(){
   const kb = {};

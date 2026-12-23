@@ -351,6 +351,10 @@ class WinOverlay:
         self._img_cache_max = 32
         self._pressed = set()
         self._hotkeys: list[tuple[frozenset, int, str]] = []
+        self._mouse_hotkeys: list[tuple[frozenset, str, str]] = []
+        self._mouse_pressed: set[str] = set()
+        self._wheel_ts = 0.0
+        self._cursor_on_overlay = False
         self._hotkeys_q: "queue.Queue[str]" = queue.Queue()
         self._prev_fg = 0
         self._win_used = False
@@ -366,6 +370,7 @@ class WinOverlay:
         self._make_entry()
         self._bind_events()
         self._install_keyboard_hook()
+        self._install_mouse_hook()
         self._start_ipc()
         self.reload_config_only()
         self.render()
@@ -773,8 +778,13 @@ class WinOverlay:
                 if not self.mouse_mode and not self.search_active:
                     pos = self._cursor_logical()
                     rec = self._hit_at(pos[0], pos[1]) if pos else None
+                    # Запоминаем для хука мыши: клик по кнопке интерфейса — это
+                    # клик по оверлею, а не срабатывание мышиного бинда.
+                    self._cursor_on_overlay = rec is not None
                     self._set_click_through(rec is None)
                     self._set_hover(rec["key"] if rec else None)
+                else:
+                    self._cursor_on_overlay = True
                 if self._ticks % 40 == 0:
                     self._raise_topmost()
         except Exception:  # noqa: BLE001
@@ -863,7 +873,8 @@ class WinOverlay:
         if not self._hook:
             _log_error("overlay-error.log", f"SetWindowsHookExW failed: {ctypes.get_last_error()}")
 
-    def _match_hotkey(self, vk: int):
+    def _current_mods(self) -> frozenset | None:
+        """Модификаторы, зажатые сейчас (из Tk- или из хук-потока)."""
         mods = set()
         try:
             if _GetAsyncKeyState(0x5B) < 0 or _GetAsyncKeyState(0x5C) < 0:
@@ -876,11 +887,126 @@ class WinOverlay:
                 mods.add("Shift")
         except Exception:  # noqa: BLE001
             return None
-        fm = frozenset(mods)
+        return frozenset(mods)
+
+    def _match_hotkey(self, vk: int):
+        fm = self._current_mods()
+        if fm is None:
+            return None
         for m, code, aid in self._hotkeys:
             if code == vk and m == fm:
                 return aid, ("Super" in m)
         return None
+
+    def _match_mouse(self, token: str):
+        fm = self._current_mods()
+        if fm is None:
+            return None
+        for m, name, aid in self._mouse_hotkeys:
+            if name == token and m == fm:
+                return aid, ("Super" in m)
+        return None
+
+    # wParam низкоуровневого хука мыши → кнопка бинда.
+    _MOUSE_DOWN = {0x0201: "MouseLeft", 0x0204: "MouseRight", 0x0207: "MouseMiddle"}
+    _MOUSE_UP = {0x0202: "MouseLeft", 0x0205: "MouseRight", 0x0208: "MouseMiddle"}
+    _WM_XBUTTON_DOWN = 0x020B
+    _WM_XBUTTON_UP = 0x020C
+    _WM_MOUSEWHEEL = 0x020A
+
+    def _mouse_token(self, wparam: int, mouse_data: int) -> str | None:
+        """Кнопка мыши для события хука (MBUTTON/XBUTTON/колесо)."""
+        if wparam in self._MOUSE_DOWN:
+            return self._MOUSE_DOWN[wparam]
+        if wparam == self._WM_XBUTTON_DOWN:
+            hi = (int(mouse_data) >> 16) & 0xFFFF
+            return {1: "Mouse4", 2: "Mouse5"}.get(hi)
+        if wparam == self._WM_MOUSEWHEEL:
+            delta = ctypes.c_short((int(mouse_data) >> 16) & 0xFFFF).value
+            if delta > 0:
+                return "WheelUp"
+            if delta < 0:
+                return "WheelDown"
+        return None
+
+    def _on_mouse_event(self, wparam: int, mouse_data: int) -> str | None:
+        """Обработать событие мыши из хука. Возвращает действие, если сработал бинд."""
+        wparam = int(wparam)
+        if wparam in self._MOUSE_UP:
+            self._mouse_pressed.discard(self._MOUSE_UP[wparam])
+            return None
+        if wparam == self._WM_XBUTTON_UP:
+            hi = (int(mouse_data) >> 16) & 0xFFFF
+            if hi == 1:
+                self._mouse_pressed.discard("Mouse4")
+            elif hi == 2:
+                self._mouse_pressed.discard("Mouse5")
+            return None
+        token = self._mouse_token(wparam, mouse_data)
+        if not token:
+            return None
+        # Клик по самому оверлею остаётся кликом по интерфейсу, а не биндом.
+        if self.visible and getattr(self, "_cursor_on_overlay", False):
+            return None
+        now = time.monotonic()
+        if token in ("WheelUp", "WheelDown"):
+            # Колесо приходит серией — не даём одному «щелчку» сработать много раз.
+            if now - self._wheel_ts < 0.08:
+                return None
+            self._wheel_ts = now
+        else:
+            if token in self._mouse_pressed:
+                return None
+            self._mouse_pressed.add(token)
+        m = self._match_mouse(token)
+        if not m:
+            return None
+        aid, has_super = m
+        if has_super:
+            self._win_used = True
+        return aid
+
+    def _install_mouse_hook(self):
+        """Низкоуровневый хук мыши (WH_MOUSE_LL): бинды на кнопки мыши.
+
+        События никогда не проглатываются — игра продолжает получать клики и
+        колесо, а бинд просто срабатывает вместе с ними.
+        """
+        if not IS_WIN or getattr(self, "safe_mode", False):
+            return
+        HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+
+        class MSLLHOOKSTRUCT(ctypes.Structure):
+            _fields_ = [("pt", wintypes.POINT), ("mouseData", wintypes.DWORD),
+                        ("flags", wintypes.DWORD), ("time", wintypes.DWORD),
+                        ("dwExtraInfo", ctypes.c_void_p)]
+
+        user32.SetWindowsHookExW.restype = ctypes.c_void_p
+        user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, ctypes.c_void_p, wintypes.DWORD]
+        user32.CallNextHookEx.restype = ctypes.c_ssize_t
+        user32.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+        kernel32.GetModuleHandleW.restype = ctypes.c_void_p
+        kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+
+        def proc(nCode, wParam, lParam):
+            if nCode == 0:
+                try:
+                    ms = ctypes.cast(lParam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
+                    aid = self._on_mouse_event(int(wParam), int(ms.mouseData))
+                    if aid:
+                        # Как и у клавиатуры: из хука только очередь, Tk-вызовы
+                        # делает главный поток (иначе Windows снимает хук).
+                        self._hotkeys_q.put(aid)
+                except Exception:  # noqa: BLE001
+                    pass
+            return user32.CallNextHookEx(None, nCode, wParam, lParam)
+
+        self._mouse_hook_proc = HOOKPROC(proc)  # держим ссылку, иначе GC снимет хук
+        self._mouse_hook = user32.SetWindowsHookExW(14, self._mouse_hook_proc,
+                                                    kernel32.GetModuleHandleW(None), 0)
+        if not self._mouse_hook:
+            _log_error("overlay-error.log",
+                       f"SetWindowsHookExW(WH_MOUSE_LL) failed: {ctypes.get_last_error()}")
 
     @staticmethod
     def _vk_for_key(key: str) -> int | None:
@@ -917,15 +1043,21 @@ class WinOverlay:
 
     def _build_hotkeys(self):
         out = []
+        mouse = []
         kb, errors = ncfg.validate_keybinds(self.cfg["keybinds"])
         for a in ncfg.ACTIONS:
             b = kb.get(a["id"]) or a["default"]
             parts = b.split("+")
             mods = frozenset(p for p in parts[:-1] if p in ("Super", "Ctrl", "Alt", "Shift"))
+            token = ncfg.mouse_button(b)
+            if token:
+                mouse.append((mods, token, a["id"]))
+                continue
             vk = self._vk_for_key(parts[-1])
             if vk:
                 out.append((mods, vk, a["id"]))
         self._hotkeys = out
+        self._mouse_hotkeys = mouse
 
     # ------------------------------------------------------------------ IPC
     def _start_ipc(self):
@@ -1078,7 +1210,13 @@ class WinOverlay:
     def _kb_short(self, aid):
         # На Windows подсказки должны показывать «Win+F1», а не «F1» (как в Sway).
         b = ncfg.normalize_binding(self._kb(aid)) or self._kb(aid)
-        return b.replace("Super+", "Win+")
+        b = b.replace("Super+", "Win+")
+        token = ncfg.mouse_button(b)
+        if token:
+            parts = b.split("+")
+            parts[-1] = ncfg.MOUSE_LABEL.get(token, token)
+            b = "+".join(parts)
+        return b
 
     # ----------------------------------------------------------- commands
     def status(self):
@@ -1336,6 +1474,8 @@ class WinOverlay:
         if self.search_active:
             self._close_search(render=False)
         self.visible = False
+        self._cursor_on_overlay = False
+        getattr(self, "_mouse_pressed", set()).clear()
         try:
             self.root.withdraw()
         except Exception:  # noqa: BLE001

@@ -32,6 +32,73 @@ check("match_hotkey Super+F2 -> next_map", m2 == ("next_map", True), repr(m2))
 m3 = ov._match_hotkey(0x41)  # A without mods: no match
 check("match_hotkey plain A -> None", m3 is None, repr(m3))
 
+# ---------- 2b. бинды на кнопки мыши ----------
+XDOWN, XUP = 0x020B, 0x020C
+WBUT = 0x020A  # WM_MOUSEWHEEL
+ovm = ow.WinOverlay.__new__(ow.WinOverlay)
+ovm.cfg = ncfg.normalize_config({"keybinds": {"toggle": "Mouse4", "next_map": "Ctrl+Mouse5",
+                                              "next_page": "WheelUp"}})
+ovm._hotkeys = []
+ovm._mouse_hotkeys = []
+ovm._mouse_pressed = set()
+ovm._wheel_ts = 0.0
+ovm.visible = False
+ovm._cursor_on_overlay = False
+ovm._build_hotkeys()
+mh = {aid: (mods, token) for mods, token, aid in ovm._mouse_hotkeys}
+check("mouse hotkeys built", mh.get("toggle") == (frozenset(), "Mouse4")
+      and mh.get("next_map") == (frozenset({"Ctrl"}), "Mouse5")
+      and mh.get("next_page") == (frozenset(), "WheelUp"), str(mh))
+check("mouse binds do not leak into keyboard hotkeys",
+      all(code != "Mouse4" for _, code, _ in ovm._hotkeys), str(ovm._hotkeys))
+
+_orig_ask = ow._GetAsyncKeyState
+ow._GetAsyncKeyState = lambda vk: 0  # ничего не зажато
+check("plain Mouse4 press -> toggle", ovm._on_mouse_event(XDOWN, 1 << 16) == "toggle")
+check("held Mouse4 doesn't repeat", ovm._on_mouse_event(XDOWN, 1 << 16) is None)
+check("Mouse4 release clears state", ovm._on_mouse_event(XUP, 1 << 16) is None and not ovm._mouse_pressed)
+check("Mouse4 press again -> toggle", ovm._on_mouse_event(XDOWN, 1 << 16) == "toggle")
+ovm._mouse_pressed.clear()
+check("other XBUTTON ignored", ovm._on_mouse_event(XDOWN, 2 << 16) is None)
+check("left click is not a bound action", ovm._on_mouse_event(0x0201, 0) is None)
+check("wheel up -> next_page", ovm._on_mouse_event(WBUT, 120 << 16) == "next_page")
+check("wheel burst is throttled", ovm._on_mouse_event(WBUT, 120 << 16) is None)
+ovm._wheel_ts = 0.0
+check("wheel down has no bind", ovm._on_mouse_event(WBUT, (-120 & 0xFFFF) << 16) is None)
+
+# модификаторы: Ctrl+Mouse5
+ow._GetAsyncKeyState = lambda vk: -32768 if vk == 0x11 else 0
+ovm._mouse_pressed.clear()
+check("Ctrl+Mouse5 -> next_map", ovm._on_mouse_event(XDOWN, 2 << 16) == "next_map")
+ovm._mouse_pressed.clear()
+ow._GetAsyncKeyState = lambda vk: -32768 if vk in (0x5B, 0x11) else 0
+check("extra modifiers block the bind", ovm._on_mouse_event(XDOWN, 2 << 16) is None)
+
+# клик по интерфейсу оверлея не должен срабатывать как бинд
+ow._GetAsyncKeyState = lambda vk: 0
+ovm.visible = True
+ovm._cursor_on_overlay = True
+ovm._mouse_pressed.clear()
+check("click on overlay ui -> no bind", ovm._on_mouse_event(XDOWN, 1 << 16) is None)
+ovm._cursor_on_overlay = False
+check("click outside overlay -> bind", ovm._on_mouse_event(XDOWN, 1 << 16) == "toggle")
+ovm.visible = False
+
+# Win+Mouse4: отпускание Win проглатывается, чтобы не открылось «Пуск»
+ovm.cfg = ncfg.normalize_config({"keybinds": {"toggle": "Super+Mouse4"}})
+ovm._build_hotkeys()
+ovm._mouse_pressed.clear()
+ovm._win_used = False
+ow._GetAsyncKeyState = lambda vk: -32768 if vk == 0x5B else 0
+check("Win+Mouse4 -> toggle", ovm._on_mouse_event(XDOWN, 1 << 16) == "toggle")
+check("Win+Mouse4 sets win_used", ovm._win_used is True)
+ow._GetAsyncKeyState = _orig_ask
+
+# экранные подписи
+ovm.cfg = ncfg.normalize_config({"keybinds": {"toggle": "Super+Mouse4", "next_map": "Mouse4"}})
+check("kb_short shows Win+M4", ovm._kb_short("toggle") == "Win+M4", ovm._kb_short("toggle"))
+check("kb_short shows M4", ovm._kb_short("next_map") == "M4", ovm._kb_short("next_map"))
+
 # ---------- 3. reload preserves map/type/side/page ----------
 ov2 = ow.WinOverlay.__new__(ow.WinOverlay)
 ov2.cfg = {"layout": {"show_images": True}}
