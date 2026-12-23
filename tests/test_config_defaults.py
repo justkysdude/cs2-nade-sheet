@@ -80,6 +80,17 @@ check("в v2 значение 296 больше не переписывается
       ncfg.normalize_config({"version": 2, "layout": {"thumb_width": 296}})["layout"]["thumb_width"] == 296)
 check("normalize повышает версию конфига до 2", ncfg.normalize_config({})["version"] == 2)
 
+# Высота фото-подсказки: 0 — авто по пропорциям кадра, иначе px с ограничением.
+check("thumb_height 0 (авто) в умолчаниях", ncfg.DEFAULT_LAYOUT["thumb_height"] == 0,
+      ncfg.DEFAULT_LAYOUT["thumb_height"])
+check("thumb_height 0 у пустого конфига",
+      ncfg.normalize_config({})["layout"]["thumb_height"] == 0)
+check("своя высота фото сохраняется",
+      ncfg.normalize_config({"layout": {"thumb_height": 260}})["layout"]["thumb_height"] == 260)
+check("высота фото ограничена 0…1000",
+      ncfg.normalize_config({"layout": {"thumb_height": 5000}})["layout"]["thumb_height"] == 1000
+      and ncfg.normalize_config({"layout": {"thumb_height": -40}})["layout"]["thumb_height"] == 0)
+
 os.environ["NADE_SHEET_DEV"] = "1"
 check("dev machine forced on", ncfg.is_dev_machine() is True)
 os.environ["NADE_SHEET_DEV"] = "0"

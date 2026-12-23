@@ -206,6 +206,75 @@ check("short line is kept as is", short == "v2.12.0 · 3 карты", short)
 st = ol.ImageStore("/nonexistent")
 check("ImageStore cache capped at 64", st.max_items == 64, str(st.max_items))
 
+# «Высота фото»: кадры делят ширину по пропорциям и заполняют рамку с
+# обрезкой краёв, а не растягиваются под заданную высоту.
+ws = ol.frame_widths(600.0, [("a.jpg", 16 / 9), ("b.jpg", 16 / 9)])
+check("two equal frames split the width", abs(sum(ws) - 600.0) < 0.01, str(ws))
+check("two equal frames get equal halves", abs(ws[0] - ws[1]) < 0.01, str(ws))
+ws = ol.frame_widths(600.0, [("a.jpg", 16 / 9), ("b.jpg", 4 / 3)])
+check("frames with different aspects share by aspect",
+      abs(ws[0] / ws[1] - (16 / 9) / (4 / 3)) < 0.01, str(ws))
+
+
+class _FakeSrc:
+    def __init__(self):
+        self.filt = None
+
+    def set_filter(self, f):
+        self.filt = f
+
+
+class _FakeSurf:
+    def __init__(self, w, h):
+        self._w, self._h = w, h
+
+    def get_width(self):
+        return self._w
+
+    def get_height(self):
+        return self._h
+
+
+class _FakeCR:
+    def __init__(self):
+        self.tx = self.ty = 0.0
+        self.k = 1.0
+        self.src = _FakeSrc()
+        self.painted = False
+
+    def translate(self, x, y):
+        self.tx += x * self.k
+        self.ty += y * self.k
+
+    def scale(self, kx, ky):
+        self.k *= kx
+
+    def set_source_surface(self, *_a):
+        pass
+
+    def get_source(self):
+        return self.src
+
+    def paint(self):
+        self.painted = True
+
+
+# Рамка 400x300, кадр 16:9 (640x360): масштаб по высоте (0.833), по бокам
+# лишнее обрезается — картинка накрывает рамку целиком и центрирована.
+cr = _FakeCR()
+ol.NadeOverlay._paint_cover(cr, _FakeSurf(640, 360), 0.0, 0.0, 400.0, 300.0)
+check("cover fills the frame height", abs(cr.k - 300.0 / 360.0) < 1e-6, str(cr.k))
+check("cover crops the sides evenly",
+      abs(cr.tx + 640 * cr.k / 2 - 200.0) < 0.01 and abs(cr.ty) < 0.01,
+      str((cr.tx, cr.ty)))
+check("cover paints the photo", cr.painted)
+cr = _FakeCR()
+ol.NadeOverlay._paint_cover(cr, _FakeSurf(640, 360), 10.0, 20.0, 1000.0, 150.0)
+check("cover keeps the photo unsqueezed on wide frames",
+      abs(cr.k - 1000.0 / 640.0) < 1e-6 and abs(cr.tx - 10.0) < 0.01
+      and abs(cr.ty - (20.0 - (360 * 1000.0 / 640.0 - 150.0) / 2.0)) < 0.01,
+      str((cr.k, cr.tx, cr.ty)))
+
 print()
 print("RESULT:", "ALL PASS" if not fails else f"FAILED: {fails}")
 sys.exit(1 if fails else 0)

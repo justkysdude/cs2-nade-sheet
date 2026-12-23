@@ -39,9 +39,10 @@ except Exception:  # noqa: BLE001
     tkfont = None
 
 try:
-    from PIL import Image, ImageTk  # type: ignore
+    from PIL import Image, ImageOps, ImageTk  # type: ignore
 except Exception:  # noqa: BLE001
     Image = None
+    ImageOps = None
     ImageTk = None
 
 for _stream in (sys.stdout, sys.stderr):
@@ -1941,11 +1942,19 @@ class WinOverlay:
         if not p.is_file():
             return None
         try:
+            tw, th = max(1, int(w)), max(1, int(h))
             im = Image.open(p)
             # JPEG декодируется сразу в уменьшенном масштабе (1/2, 1/4, 1/8):
             # на Windows это в разы быстрее и не занимает лишнюю память.
-            im.draft("RGB", (max(1, int(w)), max(1, int(h))))
-            im = im.convert("RGB").resize((max(1, int(w)), max(1, int(h))), Image.LANCZOS)
+            im.draft("RGB", (tw, th))
+            im = im.convert("RGB")
+            if ImageOps is not None:
+                # Как object-fit: cover — заполнить рамку и обрезать края:
+                # при заданной вручную высоте фото не растягивается.
+                im = ImageOps.fit(im, (tw, th), method=Image.LANCZOS,
+                                  centering=(0.5, 0.5))
+            else:
+                im = im.resize((tw, th), Image.LANCZOS)
             ph = ImageTk.PhotoImage(im)
             cache[key] = ph
             while len(cache) > getattr(self, "_img_cache_max", 96):
@@ -2082,7 +2091,8 @@ class WinOverlay:
         ckey = (r.get("id"), bool(self.images), bool(getattr(self, "minimap", True)),
                 self.panel_w, self.panel_h, self.dpi,
                 round(float(getattr(self, "scale", 1.0)), 3),
-                float(self.cfg["layout"].get("thumb_width") or 0), int(avail))
+                float(self.cfg["layout"].get("thumb_width") or 0),
+                int(self.cfg["layout"].get("thumb_height") or 0), int(avail))
         if cache is not None:
             hit = cache.get(ckey)
             if hit is not None:
@@ -2102,16 +2112,25 @@ class WinOverlay:
         # задаёт ширину панели), иначе — обычная колонка слева.
         thumb_w = (cw if stack
                    else min(want_thumb, max(180.0, cw - 212.0)))
-        thumb_h = thumb_w * 9.0 / 16.0
+        # Высота фото: из настроек («Высота фото-подсказки», 0 — авто).
+        want_thumb_h = int(self.cfg["layout"].get("thumb_height") or 0)
+        thumb_h = float(want_thumb_h) if want_thumb_h > 0 else thumb_w * 9.0 / 16.0
         frames = []
         if use_img and len(files) == 2:
             sizes = [self._frame_size(p) for p, _ in files]
             if all(sizes):
                 ars = [max(0.05, sw / float(sh or 1)) for sw, sh in sizes]
-                # Пара кадров встаёт в общий бокс без полей: высота общая.
-                thumb_h = thumb_w / sum(ars)
-                frames = [{"path": p, "label": lab, "w": thumb_h * ar}
-                          for (p, lab), ar in zip(files, ars)]
+                total_ar = sum(ars) or 1.0
+                if want_thumb_h > 0:
+                    # Высота задана ползунком: кадры делят ширину по пропорциям,
+                    # а лишнее по высоте обрезается при рисовании (без искажений).
+                    frames = [{"path": p, "label": lab, "w": thumb_w * ar / total_ar}
+                              for (p, lab), ar in zip(files, ars)]
+                else:
+                    # Пара кадров встаёт в общий бокс без полей: высота общая.
+                    thumb_h = thumb_w / total_ar
+                    frames = [{"path": p, "label": lab, "w": thumb_h * ar}
+                              for (p, lab), ar in zip(files, ars)]
         title = f"{r.get('titleFrom') or ''}  →  {r.get('titleTo') or ''}".strip(" →") or "Раскидка"
         title = self._fit_lines(title, self.f_card_title, cw, 3)
         title_lines = self._wrap_lines(title, self.f_card_title, cw)
@@ -2163,18 +2182,21 @@ class WinOverlay:
         else:
             body_h = max(thumb_h if use_img else 0.0, text_h)
         h = 11 + 21 + 6 + title_h + 7 + body_h + 11
-        if stack and avail > 60.0 and h + 4 > avail:
-            # Фото выше свободного места — уменьшаем его, чтобы карточка
-            # целиком помещалась на странице (одна крупная на панель).
-            fixed = h + 4 - thumb_h
-            new_h = max(90.0, avail - fixed)
+        if use_img and avail > 60.0 and h + 4 > avail:
+            # Фото выше свободного места (ползунок «Высота фото» или авто
+            # 9:16) — уменьшаем его, чтобы карточка целиком помещалась на
+            # странице. В крупной карточке текст идёт за фото, в обычной —
+            # колонка справа, её высота не меняется.
+            fixed = h + 4 - body_h
+            new_body = max(90.0, avail - fixed)
+            new_h = new_body if stack else max(text_h, min(thumb_h, new_body))
             if new_h < thumb_h:
                 scale = new_h / thumb_h
                 thumb_w *= scale
                 thumb_h = new_h
                 for fr in frames:
                     fr["w"] *= scale
-                h = fixed + thumb_h - 4
+                h = fixed + new_h - 4
         m = {"height": h + 4, "use_img": use_img, "thumb_w": thumb_w, "thumb_h": thumb_h,
              "stack": stack,
              "title": title, "title_h": title_h, "guide": guide_text,
@@ -2591,7 +2613,8 @@ class WinOverlay:
             return
         sig = (bool(self.images), bool(self.minimap), self.panel_w, self.dpi,
                round(float(self.scale), 3),
-               float(self.cfg["layout"].get("thumb_width") or 0))
+               float(self.cfg["layout"].get("thumb_width") or 0),
+               int(self.cfg["layout"].get("thumb_height") or 0))
         if sig != getattr(self, "_prewarm_sig", None) or not hasattr(self, "_prewarm_order"):
             self._prewarm_sig = sig
             self._prewarm_i = 0

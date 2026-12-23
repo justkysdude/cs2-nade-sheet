@@ -112,6 +112,10 @@ DEFAULT_LAYOUT = {
     "font_scale": 1.0,
     "card_gap": 10,
     "thumb_width": 432,
+    # Высота фото-подсказки (и карточки) в px. 0 — авто: по ширине фото
+    # (9:16, а для пары кадров — по их пропорциям). Если задать вручную,
+    # фото заполняет рамку с обрезкой краёв, без искажений.
+    "thumb_height": 0,
     "show_images": True,
     "show_minimap": True,
     "side": "right",
@@ -311,6 +315,8 @@ def normalize_config(cfg: dict) -> dict:
         # До 1400 px: дальше обычных 460 — режим крупной карточки (фото во всю
         # ширину, текст под ним, одна на экране).
         "thumb_width": int(clamp(lay.get("thumb_width"), 180, 1400, 432)),
+        # 0 — авто (9:16 по ширине), иначе фиксированная высота фото в px.
+        "thumb_height": int(clamp(lay.get("thumb_height"), 0, 1000, 0)),
         "show_images": bool(lay.get("show_images", True)),
         "show_minimap": bool(lay.get("show_minimap", True)),
         "side": "left" if str(lay.get("side") or "right").strip().lower() == "left" else "right",

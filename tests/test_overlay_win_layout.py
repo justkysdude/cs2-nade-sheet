@@ -268,6 +268,58 @@ try:
     pages = ov5._layout_for_width(ov5._filtered())
     check("thumb 432: default keeps normal stacked two-per-page cards",
           any(len(p) > 1 for p in pages), str([len(p) for p in pages][:5]))
+
+    # --- ползунок «Высота фото»: заданная высота вместо авто 9:16
+    ov5.cfg["layout"]["thumb_width"] = 700
+    ov5.cfg["layout"]["thumb_height"] = 0
+    ov5._card_cache = {}
+    auto_m = ov5._card_metrics(ov5._filtered()[0])
+    auto_h = auto_m["thumb_h"]
+    check("photo height 0 means auto by the frame aspect", auto_h > 0, str(auto_h))
+    ov5.cfg["layout"]["thumb_height"] = 120
+    ov5._card_cache = {}
+    m = ov5._card_metrics(ov5._filtered()[0])
+    check("photo height from Studio is applied", abs(m["thumb_h"] - 120) < 0.5,
+          str(m["thumb_h"]))
+    check("smaller photo height shrinks the large card", m["height"] < auto_m["height"],
+          str((m["height"], auto_m["height"])))
+    ov5.cfg["layout"]["thumb_height"] = 400
+    ov5._card_cache = {}
+    m = ov5._card_metrics(ov5._filtered()[0])
+    check("larger photo height grows the card", m["height"] > auto_m["height"],
+          str((m["height"], auto_m["height"])))
+    check("photo height 400 is kept as is", abs(m["thumb_h"] - 400) < 0.5, str(m["thumb_h"]))
+    ov5.cfg["layout"]["thumb_height"] = 1000
+    ov5._card_cache = {}
+    m = ov5._card_metrics(ov5._filtered()[0])
+    avail_h = ov5._cards_bottom - ov5._cards_top
+    check("huge photo height is squeezed to the page",
+          m["thumb_h"] < 1000 and m["height"] <= avail_h + 0.6,
+          str((m["thumb_h"], m["height"], avail_h)))
+    check("two frames still share the card width",
+          abs(sum(fr["w"] for fr in m["frames"]) - m["thumb_w"]) < 0.5,
+          str([fr["w"] for fr in m["frames"]]))
+    ov5.cfg["layout"]["thumb_height"] = 0
+    ov5._card_cache = {}
+    # Авто: кадры делят ширину по пропорциям (высота общая).
+    check("auto: frames fill the box too",
+          abs(sum(fr["w"] for fr in auto_m["frames"]) - auto_m["thumb_w"]) < 0.5,
+          str([fr["w"] for fr in auto_m["frames"]]))
+
+    # Обычная карточка (не крупная): высокая подсказка тоже не вылезает
+    # за страницу и не утаскивает карточку за край панели.
+    ov5.cfg["layout"]["thumb_width"] = 432
+    ov5.cfg["layout"]["thumb_height"] = 1000
+    ov5._card_cache = {}
+    pages = ov5._layout_for_width(ov5._filtered())
+    m = ov5._card_metrics(ov5._filtered()[0])
+    avail_h = ov5._cards_bottom - ov5._cards_top
+    check("normal card: tall photo is squeezed to the page",
+          m["height"] <= avail_h + 0.6, str((m["height"], avail_h)))
+    check("normal card: one card per page with a tall photo",
+          all(len(p) == 1 for p in pages), str([len(p) for p in pages][:5]))
+    ov5.cfg["layout"]["thumb_width"] = 432
+    ov5.cfg["layout"]["thumb_height"] = 0
 finally:
     ow.Image, ow.ImageTk = orig_image, orig_imagetk
 

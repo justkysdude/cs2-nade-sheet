@@ -57,7 +57,17 @@ CARD_TOP_PAD = 11
 CARD_BOTTOM_PAD = 11
 THUMB_W = 432.0
 THUMB_H = 167.0  # 16:9
+# Высота фото из настроек: 0 — авто по пропорциям кадра, иначе заданная
+# высота в px (фото заполняет рамку с обрезкой краёв, без искажений).
+THUMB_H_CFG = 0
 THUMB_GAP = 12.0
+
+
+def frame_widths(width: float, frames) -> list[float]:
+    """Ширины кадров «куда / откуда» в сумме ровно width, по их пропорциям."""
+    ars = [max(0.05, float(ar)) for _path, ar in frames]
+    total = sum(ars) or 1.0
+    return [width * ar / total for ar in ars]
 
 # Палитра в тон SwayFX (Pick-me Pink), но с тёмной подложкой для читаемости поверх игры.
 ACCENT = "#ff85a2"
@@ -264,16 +274,21 @@ class ImageStore:
         self._files_cache[rid] = out
         return out
 
+    def natural_size(self, path: str) -> tuple[int, int] | None:
+        """Размер файла по заголовку JPEG (с кэшем): нужен для обрезки фото."""
+        sz = self._path_sizes.get(path, _UNSET)
+        if sz is _UNSET:
+            sz = jpeg_size(path)
+            self._path_sizes[path] = sz
+        return sz
+
     def sizes(self, rid: str) -> list[tuple[int, int]]:
         hit = self._sizes_cache.get(rid)
         if hit is not None:
             return hit
         out = []
         for f in self.files(rid):
-            sz = self._path_sizes.get(f, _UNSET)
-            if sz is _UNSET:
-                sz = jpeg_size(f)
-                self._path_sizes[f] = sz
+            sz = self.natural_size(f)
             if not sz:
                 return []
             out.append(sz)
@@ -326,7 +341,15 @@ class ImageStore:
                 tw, th = max(1, int(round(w))), max(1, int(round(h)))
                 # new_from_file_at_scale декодирует сразу в нужный размер:
                 # без полноразмерного буфера и ручного scale_simple.
-                pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, tw, th, False)
+                # Декодируем в размер, который накрывает рамку целиком, сохраняя
+                # пропорции: если высота фото задана вручную, лишнее обрезается
+                # при рисовании — без растягивания и без мыла от апскейла.
+                nat = self.natural_size(path)
+                if nat and nat[0] > 0 and nat[1] > 0:
+                    k = max(tw / nat[0], th / nat[1])
+                    tw = max(1, int(math.ceil(nat[0] * k)))
+                    th = max(1, int(math.ceil(nat[1] * k)))
+                pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, tw, th, True)
             else:
                 pix = GdkPixbuf.Pixbuf.new_from_file(path)
             surf = Gdk.cairo_surface_create_from_pixbuf(pix, 0, None)
@@ -429,7 +452,7 @@ class NadeOverlay:
         """Переносит тему/раскладку/тексты из config.json в глобальные параметры рендера."""
         global ACCENT, BG, PANEL_BORDER, TEXT, MUTED, DIM, CARD_BG, CARD_BORDER
         global CONSOLE_BG, CONSOLE_BORDER, CHIP_BG, CHIP_BORDER, WARN
-        global MARGIN, PANEL_WIDTH, CARD_GAP, THUMB_W, THUMB_H
+        global MARGIN, PANEL_WIDTH, CARD_GAP, THUMB_W, THUMB_H, THUMB_H_CFG
         cfg = self.cfg
         th = cfg["theme"]
         ACCENT = th["accent"]
@@ -451,6 +474,7 @@ class NadeOverlay:
         CARD_GAP = int(lay["card_gap"])
         THUMB_W = float(lay["thumb_width"])
         THUMB_H = THUMB_W * 9.0 / 16.0
+        THUMB_H_CFG = int(lay.get("thumb_height") or 0)
         self.font_scale = float(lay["font_scale"])
         self.opacity = float(lay["opacity"])
         self.minimap = bool(lay.get("show_minimap", True))
@@ -2161,15 +2185,19 @@ class NadeOverlay:
         thumb_w = (content_w if stack
                    else min(THUMB_W, max(160.0, content_w - 212.0)))
         frames: list[tuple[str, float]] = []
-        thumb_h = thumb_w * 9.0 / 16.0
+        # Высота фото: из настроек («Высота фото-подсказки», 0 — авто).
+        thumb_h = float(THUMB_H_CFG) if THUMB_H_CFG > 0 else thumb_w * 9.0 / 16.0
         if use_img:
             files = self.imgstore.files(r["id"])
             if len(files) == 2:
                 szs = self.imgstore.sizes(r["id"])
                 if len(szs) == 2 and all(sz[1] for sz in szs):
                     ars = [sz[0] / float(sz[1]) for sz in szs]
-                    # Два кадра рядом: общая высота, ширины по пропорциям.
-                    thumb_h = thumb_w / sum(ars)
+                    if THUMB_H_CFG <= 0:
+                        # Авто: общая высота по ширине и пропорциям двух кадров.
+                        thumb_h = thumb_w / sum(ars)
+                    # При заданной высоте кадры делят ширину по пропорциям,
+                    # а не растягиваются: фото не «плющится».
                     frames = list(zip(files, ars))
         col_w = content_w if (not use_img or stack) else content_w - thumb_w - THUMB_GAP
 
@@ -2264,16 +2292,19 @@ class NadeOverlay:
                 h += 6.0 + dh
 
         h += CARD_BOTTOM_PAD
-        if stack and parts.get("thumb") is not None:
-            # Не даём крупной карточке вылезти за панель: если фото во всю
-            # ширину выше свободного места, уменьшаем его (и текст едет за
-            # ним), чтобы на странице осталась ровно одна целая карточка.
+        if parts.get("thumb") is not None:
+            # Не даём карточке вылезти за панель: если фото выше свободного
+            # места (ползунок «Высота фото» или авто 9:16), уменьшаем его,
+            # чтобы карточка целиком помещалась на странице. В крупной
+            # карточке текст едет за фото, в обычной колонка справа на месте.
             avail = 0.0
             if self.chrome is not None:
                 avail = self.chrome["cards_bottom"] - self.chrome["cards_top"]
-            fixed = h - thumb_h
+            body = thumb_h if stack else max(thumb_h, yy)
+            fixed = h - body
             if avail > 60.0 and h > avail:
-                new_h = max(90.0, avail - fixed)
+                new_body = max(90.0, avail - fixed)
+                new_h = new_body if stack else max(yy, min(thumb_h, new_body))
                 if new_h < thumb_h:
                     dy = new_h - thumb_h
                     thumb_w = thumb_w * (new_h / thumb_h)
@@ -2281,8 +2312,9 @@ class NadeOverlay:
                     parts["thumb"]["w"] = thumb_w
                     parts["thumb"]["h"] = thumb_h
                     for item in (parts["col"] or {}).get("items", []):
-                        item["y"] += dy
-                    h = fixed + thumb_h
+                        if stack:
+                            item["y"] += dy
+                    h = fixed + (thumb_h if stack else max(thumb_h, yy))
         parts["height"] = h
         return parts
 
@@ -2380,8 +2412,8 @@ class NadeOverlay:
                 continue
             frames = thumb.get("frames") or []
             if frames:
-                for path, ar in frames:
-                    self.imgstore.get_file(path, thumb["h"] * ar, thumb["h"])
+                for (path, _ar), fw in zip(frames, frame_widths(thumb["w"], frames)):
+                    self.imgstore.get_file(path, fw, thumb["h"])
             else:
                 self.imgstore.get(rid, thumb.get("w", THUMB_W), thumb.get("h", THUMB_H))
             done += 1
@@ -3272,24 +3304,36 @@ class NadeOverlay:
             cy += 6.0
             self._draw_layout(cr, part["desc"], cx, cy, "#c9b1c3")
 
+    @staticmethod
+    def _paint_cover(cr, surf, x: float, y: float, w: float, h: float) -> None:
+        """Заполнить рамку фото с обрезкой краёв (как object-fit: cover).
+
+        Высота фото может не совпадать с пропорциями кадра — тогда лишнее
+        обрезается по центру, а картинка не растягивается.
+        """
+        sw, sh = float(surf.get_width()), float(surf.get_height())
+        if sw <= 0 or sh <= 0:
+            return
+        k = max(w / sw, h / sh)
+        cr.translate(x + (w - sw * k) / 2.0, y + (h - sh * k) / 2.0)
+        cr.scale(k, k)
+        cr.set_source_surface(surf, 0.0, 0.0)
+        cr.get_source().set_filter(cairo.FILTER_GOOD)
+        cr.paint()
+
     def _draw_thumb(self, cr, thumb: dict, x: float, y: float) -> None:
         w, h = thumb["w"], thumb["h"]
         frames = thumb.get("frames") or []
         if frames:
+            widths = frame_widths(w, frames)
             fx = x
-            for path, ar in frames:
-                fw = h * ar
+            for (path, _ar), fw in zip(frames, widths):
                 surf = self.imgstore.get_file(path, fw, h)
                 rounded_rect(cr, fx, y, fw, h, 7.0)
                 cr.save()
                 cr.clip()
                 if surf is not None:
-                    sw, sh = float(surf.get_width()), float(surf.get_height())
-                    cr.translate(fx, y)
-                    cr.scale(fw / sw, h / sh)
-                    cr.set_source_surface(surf, 0.0, 0.0)
-                    cr.get_source().set_filter(cairo.FILTER_GOOD)
-                    cr.paint()
+                    self._paint_cover(cr, surf, fx, y, fw, h)
                 else:
                     set_color(cr, CONSOLE_BG, 0.92)
                     cr.paint()
@@ -3300,19 +3344,14 @@ class NadeOverlay:
                 cr.stroke()
                 fx += fw
             self._draw_tag(cr, "КУДА", x + 5.0, y + 5.0)
-            self._draw_tag(cr, "ОТКУДА", fx - frames[-1][1] * h + 5.0, y + 5.0)
+            self._draw_tag(cr, "ОТКУДА", fx - widths[-1] + 5.0, y + 5.0)
             return
         surf = self.imgstore.get(thumb["rid"], w, h)
         rounded_rect(cr, x, y, w, h, 7.0)
         cr.save()
         cr.clip()
         if surf is not None:
-            sw, sh = float(surf.get_width()), float(surf.get_height())
-            cr.translate(x, y)
-            cr.scale(w / sw, h / sh)
-            cr.set_source_surface(surf, 0.0, 0.0)
-            cr.get_source().set_filter(cairo.FILTER_GOOD)
-            cr.paint()
+            self._paint_cover(cr, surf, x, y, w, h)
         else:
             set_color(cr, CONSOLE_BG, 0.92)
             cr.paint()
