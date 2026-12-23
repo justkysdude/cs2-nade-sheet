@@ -20,7 +20,8 @@ h = {aid: (mods, code) for mods, code, aid in ov._hotkeys}
 check("hotkey toggle exists", "toggle" in h)
 check("hotkey toggle = Super+F1(0x70)", h["toggle"][0] == frozenset({"Super"}) and h["toggle"][1] == 0x70, str(h.get("toggle")))
 check("hotkey toggle_help = Super+Shift+F1", h["toggle_help"][0] == frozenset({"Super", "Shift"}) and h["toggle_help"][1] == 0x70)
-check("hotkey count == 15", len(ov._hotkeys) == 15, str(len(ov._hotkeys)))
+check("hotkey count == 16", len(ov._hotkeys) == 16, str(len(ov._hotkeys)))
+check("hotkey toggle_big = Super+Grave(0xC0)", h.get("toggle_big") == (frozenset({"Super"}), 0xC0), str(h.get("toggle_big")))
 check("vk letters/keys", ow.WinOverlay._vk_for_key("A") == 0x41 and ow.WinOverlay._vk_for_key("F12") == 0x7B and ow.WinOverlay._vk_for_key("F24") == 0x87 and ow.WinOverlay._vk_for_key("space") == 0x20)
 
 # ---------- 2. match_hotkey returns (aid, has_super) ----------
@@ -173,7 +174,9 @@ check("reload unknown map -> fallback", ov2.map_slug == "mirage", ov2.map_slug)
 
 # ---------- 4. LRU image cache ----------
 class FakePath:
+    def __init__(self, name="x"): self.name = name
     def is_file(self): return True
+    def __str__(self): return self.name
 class FakeIm:
     def draft(self, m, sz): return self
     def convert(self, m): return self
@@ -191,12 +194,12 @@ ov3 = ow.WinOverlay.__new__(ow.WinOverlay)
 ov3._img_cache = ow.OrderedDict(); ov3._img_cache_max = 8
 ov3._img_path = lambda rid: FakePath()
 for i in range(30):
-    ov3._get_photo(f"r{i}", 10, 10)
+    ov3._get_photo(FakePath(f"r{i}"), 10, 10)
 check("LRU cache bounded to max", len(ov3._img_cache) == 8, str(len(ov3._img_cache)))
 check("LRU keeps newest", f"r29:10x10" in ov3._img_cache and "r0:10x10" not in ov3._img_cache)
 # access promotes
-ov3._get_photo("r22", 10, 10)
-ov3._get_photo("r30", 10, 10)
+ov3._get_photo(FakePath("r22"), 10, 10)
+ov3._get_photo(FakePath("r30"), 10, 10)
 check("LRU promotes on access", "r22:10x10" in ov3._img_cache and "r23:10x10" not in ov3._img_cache, str(list(ov3._img_cache)))
 
 # ---------- 5. DPI helpers ----------
@@ -370,7 +373,8 @@ check("poll reschedules itself",
 import inspect as _inspect
 _hook_src = _inspect.getsource(ow.WinOverlay._install_keyboard_hook)
 check("hook does not call Tk directly", "root.after" not in _hook_src)
-check("hook queues the action", "_hotkeys_q.put(aid)" in _hook_src)
+check("hook queues the action with a timestamp (для lastActionMs)",
+      "_hotkeys_q.put((aid, time.perf_counter()))" in _hook_src)
 
 # ---------- 9. безопасный режим: fallback запускается как <exe> --overlay --safe ----------
 _launched = []

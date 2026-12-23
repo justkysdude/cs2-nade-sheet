@@ -341,6 +341,9 @@ class WinOverlay:
         self.mouse_mode = False
         self.search_active = False
         self.help_open = False
+        self.big_open = False
+        self.big_id = None
+        self._last_action = None
         self.fav_only = False
         self.images = bool(self.cfg["layout"].get("show_images", True)) and not self.safe_mode
         self.minimap = bool(self.cfg["layout"].get("show_minimap", True)) and not self.safe_mode
@@ -350,6 +353,14 @@ class WinOverlay:
         self.hits: list[dict] = []
         self._img_cache: "OrderedDict[str, object]" = OrderedDict()
         self._img_cache_max = 32
+        # Кэши измерений текста: Tk measure — самое дорогое в раскладке.
+        self._ms_cache: dict = {}
+        self._wrap_cache: dict = {}
+        self._lh_cache: dict = {}
+        self._frames_cache: dict = {}
+        self._counts: dict | None = None
+        self._prewarm_i = 0
+        self._prewarm_sig = None
         self._pressed = set()
         self._hotkeys: list[tuple[frozenset, int, str]] = []
         self._mouse_hotkeys: list[tuple[frozenset, str, str]] = []
@@ -468,12 +479,30 @@ class WinOverlay:
             pass
 
     def _ms(self, font, text) -> float:
-        """font.measure в логических пикселях."""
-        return float(font.measure(text)) / self.dpi
+        """font.measure в логических пикселях (с кэшем: Tk-вызов дорогой)."""
+        key = (getattr(font, "name", id(font)), text)
+        cache = getattr(self, "_ms_cache", None)
+        if cache is None:
+            cache = self._ms_cache = {}
+        val = cache.get(key)
+        if val is None:
+            val = float(font.measure(text)) / self.dpi
+            if len(cache) >= 20000:
+                cache.clear()
+            cache[key] = val
+        return val
 
     def _lh(self, font) -> float:
-        """Высота строки шрифта в логических пикселях."""
-        return float(font.metrics("linespace")) / self.dpi
+        """Высота строки шрифта в логических пикселях (с кэшем: Tk-вызов дорогой)."""
+        key = (getattr(font, "name", id(font)), self.dpi)
+        cache = getattr(self, "_lh_cache", None)
+        if cache is None:
+            cache = self._lh_cache = {}
+        val = cache.get(key)
+        if val is None:
+            val = float(font.metrics("linespace")) / self.dpi
+            cache[key] = val
+        return val
 
     # ----------------------------------------------------------- data/config
     def _init_fonts(self):
@@ -491,6 +520,10 @@ class WinOverlay:
         cache = getattr(self, "_card_cache", None)
         if cache is not None:
             cache.clear()
+        for name in ("_ms_cache", "_wrap_cache", "_lh_cache"):
+            c = getattr(self, name, None)
+            if c is not None:
+                c.clear()
 
     def _load_data(self):
         try:
@@ -506,6 +539,11 @@ class WinOverlay:
                 self.lineups.append(r)
         self._by_id = {r["id"]: r for r in self.lineups}
         self._blob = {r["id"]: _search_blob(r) for r in self.lineups}
+        self._counts = None
+        self._prewarm_i = 0
+        self._prewarm_sig = None
+        self._frames_cache = {}
+        self._frame_sizes = {}
         self.total = len(self.lineups)
         counts = {}
         for r in self.lineups:
@@ -522,6 +560,33 @@ class WinOverlay:
         self.map_slug = slugs[0] if slugs else "mirage"
         self.gtype = "all"
         self.side = "all"
+        self._start_photo_warm()
+
+    def _start_photo_warm(self):
+        """В фоне (без Tk) проверяем, какие фото есть у раскидок, и запоминаем
+        размеры кадров: потом переключение карт не тратит время на stat и
+        чтение заголовков JPEG."""
+        try:
+            if getattr(self, "_warm_thread", None) is not None and self._warm_thread.is_alive():
+                return
+            thread = threading.Thread(target=self._warm_photo_meta, name="nade-photo-warm",
+                                      daemon=True)
+            self._warm_thread = thread
+            thread.start()
+        except Exception:  # noqa: BLE001
+            self._warm_thread = None
+
+    def _warm_photo_meta(self):
+        try:
+            lineups = list(getattr(self, "lineups", ()) or ())
+        except Exception:  # noqa: BLE001
+            return
+        for r in lineups:
+            try:
+                for path, _label in self._photo_files(r["id"]):
+                    self._frame_size(path)
+            except Exception:  # noqa: BLE001
+                continue
 
     def _load_favorites(self):
         self.favorites = {}
@@ -662,7 +727,8 @@ class WinOverlay:
             return 0
 
     def _desired_through(self) -> bool:
-        return not (self.mouse_mode or self.search_active)
+        return not (self.mouse_mode or self.search_active
+                    or getattr(self, "big_open", False))
 
     def _set_click_through(self, through: bool):
         """WS_EX_TRANSPARENT (клики проходят в игру) + topmost. Не трогает окно,
@@ -794,15 +860,19 @@ class WinOverlay:
         if q is not None:
             while True:
                 try:
-                    aid = q.get_nowait()
+                    item = q.get_nowait()
                 except queue.Empty:
                     break
                 except Exception:  # noqa: BLE001
                     break
+                aid, ts = (item if isinstance(item, tuple) else (item, None))
                 try:
                     self._do_action(aid)
                 except Exception:  # noqa: BLE001
                     _log_error("overlay-error.log", traceback.format_exc())
+                finally:
+                    if ts is not None:
+                        self._note_action_latency(aid, (time.perf_counter() - ts) * 1000.0)
         uq = getattr(self, "_updates_q", None)
         if uq is not None:
             while True:
@@ -820,7 +890,8 @@ class WinOverlay:
         try:
             if IS_WIN and self.visible:
                 self._ticks += 1
-                if not self.mouse_mode and not self.search_active:
+                if not self.mouse_mode and not self.search_active and not getattr(
+                        self, "big_open", False):
                     pos = self._cursor_logical()
                     rec = self._hit_at(pos[0], pos[1]) if pos else None
                     # Запоминаем для хука мыши: клик по кнопке интерфейса — это
@@ -836,7 +907,8 @@ class WinOverlay:
             pass
         finally:
             try:
-                self.root.after(30, self._poll_cursor)
+                # 20 мс: действие из хука применяется почти мгновенно.
+                self.root.after(20, self._poll_cursor)
             except Exception:  # noqa: BLE001
                 pass
 
@@ -902,7 +974,7 @@ class WinOverlay:
                                 # иначе Windows по LowLevelHooksTimeout молча снимает
                                 # хук и бинды перестают работать («скрылось и больше
                                 # не открывается»). Действие забирает Tk-поток.
-                                self._hotkeys_q.put(aid)
+                                self._hotkeys_q.put((aid, time.perf_counter()))
                                 return 1
                     elif wParam in (0x101, 0x105):
                         self._pressed.discard(vk)
@@ -1041,7 +1113,7 @@ class WinOverlay:
                     if aid:
                         # Как и у клавиатуры: из хука только очередь, Tk-вызовы
                         # делает главный поток (иначе Windows снимает хук).
-                        self._hotkeys_q.put(aid)
+                        self._hotkeys_q.put((aid, time.perf_counter()))
                 except Exception:  # noqa: BLE001
                     pass
             return user32.CallNextHookEx(None, nCode, wParam, lParam)
@@ -1201,18 +1273,27 @@ class WinOverlay:
     def _fav_ids(self):
         return self.favorites.get(self.map_slug, set())
 
-    def _count(self, map_slug=None, side="all", typ="all"):
-        ms = map_slug or self.map_slug
-        n = 0
+    def _build_counts(self) -> dict:
+        """Счётчики для чипов одним проходом: раньше каждый чип перебирал всю базу."""
+        table: dict = {}
         for r in self.lineups:
-            if r["map"] != ms:
-                continue
-            if typ != "all" and r["type"] != typ:
-                continue
-            if side != "all" and r["side"] not in (side, "any"):
-                continue
-            n += 1
-        return n
+            m = r.get("map") or ""
+            t = r.get("type") or ""
+            sides = ["all"]
+            if r.get("side") in ("t", "ct"):
+                sides.append(r["side"])
+            elif r.get("side") == "any":
+                sides += ["t", "ct"]
+            for sd in sides:
+                for tp in ("all", t):
+                    key = (m, sd, tp)
+                    table[key] = table.get(key, 0) + 1
+        return table
+
+    def _count(self, map_slug=None, side="all", typ="all"):
+        if getattr(self, "_counts", None) is None:
+            self._counts = self._build_counts()
+        return int(self._counts.get((map_slug or self.map_slug, side or "all", typ or "all"), 0))
 
     def _filtered(self):
         toks = [t for t in search_norm(self.query).split() if t]
@@ -1277,6 +1358,9 @@ class WinOverlay:
                 "favOnly": self.fav_only, "favCount": len(self._fav_ids()),
                 "favIds": sorted(self._fav_ids()), "query": self.query,
                 "searchActive": self.search_active, "helpOpen": self.help_open,
+                "bigOpen": self.big_open, "bigId": self.big_id,
+                "lastActionMs": (self._last_action or {}).get("ms"),
+                "lastAction": (self._last_action or {}).get("aid"),
                 "panelSide": "left" if self.cfg["layout"].get("side") == "left" else "right",
                 "version": ncfg.APP_VERSION,
                 "customCount": sum(1 for r in self.lineups if r.get("custom")),
@@ -1296,6 +1380,12 @@ class WinOverlay:
             self.help_open = False
         if cmd in ("status", "ping"):
             return self.status()
+        if getattr(self, "big_open", False) and cmd not in ("status", "ping", "toggle_big", "open_big",
+                                          "close_big", "toggle", "hide", "quit",
+                                          "reload", "open_studio"):
+            # Любое другое действие закрывает крупный кадр и применяется как обычно.
+            self.big_open = False
+            self.big_id = None
         if cmd == "quit":
             return self._quit_command(arg)
         if cmd == "reload":
@@ -1425,6 +1515,25 @@ class WinOverlay:
             if not favs:
                 self.favorites.pop(r["map"], None)
             self._save_favorites()
+        elif cmd in ("toggle_big", "open_big", "close_big"):
+            if cmd == "toggle_big":
+                if self.big_open:
+                    self.big_open = False
+                    self.big_id = None
+                else:
+                    self._open_big()
+                self._validate()
+                self._update_click_through()
+                self.render()
+                return self.status()
+            if cmd == "close_big":
+                self.big_open = False
+                self.big_id = None
+            else:
+                self._open_big()
+            self._update_click_through()
+            self.render()
+            return self.status()
         elif cmd == "toggle_images":
             self.images = not self.images
         elif cmd == "set_images":
@@ -1519,9 +1628,13 @@ class WinOverlay:
             pass
         self._native_show()
         self._last_ex = None
+        # Рисуем сразу, а не через 120 мс: панель не должна «догонять» бинд.
+        try:
+            self.render()
+        except Exception:  # noqa: BLE001
+            _log_error("overlay-error.log", traceback.format_exc())
         self.root.after(50, self._update_click_through)
         self.root.after(60, self._raise_topmost)
-        self.root.after(120, self.render)
         if IS_WIN:
             # Страховка: если окно так и не стало видимым, пробуем ещё раз и
             # пишем в журнал — по нему видно, что бинд сработал, а окно не
@@ -1625,6 +1738,25 @@ class WinOverlay:
         if render:
             self.render()
 
+    def _note_action_latency(self, aid, ms: float) -> None:
+        """Запоминает задержку «нажал клавишу → отрисовано» (для диагностики).
+
+        В status() уходит lastActionMs; если действие заняло больше 300 мс,
+        строка пишется в data/overlay-perf.log — по ней видно, тормозит ли
+        обработка или сам хук.
+        """
+        self._last_action = {"aid": str(aid), "ms": round(float(ms), 1)}
+        if ms <= 300.0:
+            return
+        try:
+            log_path = ncfg.DATA_DIR / "overlay-perf.log"
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            with log_path.open("a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {aid} "
+                        f"{ms:.1f} ms\n")
+        except Exception:  # noqa: BLE001
+            pass
+
     def _do_action(self, aid):
         mapping = {
             "toggle": "toggle", "toggle_help": "toggle_help", "open_studio": "open_studio",
@@ -1632,7 +1764,7 @@ class WinOverlay:
             "prev_type": "prev_type", "prev_page": "prev_page", "next_page": "next_page",
             "next_side": "next_side", "toggle_search": "toggle_search",
             "toggle_fav_only": "toggle_fav_only", "toggle_images": "toggle_images",
-            "toggle_mouse": "toggle_mouse", "reload": "reload",
+            "toggle_big": "toggle_big", "toggle_mouse": "toggle_mouse", "reload": "reload",
         }
         cmd = mapping.get(aid)
         if not cmd:
@@ -1687,15 +1819,57 @@ class WinOverlay:
     def _img_path(self, rid):
         return ncfg.IMG_DIR / f"{rid}.jpg"
 
-    def _get_photo(self, rid, w, h):
-        key = f"{rid}:{w}x{h}"
+    def _photo_files(self, rid):
+        """Файлы превью: два кадра (куда / откуда) или старая склейка 16:9.
+
+        Результат кэшируется: на каждый чип/карточку раньше приходилось по два
+        stat, а на медленном диске (Windows) это заметно. Кэш сбрасывается
+        в _load_data при перечитывании базы.
+        """
+        cache = getattr(self, "_frames_cache", None)
+        if cache is None:
+            cache = self._frames_cache = {}
+        hit = cache.get(rid)
+        if hit is not None:
+            return hit
+        out: list = []
+        frames = ncfg.lineup_frames(rid)
+        if frames:
+            out = [(frames[0], "КУДА"), (frames[1], "ОТКУДА")]
+        else:
+            p = self._img_path(rid)
+            if p.is_file():
+                out = [(p, "")]
+        cache[rid] = out
+        return out
+
+    def _frame_size(self, path):
+        """(ширина, высота) кадра: читается только заголовок JPEG, с кэшем."""
+        cache = getattr(self, "_frame_sizes", None)
+        if cache is None:
+            cache = self._frame_sizes = {}
+        key = str(path)
+        if key in cache:
+            return cache[key]
+        size = None
+        if Image is not None:
+            try:
+                with Image.open(path) as im:
+                    size = im.size
+            except Exception:  # noqa: BLE001
+                size = None
+        cache[key] = size
+        return size
+
+    def _get_photo(self, path, w, h):
+        key = f"{path}:{int(w)}x{int(h)}"
         cache = self._img_cache
         if key in cache:
             cache.move_to_end(key)
             return cache[key]
         if Image is None or ImageTk is None:
             return None
-        p = self._img_path(rid)
+        p = path if hasattr(path, "is_file") else Path(path)
         if not p.is_file():
             return None
         try:
@@ -1757,6 +1931,13 @@ class WinOverlay:
         длинные слова режутся по символам."""
         if not text:
             return 0
+        key = (getattr(font, "name", id(font)), round(float(width), 2), self.dpi, str(text))
+        cache = getattr(self, "_wrap_cache", None)
+        if cache is None:
+            cache = self._wrap_cache = {}
+        hit = cache.get(key)
+        if hit is not None:
+            return hit
         max_px = max(1.0, float(width) * self.dpi)
         total = 0
         for para in str(text).split("\n"):
@@ -1788,7 +1969,11 @@ class WinOverlay:
                     n += 1
                     cur = cur[fit:]
             total += n
-        return max(1, total)
+        total = max(1, total)
+        if len(cache) >= 40000:
+            cache.clear()
+        cache[key] = total
+        return total
 
     def _fit_lines(self, text, font, width, max_lines):
         """Обрезает текст с «…», чтобы он занял не больше max_lines строк
@@ -1821,8 +2006,17 @@ class WinOverlay:
         cw = self.panel_w - 44 - 2 * pad
         thumb_w = min(float(self.cfg["layout"]["thumb_width"]), cw * 0.5)
         thumb_h = thumb_w * 9.0 / 16.0
-        use_img = (self.images and Image is not None and ImageTk is not None
-                   and self._img_path(r["id"]).is_file())
+        files = self._photo_files(r["id"])
+        use_img = bool(self.images and Image is not None and ImageTk is not None and files)
+        frames = []
+        if use_img and len(files) == 2:
+            sizes = [self._frame_size(p) for p, _ in files]
+            if all(sizes):
+                ars = [max(0.05, sw / float(sh or 1)) for sw, sh in sizes]
+                # Пара кадров встаёт в общий бокс без полей: высота общая.
+                thumb_h = thumb_w / sum(ars)
+                frames = [{"path": p, "label": lab, "w": thumb_h * ar}
+                          for (p, lab), ar in zip(files, ars)]
         title = f"{r.get('titleFrom') or ''}  →  {r.get('titleTo') or ''}".strip(" →") or "Раскидка"
         title = self._fit_lines(title, self.f_card_title, cw, 3)
         title_lines = self._wrap_lines(title, self.f_card_title, cw)
@@ -1871,7 +2065,7 @@ class WinOverlay:
         m = {"height": h + 4, "use_img": use_img, "thumb_w": thumb_w, "thumb_h": thumb_h,
              "title": title, "title_h": title_h, "guide": guide_text,
              "console": console, "desc": desc_text, "col_w": col_w, "cw": cw, "pad": pad,
-             "use_mm": use_mm, "mm_size": mm_size}
+             "use_mm": use_mm, "mm_size": mm_size, "frames": frames}
         if cache is not None:
             cache[ckey] = m
         return m
@@ -2189,13 +2383,77 @@ class WinOverlay:
                                  outline=(th["accent"] if hov else th["chip_border"]), width=1)
                 self._text(x + w / 2, y + h / 2, b["label"], self.f_small,
                            th["text"] if not hov else "#fff", anchor="center")
-        self._draw_hover_tip()
+        if getattr(self, "big_open", False):
+            self._draw_big()
+        else:
+            self._draw_hover_tip()
         if abs(self.dpi - 1.0) > 1e-6:
             # Вся вёрстка выше — в логических пикселях (96 dpi); переносим её в
             # физические пиксели окна одним масштабированием.
             c.scale("all", 0, 0, self.dpi, self.dpi)
         if self.search_active:
             self.entry.lift()
+        self._schedule_prewarm()
+
+    def _schedule_prewarm(self, delay: int = 250) -> None:
+        """Досчитать высоты карточек в фоне: тогда переключение карт мгновенное."""
+        if getattr(self, "_prewarm_job", None) is not None:
+            return
+        try:
+            self._prewarm_job = self.root.after(delay, self._prewarm_step)
+        except Exception:  # noqa: BLE001
+            self._prewarm_job = None
+
+    def _prewarm_step(self, budget: float = 0.018) -> None:
+        self._prewarm_job = None
+        if not self.lineups:
+            return
+        sig = (bool(self.images), bool(self.minimap), self.panel_w, self.dpi,
+               round(float(self.scale), 3))
+        if sig != getattr(self, "_prewarm_sig", None) or not hasattr(self, "_prewarm_order"):
+            self._prewarm_sig = sig
+            self._prewarm_i = 0
+            # Сначала карта, которая открыта сейчас, потом остальные.
+            self._prewarm_order = sorted(range(len(self.lineups)),
+                                         key=lambda i: self.lineups[i].get("map") != self.map_slug)
+        order = self._prewarm_order
+        i = self._prewarm_i
+        t0 = time.perf_counter()
+        while i < len(order) and time.perf_counter() - t0 < budget:
+            try:
+                self._card_metrics(self.lineups[order[i]])
+            except Exception:  # noqa: BLE001
+                pass
+            i += 1
+        self._prewarm_i = i
+        if i < len(order):
+            try:
+                self._prewarm_job = self.root.after(15, self._prewarm_step)
+            except Exception:  # noqa: BLE001
+                self._prewarm_job = None
+        else:
+            # Все высоты готовы — заранее декодируем фото следующей страницы.
+            try:
+                self.root.after(80, self._prewarm_images)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _prewarm_images(self) -> None:
+        """Декодировать фото соседних страниц заранее (листание без рывка)."""
+        try:
+            pages = getattr(self, "_pages", None) or []
+        except Exception:  # noqa: BLE001
+            return
+        for idx in (self.page + 1, self.page - 1):
+            if not (0 <= idx < len(pages)):
+                continue
+            for r in pages[idx][:4]:
+                m = r.get("_m") or {}
+                if not m.get("use_img"):
+                    continue
+                for fr in (m.get("frames") or []):
+                    self._get_photo(fr["path"], int(round(fr["w"] * self.dpi)),
+                                    int(round(m["thumb_h"] * self.dpi)))
 
     def _draw_cards(self):
         th = self._theme()
@@ -2261,17 +2519,39 @@ class WinOverlay:
             body_x = cx
             if m["use_img"]:
                 tw, th_h = int(m["thumb_w"]), int(m["thumb_h"])
-                photo = self._get_photo(r["id"], int(round(tw * self.dpi)), int(round(th_h * self.dpi)))
-                if photo is not None:
-                    c.create_image(body_x, cyy, image=photo, anchor="nw")
-                    c.create_rectangle(body_x, cyy, body_x + tw, cyy + th_h, outline=th["panel_border"])
-                else:
-                    c.create_rectangle(body_x, cyy, body_x + tw, cyy + th_h,
-                                       fill=th["console_bg"], outline=th["panel_border"])
-                    self._text(body_x + tw / 2, cyy + th_h / 2, "ФОТО-ПОДСКАЗКА",
-                               self.f_small, th["dim"], anchor="center")
-                    self._text(body_x + tw / 2, cyy + th_h / 2 + 15, "не удалось загрузить фото",
-                               self.f_small, th["dim"], anchor="center")
+                frames = m.get("frames") or []
+                drawn = False
+                if frames:
+                    # Два отдельных кадра: «куда прилетает» и «откуда кидаешь».
+                    fx = body_x
+                    for fr in frames:
+                        fw = int(round(fr["w"]))
+                        photo = self._get_photo(fr["path"], int(round(fw * self.dpi)),
+                                                int(round(th_h * self.dpi)))
+                        if photo is not None:
+                            c.create_image(fx, cyy, image=photo, anchor="nw")
+                            drawn = True
+                        else:
+                            c.create_rectangle(fx, cyy, fx + fw, cyy + th_h,
+                                               fill=th["console_bg"], outline=th["panel_border"])
+                        c.create_rectangle(fx, cyy, fx + fw, cyy + th_h,
+                                           outline=th["panel_border"])
+                        if fr.get("label"):
+                            self._frame_tag(fx + 4, cyy + 4, fr["label"])
+                        fx += fw
+                if not drawn:
+                    photo = self._get_photo(self._img_path(r["id"]),
+                                            int(round(tw * self.dpi)), int(round(th_h * self.dpi)))
+                    if photo is not None:
+                        c.create_image(body_x, cyy, image=photo, anchor="nw")
+                        c.create_rectangle(body_x, cyy, body_x + tw, cyy + th_h, outline=th["panel_border"])
+                    else:
+                        c.create_rectangle(body_x, cyy, body_x + tw, cyy + th_h,
+                                           fill=th["console_bg"], outline=th["panel_border"])
+                        self._text(body_x + tw / 2, cyy + th_h / 2, "ФОТО-ПОДСКАЗКА",
+                                   self.f_small, th["dim"], anchor="center")
+                        self._text(body_x + tw / 2, cyy + th_h / 2 + 15, "не удалось загрузить фото",
+                                   self.f_small, th["dim"], anchor="center")
                 col_x = body_x + tw + 12
                 col_w = m["col_w"]
             else:
@@ -2291,6 +2571,141 @@ class WinOverlay:
                 ty += ch + 5
             if m["desc"]:
                 self._text(col_x, ty, m["desc"], self.f_small, "#c9b1c3", width=col_w)
+
+    def _open_big(self) -> bool:
+        """Открыть крупный кадр: раскидка под курсором, иначе первая с кадрами."""
+        rid = ""
+        hv = str(getattr(self, "hover", "") or "")
+        if hv.startswith("fav:"):
+            rid = hv[4:]
+        if not rid or not (self.images and self._photo_files(rid)):
+            for rec in (getattr(self, "_page_rects", None) or []):
+                r = rec[0]
+                if self.images and self._photo_files(r["id"]):
+                    rid = r["id"]
+                    break
+        if not rid:
+            for rec in (getattr(self, "_page_rects", None) or []):
+                rid = rec[0]["id"]
+                break
+        if not rid:
+            return False
+        self.big_id = rid
+        self.big_open = True
+        return True
+
+    def _close_big(self) -> None:
+        if not self.big_open:
+            return
+        self.big_open = False
+        self.big_id = None
+        self._update_click_through()
+        self.render()
+
+    def _draw_big(self) -> None:
+        """Крупный кадр раскидки: «куда прилетает» и «откуда кидаешь» во весь оверлей."""
+        r = self._by_id.get(self.big_id or "")
+        if r is None:
+            self.big_open = False
+            return
+        th = self._theme()
+        c = self.canvas
+        W, H, PAD = float(self.panel_w), float(self.panel_h), 22.0
+        c.create_rectangle(0, 0, W, H, fill=th["bg"], outline=th["panel_border"], width=1)
+        # ---- заголовок
+        head_w = W - 2 * PAD - 96.0
+        title = f"{r.get('titleFrom') or ''}  →  {r.get('titleTo') or ''}".strip(" →") or "Раскидка"
+        self._text(PAD + 14, 16, self._fit_lines(title, self.f_title, head_w, 2),
+                   self.f_title, th["text"])
+        bits = [TYPE_LABEL.get(r.get("type"), ""), SIDE_RU.get(r.get("side"), ""),
+                next((m["name"] for m in self.maps if m["slug"] == r.get("map")),
+                     str(r.get("map") or ""))]
+        self._text(PAD + 14, 44, " · ".join(b for b in bits if b), self.f_sub, th["muted"])
+        # ---- кнопка закрытия
+        self._big_close_rect = (W - PAD - 30.0, 16.0, 30.0, 26.0)
+        bx, by, bw, bh = self._big_close_rect
+        self._round_rect(bx, by, bw, bh, 7, fill=th["chip_bg"],
+                         outline=th["chip_border"], width=1)
+        self._text(bx + bw / 2, by + bh / 2, "×", self.f_chip, th["text"], anchor="center")
+        # ---- размеры кадров и текста (блок центрируется по высоте панели)
+        files = self._photo_files(r["id"])
+        avail_w = W - 2 * PAD
+        avail_h = max(80.0, (H - PAD - 44.0) - 78.0)
+        lh = self._lh(self.f_small)
+        guide = ncfg.lineup_guide_text(r)
+        console = (r.get("console") or "").strip()
+        if console and not console.startswith("setpos"):
+            console = ""
+        note = ncfg.lineup_note(r)
+        text_room = max(0.0, avail_h - 120.0)
+        guide_txt = ""
+        if guide:
+            guide_txt = self._fit_lines(guide, self.f_small, avail_w,
+                                        max(1, min(4, int(text_room // max(1.0, lh)))))
+        guide_h = (self._wrap_lines(guide_txt, self.f_small, avail_w) * lh + 8) if guide_txt else 0.0
+        cons_h = (self._wrap_lines(console, self.f_mono, avail_w - 16) * self._lh(self.f_mono) + 22
+                  if console else 0.0)
+        note_txt = ""
+        note_h = 0.0
+        if note:
+            note_txt = self._fit_lines("Заметка: " + note, self.f_small, avail_w,
+                                       max(1, min(3, int(text_room // max(1.0, lh)))))
+            note_h = self._wrap_lines(note_txt, self.f_small, avail_w) * lh + 6
+        if len(files) == 2:
+            sizes = [self._frame_size(p) for p, _ in files]
+            ars = [max(0.05, (s[0] / float(s[1] or 1))) if s else 1.0 for s in sizes]
+            fh = min(avail_h, avail_w / sum(ars))
+            fw_total = fh * sum(ars)
+        else:
+            ars = []
+            fh = min(avail_h, avail_w * 9.0 / 16.0)
+            fw_total = avail_w
+        text_h = (12.0 + guide_h + cons_h + note_h) if (guide_h or cons_h or note_h) else 0.0
+        top = 78.0 + max(0.0, (avail_h - (fh + text_h)) / 2.0)
+        # ---- кадры
+        if len(files) == 2:
+            fx = PAD + (avail_w - fw_total) / 2.0
+            for (path, label), ar in zip(files, ars):
+                fw = fh * ar
+                photo = self._get_photo(path, int(round(fw * self.dpi)), int(round(fh * self.dpi)))
+                if photo is not None:
+                    c.create_image(fx, top, image=photo, anchor="nw")
+                else:
+                    c.create_rectangle(fx, top, fx + fw, top + fh,
+                                       fill=th["console_bg"], outline=th["panel_border"])
+                c.create_rectangle(fx, top, fx + fw, top + fh, outline=th["panel_border"])
+                if label:
+                    self._frame_tag(fx + 6, top + 6, label)
+                fx += fw
+        else:
+            fx = PAD + (avail_w - fw_total) / 2.0
+            photo = self._get_photo(self._img_path(r["id"]), int(round(fw_total * self.dpi)),
+                                    int(round(fh * self.dpi)))
+            if photo is not None:
+                c.create_image(fx, top, image=photo, anchor="nw")
+            c.create_rectangle(fx, top, fx + fw_total, top + fh, outline=th["panel_border"])
+        # ---- текст под кадрами
+        ty = top + fh + 12.0
+        if guide_txt:
+            self._text(PAD, ty, guide_txt, self.f_small, "#e7d4e1", width=avail_w)
+            ty += guide_h
+        if console:
+            self._round_rect(PAD, ty, avail_w, cons_h - 8, 6, fill=th["console_bg"],
+                             outline=th["chip_border"], width=1)
+            self._text(PAD + 8, ty + 7, console, self.f_mono, "#ffe6f3", width=avail_w - 16)
+            ty += cons_h
+        if note_txt:
+            self._text(PAD, ty, note_txt, self.f_small, "#c9b1c3", width=avail_w)
+        # ---- подсказка внизу
+        hint = f"ЛКМ — закрыть · {self._kb_short('toggle_big')} — закрыть"
+        self._text(PAD, H - PAD - 14, hint, self.f_small, th["dim"])
+
+    def _frame_tag(self, x, y, text):
+        """Подпись кадра («КУДА» / «ОТКУДА») поверх картинки."""
+        th = self._theme()
+        w = self._ms(self.f_small, text) + 10
+        self._round_rect(x, y, w, 15, 4, fill=th["console_bg"], outline=th["panel_border"], width=1)
+        self._text(x + w / 2, y + 7.5, text, self.f_small, th["muted"], anchor="center")
 
     def _draw_minimap_win(self, r, x, y, size):
         pts = mmap.points(r)
@@ -2369,30 +2784,45 @@ class WinOverlay:
         # переносятся внутри своей ширины и не наезжают друг на друга.
         list_y = top + 26 + sub_lines * self._lh(self.f_small) + 10
         list_bottom = bottom - (86 if compact else 98)
-        ry = list_y
         lh_label = self._lh(self.f_help)
         lh_hint = self._lh(self.f_small)
-        for a in ncfg.ACTIONS:
-            bind = self._kb_short(a["id"])
-            bw = min(self._ms(self.f_chip, bind) + 10, inner * 0.38)
-            tx = PAD + bw + 10
-            tw = max(60, inner - bw - 12)
-            label_lines = max(1, self._wrap_lines(a["label"], self.f_help, tw))
-            hint_lines = 0
-            if not compact and a.get("hint"):
-                hint_lines = self._wrap_lines(a["hint"], self.f_small, tw)
-            row_h = max(20.0, label_lines * lh_label) + 5.0
-            if hint_lines:
-                row_h += hint_lines * lh_hint + 2.0
-            if ry + row_h > list_bottom:
+
+        def build_rows(show_hints):
+            """Строки панели; подсказки отключаются, если 16 действий не влезают."""
+            rows = []
+            ry = list_y
+            for a in ncfg.ACTIONS:
+                bind = self._kb_short(a["id"])
+                bw = min(self._ms(self.f_chip, bind) + 10, inner * 0.38)
+                tx = PAD + bw + 10
+                tw = max(60, inner - bw - 12)
+                label_lines = max(1, self._wrap_lines(a["label"], self.f_help, tw))
+                hint_lines = 0
+                if show_hints and a.get("hint"):
+                    hint_lines = self._wrap_lines(a["hint"], self.f_small, tw)
+                row_h = max(20.0, label_lines * lh_label) + 5.0
+                if hint_lines:
+                    row_h += hint_lines * lh_hint + 2.0
+                rows.append({"a": a, "bind": bind, "bw": bw, "tx": tx, "tw": tw,
+                             "label_lines": label_lines, "hint_lines": hint_lines,
+                             "row_h": row_h, "y": ry})
+                ry += row_h
+            return rows, ry
+
+        rows, end_y = build_rows(not compact)
+        if end_y > list_bottom:
+            rows, end_y = build_rows(False)
+        for row in rows:
+            a, ry = row["a"], row["y"]
+            if ry + row["row_h"] > list_bottom:
                 break
-            self._round_rect(PAD, ry + 2, bw, 18, 5, fill=th["chip_bg"], outline=th["chip_border"])
-            self._text(PAD + 5, ry + 10.5, bind, self.f_small, th["accent"])
-            self._text(tx, ry + 2, a["label"], self.f_help, th["text"], width=tw)
-            if hint_lines:
-                self._text(tx, ry + 2 + label_lines * lh_label + 2,
-                           a["hint"], self.f_small, th["dim"], width=tw)
-            ry += row_h
+            self._round_rect(PAD, ry + 2, row["bw"], 18, 5, fill=th["chip_bg"], outline=th["chip_border"])
+            self._text(PAD + 5, ry + 10.5, row["bind"], self.f_small, th["accent"])
+            self._text(row["tx"], ry + 2, a["label"], self.f_help, th["text"], width=row["tw"])
+            if row["hint_lines"]:
+                self._text(row["tx"], ry + 2 + row["label_lines"] * lh_label + 2,
+                           a["hint"], self.f_small, th["dim"], width=row["tw"])
+        ry = rows[-1]["y"] + rows[-1]["row_h"] if rows else list_y
 
         ly = ry + 4
         self.canvas.create_line(PAD, ly, PAD + inner, ly, fill=th["panel_border"])
@@ -2513,6 +2943,10 @@ class WinOverlay:
         # Клик приходит только когда окно не прозрачно (режим мыши, поиск или
         # курсор над интерактивным элементом — см. _poll_cursor), поэтому
         # отдельная проверка mouse_mode здесь не нужна.
+        if getattr(self, "big_open", False):
+            # Крупный кадр: клик в любом месте панели возвращает карточки.
+            self._close_big()
+            return
         rec = self._hit_at(event.x / self.dpi, event.y / self.dpi)
         if not rec:
             return

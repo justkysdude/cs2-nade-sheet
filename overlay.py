@@ -183,40 +183,77 @@ def search_norm(text: str) -> str:
 
 
 class ImageStore:
-    """LRU-кэш превью-подсказок data/img/<id>.jpg → cairo surface."""
+    """LRU-кэш превью-подсказок (data/img/<id>.jpg или пара <id>_land/_stand) → surface."""
 
     def __init__(self, img_dir: str, max_items: int = 64):
         self.img_dir = img_dir
         self.max_items = max_items
         self._surf: OrderedDict[str, object] = OrderedDict()
         self._missing: set[str] = set()
+        self._files_cache: dict[str, list[str]] = {}
+        self._sizes_cache: dict[str, list[tuple[int, int]]] = {}
 
     def path(self, rid: str) -> str:
         return os.path.join(self.img_dir, f"{rid}.jpg")
 
+    def files(self, rid: str) -> list[str]:
+        """Файлы превью: два кадра (куда/откуда) или старая склейка 16:9."""
+        hit = self._files_cache.get(rid)
+        if hit is not None:
+            return hit
+        frames = ncfg.lineup_frames(rid)
+        if frames:
+            out = [str(p) for p in frames]
+        else:
+            p = self.path(rid)
+            out = [p] if os.path.exists(p) else []
+        self._files_cache[rid] = out
+        return out
+
+    def sizes(self, rid: str) -> list[tuple[int, int]]:
+        hit = self._sizes_cache.get(rid)
+        if hit is not None:
+            return hit
+        out = []
+        for f in self.files(rid):
+            try:
+                info = GdkPixbuf.Pixbuf.get_file_info(f)
+                out.append((int(info[1]), int(info[2])))
+            except Exception:  # noqa: BLE001
+                return []
+        self._sizes_cache[rid] = out
+        return out
+
     def has(self, rid: str) -> bool:
-        return rid not in self._missing and os.path.exists(self.path(rid))
+        return rid not in self._missing and bool(self.files(rid))
 
     def get(self, rid: str, w: float | None = None, h: float | None = None):
         """Surface превью. Если заданы w/h — сразу уменьшает до размера карточки,
-        чтобы не держать в памяти полноразмерные 640×360 копии."""
-        key = rid if w is None or h is None else f"{rid}:{int(w)}x{int(h)}"
+        чтобы не держать в памяти полноразмерные копии."""
+        files = self.files(rid)
+        if not files:
+            return None
+        return self.get_file(files[0], w, h)
+
+    def get_file(self, path: str, w: float | None = None, h: float | None = None):
+        """Surface конкретного файла (кадр раскидки) с LRU-кэшем."""
+        key = path if w is None or h is None else f"{path}:{int(round(w))}x{int(round(h))}"
         if key in self._surf:
             self._surf.move_to_end(key)
             return self._surf[key]
-        if rid in self._missing:
+        if path in self._missing:
             return None
         try:
             if w is not None and h is not None:
                 tw, th = max(1, int(round(w))), max(1, int(round(h)))
                 # new_from_file_at_scale декодирует сразу в нужный размер:
-                # без полноразмерного 640×360 буфера и ручного scale_simple.
-                pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(self.path(rid), tw, th, False)
+                # без полноразмерного буфера и ручного scale_simple.
+                pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, tw, th, False)
             else:
-                pix = GdkPixbuf.Pixbuf.new_from_file(self.path(rid))
+                pix = GdkPixbuf.Pixbuf.new_from_file(path)
             surf = Gdk.cairo_surface_create_from_pixbuf(pix, 0, None)
         except Exception:  # noqa: BLE001
-            self._missing.add(rid)
+            self._missing.add(path)
             return None
         self._surf[key] = surf
         while len(self._surf) > self.max_items:
@@ -254,6 +291,8 @@ class NadeOverlay:
         self._cursor_pointer = None
         self._cursor_default = None
         self.help_open = False
+        self.big_open = False
+        self.big_id = None
         self._quit_armed = False
         self.update_available = ""
         self._title_text = "CS2 · ШПАРГАЛКА ПО РАСКИДКАМ"
@@ -775,8 +814,8 @@ class NadeOverlay:
         return False
 
     def _input_rects(self) -> list:
-        """Input region: кнопки (обычный режим) или вся панель (режим мыши)."""
-        if self.mouse_mode:
+        """Input region: кнопки (обычный режим) или вся панель (режим мыши/крупный кадр)."""
+        if self.mouse_mode or self.big_open:
             return [{"rect": (0.0, 0.0, float(self.panel_w), float(self.panel_h))}]
         return self._hit_rects
 
@@ -972,6 +1011,10 @@ class NadeOverlay:
         if not self.visible or event.button != 1:
             return False
         self.ensure_rebuilt()
+        if self.big_open:
+            # Крупный кадр: клик в любом месте панели возвращает карточки.
+            self.handle_command({"cmd": "close_big"})
+            return True
         it = self._hit_test(self._hit_rects, event.x, event.y)
         if it is None:
             return False
@@ -1100,6 +1143,7 @@ class NadeOverlay:
             "query": self.query,
             "searchActive": self.search_active,
             "helpOpen": self.help_open,
+            "bigOpen": self.big_open, "bigId": self.big_id,
             "panelSide": self.panel_side,
             "version": ncfg.APP_VERSION,
             "customCount": sum(1 for r in self.lineups if r.get("custom")),
@@ -1122,6 +1166,13 @@ class NadeOverlay:
                 "status", "ping", "toggle_help", "open_help", "close_help",
                 "open_studio", "reload", "hide", "toggle", "quit"):
             self.help_open = False
+            self.invalidate()
+        if self.big_open and cmd not in (
+                "status", "ping", "toggle_big", "open_big", "close_big",
+                "hide", "toggle", "quit", "reload", "open_studio"):
+            # Любое другое действие закрывает крупный кадр и работает как обычно.
+            self.big_open = False
+            self.big_id = None
             self.invalidate()
 
         if cmd in ("status", "ping"):
@@ -1294,6 +1345,25 @@ class NadeOverlay:
             if not favs:
                 self.favorites.pop(r["map"], None)
             self._save_favorites()
+        elif cmd in ("toggle_big", "open_big", "close_big"):
+            if cmd == "toggle_big":
+                if self.big_open:
+                    self.big_open = False
+                    self.big_id = None
+                else:
+                    self._open_big()
+            elif cmd == "close_big":
+                self.big_open = False
+                self.big_id = None
+            else:
+                self._open_big()
+            if self.big_open and not self.visible:
+                self.visible = True
+                self.win.show_all()
+                GLib.idle_add(self._after_show)
+            self.invalidate()
+            self.win.queue_draw()
+            return self.status()
         elif cmd == "toggle_images":
             self.images = not self.images
         elif cmd == "set_images":
@@ -1792,6 +1862,17 @@ class NadeOverlay:
         h += 6.0 + th
 
         use_img = self.images and self.imgstore.has(r["id"])
+        frames: list[tuple[str, float]] = []
+        thumb_h = THUMB_H
+        if use_img:
+            files = self.imgstore.files(r["id"])
+            if len(files) == 2:
+                szs = self.imgstore.sizes(r["id"])
+                if len(szs) == 2 and all(sz[1] for sz in szs):
+                    ars = [sz[0] / float(sz[1]) for sz in szs]
+                    # Два кадра рядом: общая высота, ширины по пропорциям.
+                    thumb_h = THUMB_W / sum(ars)
+                    frames = list(zip(files, ars))
         col_w = content_w - THUMB_W - THUMB_GAP if use_img else content_w
 
         # 2D-схема: только если есть радар и координаты броска.
@@ -1833,7 +1914,7 @@ class NadeOverlay:
             if guide_txt:
                 # Не обрезаем инструкцию: карточка может быть выше картинки,
                 # зато все 4 шага остаются читаемыми.
-                g_lay = self._layout_clamped(guide_txt, FONT_DESC, col_w, THUMB_H * 1.8)
+                g_lay = self._layout_clamped(guide_txt, FONT_DESC, col_w, thumb_h * 1.8)
                 if g_lay is not None:
                     _gw, gh2 = self._pixel_size(g_lay)
                     col_items.append({"kind": "guide", "layout": g_lay, "y": yy,
@@ -1849,7 +1930,7 @@ class NadeOverlay:
                                   "h": box_h, "box_h": box_h})
                 yy += box_h + 5.0
             if note:
-                avail = THUMB_H - yy
+                avail = thumb_h - yy
                 if avail > 12.0:
                     d_lay = self._layout_clamped("Заметка: " + note, FONT_DESC, col_w, avail)
                     if d_lay is not None:
@@ -1858,11 +1939,11 @@ class NadeOverlay:
                                           "h": float(dh)})
                         yy += dh
             parts["thumb"] = {
-                "rid": r["id"], "w": THUMB_W, "h": THUMB_H,
-                "community": bool(r.get("community")),
+                "rid": r["id"], "w": THUMB_W, "h": thumb_h,
+                "community": bool(r.get("community")), "frames": frames,
             }
             parts["col"] = {"x": THUMB_W + THUMB_GAP, "w": col_w, "items": col_items}
-            h += 7.0 + max(THUMB_H, yy)
+            h += 7.0 + max(thumb_h, yy)
         else:
             if guide_lay is not None:
                 parts["guide"] = guide_lay
@@ -1924,28 +2005,36 @@ class NadeOverlay:
         # В фоне подгружаем картинки текущей и следующей страницы.
         self._prefetch_token += 1
         token = self._prefetch_token
-        ids = []
+        parts = []
         for pi in (self.page, self.page + 1):
             if 0 <= pi < len(self.pages):
-                ids.extend(p["entry"]["id"] for p in self.pages[pi] if p.get("thumb"))
-        if ids and self.images:
-            GLib.idle_add(self._prefetch_images, token, ids)
+                parts.extend(p for p in self.pages[pi] if p.get("thumb"))
+        if parts and self.images:
+            GLib.idle_add(self._prefetch_images, token, parts)
 
-    def _prefetch_images(self, token: int, ids: list[str]) -> bool:
+    def _prefetch_images(self, token: int, parts: list[dict]) -> bool:
         # Грузим по 2 картинки за проход, чтобы первая отрисовка страницы не
         # подвисала на чтении всех превью текущей и следующей страниц.
         if token != self._prefetch_token or not self.images:
             return False
         done = 0
-        while ids and done < 2:
-            rid = ids.pop(0)
+        while parts and done < 2:
+            part = parts.pop(0)
             if token != self._prefetch_token or not self.images:
                 return False
-            if self.imgstore.has(rid):
-                self.imgstore.get(rid, THUMB_W, THUMB_H)
-                done += 1
-        if ids:
-            GLib.idle_add(self._prefetch_images, token, ids)
+            thumb = part.get("thumb") or {}
+            rid = thumb.get("rid") or part["entry"]["id"]
+            if not self.imgstore.has(rid):
+                continue
+            frames = thumb.get("frames") or []
+            if frames:
+                for path, ar in frames:
+                    self.imgstore.get_file(path, thumb["h"] * ar, thumb["h"])
+            else:
+                self.imgstore.get(rid, thumb.get("w", THUMB_W), thumb.get("h", THUMB_H))
+            done += 1
+        if parts:
+            GLib.idle_add(self._prefetch_images, token, parts)
         elif self.visible:
             self.win.queue_draw()
         return False
@@ -1969,6 +2058,10 @@ class NadeOverlay:
         cr.set_source_rgba(0, 0, 0, 0)
         cr.paint()
         cr.set_operator(cairo.OPERATOR_OVER)
+        if self.big_open:
+            # Крупный кадр рисуется вместо всей панели (чипы, карточки, подвал).
+            self._draw_big(cr)
+            return
 
         w, h = float(self.panel_w), float(self.panel_h)
         rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 16.0)
@@ -2251,6 +2344,112 @@ class NadeOverlay:
         tw, th = self._pixel_size(lay)
         self._draw_layout(cr, lay, x + (w - tw) / 2.0, y + (h - th) / 2.0, tcolor)
 
+    def _open_big(self) -> bool:
+        """Крупный кадр: первая раскидка страницы, у которой есть пара кадров."""
+        parts = self.pages[self.page] if self.pages and self.page < len(self.pages) else []
+        for part in parts:
+            rid = part["entry"]["id"]
+            if self.imgstore.files(rid):
+                self.big_id = rid
+                self.big_open = True
+                return True
+        return False
+
+    def _draw_big(self, cr) -> None:
+        """Крупный кадр раскидки: «куда прилетает» и «откуда кидаешь» во весь оверлей."""
+        r = self._by_id.get(self.big_id or "")
+        if r is None:
+            self.big_open = False
+            return
+        w_panel, h_panel = float(self.panel_w), float(self.panel_h)
+        x0 = float(PAD_X)
+        inner = float(self.inner_w)
+        rounded_rect(cr, 0.5, 0.5, w_panel - 1.0, h_panel - 1.0, 16.0)
+        set_color(cr, BG, self.opacity)
+        cr.fill_preserve()
+        set_color(cr, PANEL_BORDER, 0.9)
+        cr.set_line_width(1.0)
+        cr.stroke()
+        # заголовок
+        title = f"{(r.get('titleFrom') or '').strip()}  →  {(r.get('titleTo') or '').strip()}"
+        title = title.strip(" →") or "Раскидка"
+        t_lay = self._layout_clamped(title, FONT_TITLE, inner - 90.0, 56.0) or self._layout(title, FONT_TITLE)
+        self._draw_layout(cr, t_lay, x0 + 14.0, 14.0, TEXT)
+        bits = [TYPE_LABEL.get(r.get("type"), ""), SIDE_LABEL.get(r.get("side"), ""),
+                next((m["name"] for m in self.maps if m["slug"] == r.get("map")),
+                     str(r.get("map") or ""))]
+        sub_lay = self._layout(" · ".join(b for b in bits if b), FONT_SUB)
+        self._draw_layout(cr, sub_lay, x0 + 14.0, 46.0, MUTED)
+        # кадры
+        files = self.imgstore.files(r["id"])
+        szs = self.imgstore.sizes(r["id"])
+        top = 80.0
+        bottom = h_panel - 56.0
+        if len(files) == 2 and len(szs) == 2 and all(sz[1] for sz in szs):
+            ars = [sz[0] / float(sz[1]) for sz in szs]
+            fh = min(bottom - top, inner / sum(ars))
+            fx = x0 + (inner - fh * sum(ars)) / 2.0
+            for path, ar, label in zip(files, ars, ("КУДА", "ОТКУДА")):
+                fw = fh * ar
+                surf = self.imgstore.get_file(path, fw, fh)
+                rounded_rect(cr, fx, top, fw, fh, 8.0)
+                cr.save()
+                cr.clip()
+                if surf is not None:
+                    cr.translate(fx, top)
+                    cr.scale(fw / float(surf.get_width() or 1), fh / float(surf.get_height() or 1))
+                    cr.set_source_surface(surf, 0.0, 0.0)
+                    cr.get_source().set_filter(cairo.FILTER_GOOD)
+                    cr.paint()
+                cr.restore()
+                rounded_rect(cr, fx + 0.5, top + 0.5, fw - 1.0, fh - 1.0, 8.0)
+                set_color(cr, PANEL_BORDER, 0.85)
+                cr.set_line_width(1.0)
+                cr.stroke()
+                self._draw_tag(cr, label, fx + 6.0, top + 6.0)
+                fx += fw
+            # текст под кадрами: куда кидать и setpos
+            ty = top + fh + 14.0
+            guide = ncfg.lineup_guide_text(r)
+            if guide and ty < bottom:
+                g_lay = self._layout_clamped(guide, FONT_DESC, inner,
+                                             max(20.0, bottom - ty - 40.0))
+                if g_lay is not None:
+                    _gw, gh = self._pixel_size(g_lay)
+                    self._draw_layout(cr, g_lay, x0, ty, "#e7d4e1")
+                    ty += gh + 10.0
+            console = (r.get("console") or "").strip()
+            if console and not console.startswith("setpos"):
+                console = ""
+            if console and ty + 30.0 < bottom:
+                c_lay = self._layout_clamped(console, FONT_CONSOLE, inner - 16.0,
+                                             max(20.0, bottom - ty - 10.0))
+                if c_lay is not None:
+                    _cw, chh = self._pixel_size(c_lay)
+                    rounded_rect(cr, x0, ty, inner, chh + 12.0, 6.0)
+                    set_color(cr, CONSOLE_BG, 0.95)
+                    cr.fill_preserve()
+                    set_color(cr, CHIP_BORDER, 0.9)
+                    cr.set_line_width(1.0)
+                    cr.stroke()
+                    self._draw_layout(cr, c_lay, x0 + 8.0, ty + 6.0, "#ffe6f3")
+        else:
+            surf = self.imgstore.get(r["id"], inner, inner * 9.0 / 16.0)
+            if surf is not None:
+                fh = inner * 9.0 / 16.0
+                cr.save()
+                rounded_rect(cr, x0, top, inner, fh, 8.0)
+                cr.clip()
+                cr.translate(x0, top)
+                cr.scale(inner / float(surf.get_width() or 1), fh / float(surf.get_height() or 1))
+                cr.set_source_surface(surf, 0.0, 0.0)
+                cr.get_source().set_filter(cairo.FILTER_GOOD)
+                cr.paint()
+                cr.restore()
+        # подсказка
+        hint = self._layout(f"{self._kb('toggle_big')} — закрыть крупный кадр", FONT_SUB)
+        self._draw_layout(cr, hint, x0, h_panel - 34.0, DIM)
+
     def _draw_help_panel(self, cr) -> None:
         """Панель «?»: все горячие клавиши и подсказки по управлению."""
         chrome = self.chrome
@@ -2284,45 +2483,71 @@ class NadeOverlay:
             })
 
         # Одна колонка: подписи и подсказки получают всю ширину и не наезжают
-        # на соседнюю колонку при переносе строк.
+        # на соседнюю колонку при переносе строк. Если все 16 действий с
+        # подсказками не влезают (узкий/низкий экран), сначала ужимаются
+        # шрифты и отступы, и только потом убираются подсказки — последние
+        # бинды никогда не обрезаются.
         bind_font = "JetBrainsMono Nerd Font Bold 8.6"
-        label_font = "Noto Sans 8.6" if compact else "Noto Sans Bold 9.2"
-        hint_font = "Noto Sans 7.9"
         list_y = top + 26.0 + sub_h + 10.0
         list_bottom = bottom - (86.0 if compact else 98.0)
-        ry = list_y
-        for a in ncfg.ACTIONS:
-            bind_txt = self._kb(a["id"])
-            blay = self._layout(bind_txt, bind_font)
-            bw, _bh = self._pixel_size(blay)
-            chip_w = min(bw + 10.0, inner * 0.38)
-            tx = x0 + chip_w + 10.0
-            tw_avail = max(60.0, inner - chip_w - 12.0)
-            llay = self._layout(a["label"], label_font, width=tw_avail)
-            _lw, lh = self._pixel_size(llay)
-            hlay = None
-            hh = 0.0
-            if not compact and a.get("hint"):
-                hlay = self._layout(a["hint"], hint_font, width=tw_avail)
-                _hw, hh = self._pixel_size(hlay)
-            row_h = max(20.0, lh + (hh + 2.0 if hlay is not None else 0.0)) + 5.0
-            if ry + row_h > list_bottom:
+
+        def build_rows(show_hints: bool, label_font: str, hint_font: str,
+                       gap: float) -> tuple[list[dict], float]:
+            rows: list[dict] = []
+            ry = list_y
+            for a in ncfg.ACTIONS:
+                bind_txt = self._kb(a["id"])
+                blay = self._layout(bind_txt, bind_font)
+                bw, _bh = self._pixel_size(blay)
+                chip_w = min(bw + 10.0, inner * 0.38)
+                tx = x0 + chip_w + 10.0
+                tw_avail = max(60.0, inner - chip_w - 12.0)
+                llay = self._layout(a["label"], label_font, width=tw_avail)
+                _lw, lh = self._pixel_size(llay)
+                hlay = None
+                hh = 0.0
+                if show_hints and a.get("hint"):
+                    hlay = self._layout(a["hint"], hint_font, width=tw_avail)
+                    _hw, hh = self._pixel_size(hlay)
+                row_h = max(20.0, lh + (hh + 2.0 if hlay is not None else 0.0)) + gap
+                rows.append({"blay": blay, "chip_w": chip_w, "tx": tx, "llay": llay,
+                             "lh": lh, "hlay": hlay, "row_h": row_h})
+                ry += row_h
+            return rows, ry
+
+        variants = [
+            (not compact, "Noto Sans 8.6" if compact else "Noto Sans Bold 9.2", "Noto Sans 7.9", 5.0),
+            (True, "Noto Sans 9.0", "Noto Sans 7.6", 3.0),
+            (True, "Noto Sans 8.6", "Noto Sans 7.4", 2.0),
+            (False, "Noto Sans 8.6", "Noto Sans 7.4", 2.0),
+        ]
+        # Небольшой запас: у cairo строка с выносными элементами чуть выше
+        # расчётной, иначе последняя подсказка наезжает на разделитель.
+        limit = list_bottom - 40.0
+        rows, end_y = build_rows(*variants[0])
+        for variant in variants[1:]:
+            if end_y <= limit:
                 break
-            rounded_rect(cr, x0, ry + 2.0, chip_w, 18.0, 5.0)
+            rows, end_y = build_rows(*variant)
+        ry = list_y
+        for row in rows:
+            if ry + row["row_h"] > list_bottom:
+                break
+            rounded_rect(cr, x0, ry + 2.0, row["chip_w"], 18.0, 5.0)
             set_color(cr, CHIP_BG, 0.95)
             cr.fill_preserve()
             set_color(cr, CHIP_BORDER, 0.8)
             cr.set_line_width(1.0)
             cr.stroke()
             cr.save()
-            cr.rectangle(x0 + 2.0, ry + 2.0, chip_w - 4.0, 18.0)
+            cr.rectangle(x0 + 2.0, ry + 2.0, row["chip_w"] - 4.0, 18.0)
             cr.clip()
-            self._draw_layout(cr, blay, x0 + 5.0, ry + 4.0, ACCENT)
+            self._draw_layout(cr, row["blay"], x0 + 5.0, ry + 4.0, ACCENT)
             cr.restore()
-            self._draw_layout(cr, llay, tx, ry + 2.0, TEXT)
-            if hlay is not None:
-                self._draw_layout(cr, hlay, tx, ry + 2.0 + lh + 2.0, DIM)
-            ry += row_h
+            self._draw_layout(cr, row["llay"], row["tx"], ry + 2.0, TEXT)
+            if row["hlay"] is not None:
+                self._draw_layout(cr, row["hlay"], row["tx"], ry + 2.0 + row["lh"] + 2.0, DIM)
+            ry += row["row_h"]
 
         # нижний блок: мышь/кнопки
         ly = ry + 4.0
@@ -2560,6 +2785,34 @@ class NadeOverlay:
 
     def _draw_thumb(self, cr, thumb: dict, x: float, y: float) -> None:
         w, h = thumb["w"], thumb["h"]
+        frames = thumb.get("frames") or []
+        if frames:
+            fx = x
+            for path, ar in frames:
+                fw = h * ar
+                surf = self.imgstore.get_file(path, fw, h)
+                rounded_rect(cr, fx, y, fw, h, 7.0)
+                cr.save()
+                cr.clip()
+                if surf is not None:
+                    sw, sh = float(surf.get_width()), float(surf.get_height())
+                    cr.translate(fx, y)
+                    cr.scale(fw / sw, h / sh)
+                    cr.set_source_surface(surf, 0.0, 0.0)
+                    cr.get_source().set_filter(cairo.FILTER_GOOD)
+                    cr.paint()
+                else:
+                    set_color(cr, CONSOLE_BG, 0.92)
+                    cr.paint()
+                cr.restore()
+                rounded_rect(cr, fx + 0.5, y + 0.5, fw - 1.0, h - 1.0, 7.0)
+                set_color(cr, PANEL_BORDER, 0.85)
+                cr.set_line_width(1.0)
+                cr.stroke()
+                fx += fw
+            self._draw_tag(cr, "КУДА", x + 5.0, y + 5.0)
+            self._draw_tag(cr, "ОТКУДА", fx - frames[-1][1] * h + 5.0, y + 5.0)
+            return
         surf = self.imgstore.get(thumb["rid"], w, h)
         rounded_rect(cr, x, y, w, h, 7.0)
         cr.save()

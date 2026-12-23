@@ -131,6 +131,36 @@ try:
     st = req({"cmd": "set_mouse", "arg": "off"})
     check("mouse off", st.get("mouseMode") is False)
     st = req({"cmd": "toggle_favorite", "arg": st.get("favIds", [None])[0] if st.get("favIds") else "nope"})
+    # ---- два кадра раскидки и крупный просмотр
+    lineups = json.loads((data / "lineups.json").read_text(encoding="utf-8"))["lineups"]
+    off = next((r for r in lineups
+                if not r.get("community")
+                and (REPO / "data" / "img" / f"{r['id']}_land.jpg").is_file()
+                and (REPO / "data" / "img" / f"{r['id']}_stand.jpg").is_file()), None)
+    check("в базе есть раскидка с двумя кадрами", off is not None)
+    if off:
+        for suf in ("_land.jpg", "_stand.jpg"):
+            shutil.copy(REPO / "data" / "img" / f"{off['id']}{suf}",
+                        data / "img" / f"{off['id']}{suf}")
+        st = req({"cmd": "set_map", "arg": off["map"]})
+        check("set_map для кадров", st.get("map") == off["map"], str(st)[:200])
+        req({"cmd": "set_favorite", "arg": off["id"], "value": "on"})
+        st = req({"cmd": "set_fav_only", "arg": "on"})
+        check("только избранные: одна карточка", st.get("total") == 1, str(st)[:200])
+        st = req({"cmd": "toggle_big"})
+        check("toggle_big открывает крупный кадр",
+              st.get("bigOpen") is True and st.get("bigId") == off["id"], str(st)[:300])
+        time.sleep(0.4)
+        st = req({"cmd": "next_page"})
+        check("другое действие закрывает крупный кадр", st.get("bigOpen") is False, str(st)[:200])
+        req({"cmd": "toggle_big"})
+        st = req({"cmd": "toggle_big"})
+        check("повторный toggle_big закрывает", st.get("bigOpen") is False, str(st)[:200])
+        st = req({"cmd": "open_big"})
+        check("open_big открывает", st.get("bigOpen") is True, str(st)[:200])
+        st = req({"cmd": "close_big"})
+        check("close_big закрывает", st.get("bigOpen") is False, str(st)[:200])
+        req({"cmd": "set_fav_only", "arg": "off"})
     st = req({"cmd": "status"})
     check("status still ok", st.get("ok") is True and st.get("panelSide") in ("left", "right")
           and "gsi" not in st, str(st)[:300])

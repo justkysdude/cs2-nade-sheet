@@ -80,6 +80,10 @@ ACTIONS = [
     {"id": "toggle_images", "group": "Оформление и сервис", "label": "Фото-подсказки вкл / выкл",
      "default": "Super+F9", "cmd": "toggle-images",
      "hint": "Текстовый компактный режим без картинок"},
+    {"id": "toggle_big", "group": "Оформление и сервис",
+     "label": "Крупный кадр: куда прилетает и откуда кидаешь",
+     "default": "Super+Grave", "cmd": "toggle-big",
+     "hint": "Разворачивает оба кадра раскидки на весь оверлей (повтор — закрыть)"},
     {"id": "toggle_mouse", "group": "Оформление и сервис", "label": "Режим мыши вкл / выкл",
      "default": "Super+F10", "cmd": "toggle-mouse",
      "hint": "Вкл — вся панель ловит мышь и колесо; выкл — только кнопки"},
@@ -1381,6 +1385,20 @@ def import_custom_image(src: str, rid: str, crop_16_9: bool = False) -> str:
 
 def custom_image_path(rid: str) -> Path:
     return IMG_DIR / f"{rid}.jpg"
+
+
+def lineup_frames(rid: str) -> tuple[Path, Path] | None:
+    """Два кадра-подсказки раскидки: (куда прилетает, откуда кидаешь).
+
+    Есть только у официальных раскидок csnades (файлы делает
+    tools/fetch_images.py --frames). Для остальных возвращается None —
+    тогда оверлей показывает старую склейку data/img/<id>.jpg.
+    """
+    land = IMG_DIR / f"{rid}_land.jpg"
+    stand = IMG_DIR / f"{rid}_stand.jpg"
+    if land.is_file() and stand.is_file():
+        return land, stand
+    return None
 
 
 # -------------------------------------------------------- overlay IPC/helper
