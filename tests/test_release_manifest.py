@@ -52,7 +52,8 @@ r = subprocess.run([
     "--platforms", "linux-x86_64,windows-x86_64",
     "--linux-zip", str(linux_zip), "--windows-exe-zip", str(exe_zip),
     "--private-key", str(key_file), "--out-dir", str(out),
-], capture_output=True, text=True)
+], capture_output=True, text=True, encoding="utf-8", errors="replace",
+    env={**os.environ, "PYTHONIOENCODING": "utf-8"})
 check("make_release exits 0", r.returncode == 0, (r.returncode, r.stdout[-800:], r.stderr[-800:]))
 man = json.loads((out / "update-manifest.json").read_text(encoding="utf-8")) if r.returncode == 0 else {}
 plats = man.get("platforms", {})
@@ -82,7 +83,8 @@ r = subprocess.run([
     sys.executable, str(REPO / "tools" / "make_release.py"),
     "--version", "2.7.0", "--platforms", "linux-x86_64", "--no-images",
     "--out-dir", str(out2),
-], capture_output=True, text=True)
+], capture_output=True, text=True, encoding="utf-8", errors="replace",
+    env={**os.environ, "PYTHONIOENCODING": "utf-8"})
 check("linux source archive builds", r.returncode == 0, (r.returncode, r.stderr[-500:]))
 names = []
 modes = {}
