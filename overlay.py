@@ -50,6 +50,8 @@ STATE_PATH = os.path.join(RUNTIME_DIR, "cs2-nade-sheet.state.json")
 
 MARGIN = 16
 PANEL_WIDTH = 720
+# 0 — авто (по высоте монитора); иначе высота панели в px.
+PANEL_H_CFG = 0
 PAD_X = 22
 CARD_GAP = 10
 CARD_PAD_X = 16
@@ -252,6 +254,7 @@ class ImageStore:
         self.img_dir = img_dir
         self.max_items = max_items
         self._surf: OrderedDict[str, object] = OrderedDict()
+        self._full: OrderedDict[str, object] = OrderedDict()
         self._missing: set[str] = set()
         self._files_cache: dict[str, list[str]] = {}
         self._sizes_cache: dict[str, list[tuple[int, int]]] = {}
@@ -361,6 +364,29 @@ class ImageStore:
             self._surf.popitem(last=False)
         return surf
 
+    def get_full(self, path: str):
+        """Полный кадр для лупы «куда целиться»: маленький отдельный кэш.
+
+        Карточка декодирует кадр уже под свой размер, но лупа показывает
+        маленькую область крупно — из уменьшенной копии она была бы мыльной.
+        Кадры-подсказки небольшие (317×540), поэтому полный буфер дешёвый.
+        """
+        if path in self._full:
+            self._full.move_to_end(path)
+            return self._full[path]
+        if path in self._missing:
+            return None
+        try:
+            pix = GdkPixbuf.Pixbuf.new_from_file(path)
+            surf = Gdk.cairo_surface_create_from_pixbuf(pix, 0, None)
+        except Exception:  # noqa: BLE001
+            self._missing.add(path)
+            return None
+        self._full[path] = surf
+        while len(self._full) > 8:
+            self._full.popitem(last=False)
+        return surf
+
 
 class NadeOverlay:
     def __init__(self, hidden: bool = False, monitor_index: int | None = None,
@@ -370,6 +396,15 @@ class NadeOverlay:
         self.visible = not hidden
         self.images = True
         self.minimap = True
+        # «Видео: выкл» — скрыть community-карточки, где есть только кадр из
+        # видео (без «откуда / целиться / куда прилетит»).
+        self.hide_video = False
+        # «Только карточки»: без шапки (карта/тип/сторона/поиск) и подвала —
+        # на экране остаются сами подсказки. Сохраняется в config.json.
+        self.focus_mode = False
+        # Угол «тянуть размер»: None — не тянем.
+        self._resize: dict | None = None
+        self._resize_click_ts = 0.0
         self.mouse_mode = False
         self.fav_only = False
         self.search_active = False
@@ -438,8 +473,8 @@ class NadeOverlay:
         want_w = PANEL_WIDTH
         if THUMB_W > 460.0:
             want_w = max(want_w, int(THUMB_W) + 76)
-        self.panel_w = min(want_w, max(520, geom.width - 2 * MARGIN))
-        self.panel_h = max(480, geom.height - 2 * MARGIN)
+        self.panel_w = min(want_w, max(420, geom.width - 2 * MARGIN))
+        self.panel_h = self._fit_panel_h(PANEL_H_CFG, geom)
         self.inner_w = self.panel_w - 2 * PAD_X
         log(f"monitor={monitor.get_model() or '?'} geom={geom.width}x{geom.height} "
             f"panel={self.panel_w}x{self.panel_h} side={self.panel_side}")
@@ -452,7 +487,7 @@ class NadeOverlay:
         """Переносит тему/раскладку/тексты из config.json в глобальные параметры рендера."""
         global ACCENT, BG, PANEL_BORDER, TEXT, MUTED, DIM, CARD_BG, CARD_BORDER
         global CONSOLE_BG, CONSOLE_BORDER, CHIP_BG, CHIP_BORDER, WARN
-        global MARGIN, PANEL_WIDTH, CARD_GAP, THUMB_W, THUMB_H, THUMB_H_CFG
+        global MARGIN, PANEL_WIDTH, PANEL_H_CFG, CARD_GAP, THUMB_W, THUMB_H, THUMB_H_CFG
         cfg = self.cfg
         th = cfg["theme"]
         ACCENT = th["accent"]
@@ -471,6 +506,7 @@ class NadeOverlay:
         lay = cfg["layout"]
         MARGIN = int(lay["margin"])
         PANEL_WIDTH = int(lay["panel_width"])
+        PANEL_H_CFG = int(lay.get("panel_height") or 0)
         CARD_GAP = int(lay["card_gap"])
         THUMB_W = float(lay["thumb_width"])
         THUMB_H = THUMB_W * 9.0 / 16.0
@@ -478,6 +514,8 @@ class NadeOverlay:
         self.font_scale = float(lay["font_scale"])
         self.opacity = float(lay["opacity"])
         self.minimap = bool(lay.get("show_minimap", True))
+        self.hide_video = bool(lay.get("hide_video_cards", False))
+        self.focus_mode = bool(lay.get("focus_mode", False))
         self.panel_side = "left" if lay.get("side") == "left" else "right"
         self._title_text = cfg["texts"]["title"]
         self._custom_footer = cfg["texts"]["footer_hint"]
@@ -512,11 +550,58 @@ class NadeOverlay:
         want_w = PANEL_WIDTH
         if THUMB_W > 460.0:
             want_w = max(want_w, int(THUMB_W) + 76)
-        self.panel_w = min(want_w, max(520, geom.width - 2 * MARGIN))
-        self.panel_h = max(480, geom.height - 2 * MARGIN)
+        self.panel_w = min(want_w, max(420, geom.width - 2 * MARGIN))
+        self.panel_h = self._fit_panel_h(PANEL_H_CFG, geom)
         self.inner_w = self.panel_w - 2 * PAD_X
         self._place_panel(self._current_panel_pos())
         self.win.set_size_request(self.panel_w, self.panel_h)
+
+    def _parse_size_arg(self, arg):
+        """«800x900» → (800, 900); мусор → (None, None)."""
+        try:
+            a, b = str(arg).lower().replace("х", "x").split("x", 1)
+            return int(float(a)), int(float(b))
+        except (TypeError, ValueError):
+            return None, None
+
+    def _set_panel_size(self, w: int, h: int) -> None:
+        """Задать размер панели вручную (как перетаскиванием угла)."""
+        global PANEL_WIDTH, PANEL_H_CFG
+        geom = getattr(self, "_monitor_geom", None)
+        max_w = max(420, (geom.width if geom is not None else 1920) - 2 * MARGIN)
+        max_h = max(280, (geom.height if geom is not None else 1080) - 2 * MARGIN)
+        w = max(420, min(int(w), max_w))
+        # h = 0 — «авто»: высота на весь монитор (как ползунок «Высота панели»).
+        h_cfg = max(0, min(int(h), max_h))
+        self.panel_w = w
+        self.panel_h = self._fit_panel_h(h_cfg, geom) if geom is not None else (h_cfg or max_h)
+        h = h_cfg
+        self.inner_w = w - 2 * PAD_X
+        self._resize = None
+        self._persist_layout(panel_width=w, panel_height=h)
+        self.cfg.setdefault("layout", {})["panel_width"] = w
+        self.cfg["layout"]["panel_height"] = h
+        PANEL_WIDTH, PANEL_H_CFG = w, h
+        self.chrome = None
+        self.invalidate()
+        self.ensure_rebuilt()
+        if geom is not None:
+            self._place_panel(self._current_panel_pos())
+        if getattr(self, "win", None) is not None:
+            self.win.set_size_request(self.panel_w, self.panel_h)
+            self.win.queue_draw()
+        log(f"panel set to {w}x{h}")
+
+    def _fit_panel_h(self, want, geom) -> int:
+        """Высота панели: 0 — авто (весь монитор с отступами), иначе по ползунку."""
+        max_h = max(280, geom.height - 2 * MARGIN)
+        try:
+            want = int(want or 0)
+        except (TypeError, ValueError):
+            want = 0
+        if want <= 0:
+            return max_h
+        return max(280, min(want, max_h))
 
     def _current_panel_pos(self) -> tuple[int, int]:
         """Где панель сейчас: из конфига (её перетащили) или у края с отступом."""
@@ -742,12 +827,15 @@ class NadeOverlay:
             self.images = bool(st["images"])
         if "minimap" in st:
             self.minimap = bool(st["minimap"])
+        if "hide_video" in st:
+            self.hide_video = bool(st["hide_video"])
 
     def _save_state(self) -> None:
         try:
             with open(STATE_PATH, "w", encoding="utf-8") as f:
                 json.dump({"map": self.map_slug, "type": self.gtype, "side": self.side,
-                           "images": self.images, "minimap": self.minimap}, f)
+                           "images": self.images, "minimap": self.minimap,
+                           "hide_video": self.hide_video}, f)
         except Exception:  # noqa: BLE001
             pass
 
@@ -790,6 +878,8 @@ class NadeOverlay:
             if self.side != "all" and r["side"] not in (self.side, "any"):
                 continue
             if self.fav_only and r["id"] not in favs:
+                continue
+            if self.hide_video and ncfg.lineup_is_video_preview(r):
                 continue
             if tokens:
                 blob = self._search_cache.get(r["id"], "")
@@ -972,7 +1062,8 @@ class NadeOverlay:
 
     def _input_rects(self) -> list:
         """Input region: кнопки (обычный режим) или вся панель (режим мыши/крупный кадр)."""
-        if self.mouse_mode or self.big_open or self._drag is not None:
+        if self.mouse_mode or self.big_open or self._drag is not None \
+                or self._resize is not None:
             return [{"rect": (0.0, 0.0, float(self.panel_w), float(self.panel_h))}]
         return self._hit_rects
 
@@ -1029,6 +1120,8 @@ class NadeOverlay:
             self.win.queue_draw()
 
     def _on_motion(self, _widget, event) -> bool:
+        if self._resize is not None:
+            return self._resize_motion(event)
         if self._drag is not None:
             return self._drag_motion(event)
         if self.visible:
@@ -1084,6 +1177,8 @@ class NadeOverlay:
         return True
 
     def _on_button_release(self, _widget, event) -> bool:
+        if self._resize is not None:
+            return self._resize_end()
         d = self._drag
         if d is None:
             return False
@@ -1105,6 +1200,117 @@ class NadeOverlay:
             self.cfg = ncfg.save_config(cfg)
         except Exception as e:  # noqa: BLE001
             log(f"save panel pos error: {e!r}")
+
+    # ----------------------------------------------------- размер и фокус
+    def _persist_layout(self, **kw) -> None:
+        """Сохраняет часть раскладки (размер панели, фокус) в config.json."""
+        try:
+            cfg = ncfg.load_config()
+            lay = dict(cfg.get("layout") or {})
+            lay.update(kw)
+            cfg["layout"] = lay
+            self.cfg = ncfg.save_config(cfg)
+        except Exception as e:  # noqa: BLE001
+            log(f"save layout error: {e!r}")
+
+    def _set_focus(self, on: bool) -> dict:
+        """«Только карточки»: спрятать шапку и подвал, оставить подсказки."""
+        on = bool(on)
+        if on == self.focus_mode:
+            return self.status()
+        self.focus_mode = on
+        if on and self.help_open:
+            # В «только карточки» панели «?» нет — закрываем её.
+            self.help_open = False
+        self._persist_layout(focus_mode=on)
+        self.chrome = None
+        self._hit_rects = []
+        self.invalidate()
+        self.ensure_rebuilt()
+        if self.visible:
+            self._set_input_region(self._input_rects(), commit=True)
+            self.win.queue_draw()
+        if not on:
+            # Возвращаем мышь кнопкам панели.
+            self._rebuild_hit_rects()
+            if self.visible:
+                self._set_input_region(self._input_rects(), commit=True)
+        log(f"focus_mode={on}")
+        return self.status()
+
+    def _resize_press(self, event) -> None:
+        """ЛКМ по кнопке-углу «⤡»: тянем размер (наискосок). Двойной — сброс."""
+        import time as _time
+        now = _time.monotonic()
+        if now - self._resize_click_ts < 0.45:
+            # Двойной клик — вернуть размер по умолчанию (ширина 720, высота авто).
+            self._resize_click_ts = 0.0
+            global PANEL_WIDTH, PANEL_H_CFG
+            self._persist_layout(panel_width=720, panel_height=0)
+            self.cfg.setdefault("layout", {})["panel_width"] = 720
+            self.cfg["layout"]["panel_height"] = 0
+            PANEL_WIDTH, PANEL_H_CFG = 720, 0
+            self._apply_panel_geometry()
+            self.chrome = None
+            self.invalidate()
+            self.ensure_rebuilt()
+            if self.visible:
+                self.win.queue_draw()
+            return
+        self._resize_click_ts = now
+        px, py = self._current_panel_pos()
+        self._resize = {"px": float(event.x_root), "py": float(event.y_root),
+                        "w": float(self.panel_w), "h": float(self.panel_h),
+                        "pos": (int(px), int(py))}
+        if self.monitor is not None:
+            self._set_input_region(
+                [{"rect": (0.0, 0.0, float(self.panel_w), float(self.panel_h))}],
+                commit=True)
+        self._set_hover(None)
+        try:
+            display = self.win.get_display() or Gdk.Display.get_default()
+            if display is not None:
+                gw = self.win.get_window()
+                if gw is not None:
+                    gw.set_cursor(Gdk.Cursor.new_from_name(display, "nwse-resize"))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _resize_motion(self, event) -> bool:
+        d = self._resize
+        if not d:
+            return False
+        geom = getattr(self, "_monitor_geom", None)
+        if geom is None:
+            return False
+        w = d["w"] + (float(event.x_root) - d["px"])
+        h = d["h"] + (float(event.y_root) - d["py"])
+        w = max(420.0, min(w, max(420.0, geom.width - 2.0 * MARGIN)))
+        h = max(280.0, min(h, max(280.0, geom.height - 2.0 * MARGIN)))
+        self.panel_w = int(round(w))
+        self.panel_h = int(round(h))
+        self.inner_w = self.panel_w - 2 * PAD_X
+        self._place_panel(self._current_panel_pos())
+        self.win.set_size_request(self.panel_w, self.panel_h)
+        self.chrome = None
+        self.invalidate()
+        self.ensure_rebuilt()
+        self.win.queue_draw()
+        return True
+
+    def _resize_end(self) -> bool:
+        if self._resize is None:
+            return False
+        global PANEL_WIDTH, PANEL_H_CFG
+        self._resize = None
+        self._set_cursor(False)
+        self._persist_layout(panel_width=int(self.panel_w), panel_height=int(self.panel_h))
+        self.cfg.setdefault("layout", {})["panel_width"] = int(self.panel_w)
+        self.cfg["layout"]["panel_height"] = int(self.panel_h)
+        PANEL_WIDTH, PANEL_H_CFG = int(self.panel_w), int(self.panel_h)
+        self._set_input_region(self._input_rects(), commit=True)
+        log(f"panel resized to {self.panel_w}x{self.panel_h}")
+        return True
 
     # ----------------------------------------------------- search / keyboard
     def _set_search_active(self, active: bool) -> None:
@@ -1251,6 +1457,9 @@ class NadeOverlay:
             return False
         if it.get("cmd") == "move_panel":
             self._move_press(event)
+            return True
+        if it.get("cmd") == "resize_panel":
+            self._resize_press(event)
             return True
         cmd, arg = str(it["cmd"]), it.get("arg")
         log(f"click {cmd}({arg}) at {event.x:.0f},{event.y:.0f}")
@@ -1413,6 +1622,10 @@ class NadeOverlay:
             "withSetpos": self.with_setpos,
             "images": self.images,
             "minimap": self.minimap,
+            "hideVideo": self.hide_video,
+            "focusMode": self.focus_mode,
+            "panelWidth": self.panel_w,
+            "panelHeight": self.panel_h,
             "mouseMode": self.mouse_mode,
             "favOnly": self.fav_only,
             "favCount": len(self._favs_for_map()),
@@ -1468,6 +1681,7 @@ class NadeOverlay:
         if cmd == "reload":
             old_show = self.cfg["layout"].get("show_images")
             old_mm = self.cfg["layout"].get("show_minimap")
+            old_vid = self.cfg["layout"].get("hide_video_cards")
             mmap.reset_cache()
             self._radar_cache.clear()
             self._reload_config()
@@ -1475,6 +1689,11 @@ class NadeOverlay:
                 self.images = bool(self.cfg["layout"].get("show_images", True))
             if self.cfg["layout"].get("show_minimap") != old_mm:
                 self.minimap = bool(self.cfg["layout"].get("show_minimap", True))
+            if self.cfg["layout"].get("hide_video_cards") != old_vid:
+                self.hide_video = bool(self.cfg["layout"].get("hide_video_cards", False))
+            self._apply_panel_geometry()
+            if self.visible:
+                self.invalidate()
             self._load_data()
             self._load_favorites()
             self._validate_favorites()
@@ -1665,6 +1884,36 @@ class NadeOverlay:
                 self.images = False
             else:
                 return {"ok": False, "error": "set_images expects on|off"}
+        elif cmd == "toggle_focus":
+            self._set_focus(not self.focus_mode)
+        elif cmd == "set_focus":
+            val = str(arg or "").strip().lower()
+            if val in ("on", "1", "true", "yes", "вкл"):
+                self._set_focus(True)
+            elif val in ("off", "0", "false", "no", "выкл"):
+                self._set_focus(False)
+            else:
+                return {"ok": False, "error": "set_focus expects on|off"}
+        elif cmd == "resize_panel":
+            # Без аргумента это кнопка-угол (размер меняется перетаскиванием),
+            # с аргументом «800x900» — задать размер точно (Студия, скрипты).
+            if arg in (None, ""):
+                return {"ok": True}
+            w, h = self._parse_size_arg(arg)
+            if w is None:
+                return {"ok": False, "error": "resize_panel expects WxH"}
+            self._set_panel_size(w, h)
+        elif cmd == "toggle_video":
+            self.hide_video = not self.hide_video
+        elif cmd == "set_video":
+            # on — показывать карточки с превью видео, off — только «откуда/куда».
+            val = str(arg or "").strip().lower()
+            if val in ("on", "1", "true", "yes", "вкл"):
+                self.hide_video = False
+            elif val in ("off", "0", "false", "no", "выкл"):
+                self.hide_video = True
+            else:
+                return {"ok": False, "error": "set_video expects on|off"}
         elif cmd == "toggle_minimap":
             self.minimap = not self.minimap
         elif cmd == "set_minimap":
@@ -1851,6 +2100,7 @@ class NadeOverlay:
             ("prev_page", None, "‹ Стр."),
             ("next_page", None, "Стр. ›"),
             ("toggle_images", None, "Фото: вкл" if self.images else "Фото: выкл"),
+            ("toggle_video", None, "Видео: выкл" if self.hide_video else "Видео: вкл"),
             ("toggle_mouse", None, "Мышь: вкл" if self.mouse_mode else "Мышь: выкл"),
             ("reload", None, "Обновить"),
             ("hide", None, "Скрыть"),
@@ -1863,6 +2113,11 @@ class NadeOverlay:
             "toggle_images": ("Фото-подсказки: вкл" if self.images else "Фото-подсказки: выкл",
                               "ЛКМ — скрыть/показать фото «куда падает / откуда кидать» · "
                               + self._kb("toggle_images")),
+            "toggle_video": ("Карточки с превью видео: скрыты" if self.hide_video
+                             else "Карточки с превью видео: видны",
+                             "ЛКМ — оставить только раскидки с кадрами «откуда → целиться → "
+                             "куда прилетит», без community-стоп-кадров · "
+                             + self._kb("toggle_video")),
             "toggle_mouse": ("Режим мыши: вкл" if self.mouse_mode else "Режим мыши: выкл",
                              f"ЛКМ или {self._kb('toggle_mouse')} — переключить: вкл — вся панель "
                              "ловит мышь и колесо, выкл — клики вне кнопок проходят в игру"),
@@ -1871,13 +2126,34 @@ class NadeOverlay:
             "hide": ("Скрыть панель",
                      f"ЛКМ — спрятать оверлей · {self._kb('toggle')} — показать/скрыть"),
         }
+        # На узкой панели полные подписи не помещаются — подвал переходит на
+        # короткие («Фото», «Видео», «⇄») и совсем короткие («Ф», «В»).
+        compact_specs = [("prev_page", None, "‹"), ("next_page", None, "›"),
+                         ("toggle_images", None, "Фото" if self.images else "Фото ✕"),
+                         ("toggle_video", None, "Видео" if not self.hide_video else "Видео ✕"),
+                         ("toggle_mouse", None, "Мышь" if self.mouse_mode else "Мышь ✕"),
+                         ("reload", None, "⇄"), ("hide", None, "Скрыть")]
+        tiny_specs = [("prev_page", None, "‹"), ("next_page", None, "›"),
+                      ("toggle_images", None, "Ф" if self.images else "ф"),
+                      ("toggle_video", None, "В" if not self.hide_video else "в"),
+                      ("toggle_mouse", None, "М" if self.mouse_mode else "м"),
+                      ("reload", None, "⇄"), ("hide", None, "×")]
+
+        def _lays(specs):
+            out = []
+            for fcmd, farg, flabel in specs:
+                flay = self._layout(flabel, FONT_FOOTER_BTN)
+                ftw, _fth = self._pixel_size(flay)
+                out.append((fcmd, farg, flabel, flay, ftw + 18.0))
+            return out
+
         fbtn_lays = []
-        for fcmd, farg, flabel in fbtn_specs:
-            flay = self._layout(flabel, FONT_FOOTER_BTN)
-            ftw, _fth = self._pixel_size(flay)
-            fbtn_lays.append((fcmd, farg, flabel, flay, ftw + 18.0))
-        total_btn_w = sum(x[4] for x in fbtn_lays) + fbtn_gap * (len(fbtn_lays) - 1)
-        fx = x0 + inner - total_btn_w
+        for specs in (fbtn_specs, compact_specs, tiny_specs):
+            fbtn_lays = _lays(specs)
+            total_btn_w = sum(x[4] for x in fbtn_lays) + fbtn_gap * (len(fbtn_lays) - 1)
+            if total_btn_w <= inner - 8.0:
+                break
+        fx = x0 + max(0.0, inner - total_btn_w)
         footer_buttons = []
         for fcmd, farg, flabel, flay, fbw in fbtn_lays:
             ftitle, fhint = fbtn_tips.get(fcmd, (flabel, ""))
@@ -1958,7 +2234,47 @@ class NadeOverlay:
             "help_close": help_close,
             "help_studio": help_studio,
             "help_quit": help_quit,
+            "focus_btn": {
+                "key": "focus_btn",
+                "rect": (x0 + inner - 87.0, 14.5, 25.0, 22.0),
+            },
+            "resize_btn": {
+                "key": "resize_btn",
+                "rect": self._resize_btn_rect(),
+            },
         }
+        if self.focus_mode:
+            self._apply_focus_chrome()
+
+    def _resize_btn_rect(self) -> tuple[float, float, float, float]:
+        """Кнопка-угол «⤡»: тянется мышью, меняя ширину и высоту панели."""
+        inner = float(self.inner_w)
+        if self._resize is not None and self.focus_mode:
+            # В «только карточки» шапки нет — угол переезжает в низ панели.
+            return (PAD_X + inner - 34.0, self.panel_h - 30.0, 28.0, 24.0)
+        return (PAD_X + inner - 118.0, 14.5, 25.0, 22.0)
+
+    def _apply_focus_chrome(self) -> None:
+        """«Только карточки»: убираем шапку/подвал из раскладки и попаданий."""
+        ch = self.chrome
+        if ch is None:
+            return
+        x0 = float(PAD_X)
+        inner = float(self.inner_w)
+        for key in ("map_chips", "type_chips", "side_chips"):
+            ch[key] = []
+        ch["fav_filter_chip"] = None
+        ch["search_rect"] = None
+        ch["search_clear"] = None
+        ch["footer_buttons"] = []
+        ch["help_btn"] = None
+        ch["move_btn"] = {"key": "move_btn",
+                          "rect": (x0 + inner - 56.0, 9.0, 25.0, 22.0)}
+        ch["focus_btn"] = {"key": "focus_btn",
+                           "rect": (x0 + inner - 25.0, 9.0, 25.0, 22.0)}
+        ch["resize_btn"] = {"key": "resize_btn", "rect": self._resize_btn_rect()}
+        ch["cards_top"] = 40.0
+        ch["cards_bottom"] = self.panel_h - 10.0
 
     def _rebuild_hit_rects(self) -> None:
         """Прямоугольники кликабельных элементов + подсказки (tooltips)."""
@@ -2016,6 +2332,25 @@ class NadeOverlay:
                 "tip_title": "Поиск по словам",
                 "tip_hint": f"ЛКМ или {self._kb('toggle_search')} — ввести слова "
                             "(название, место, описание, тип); Enter/Esc — вернуться в игру",
+            })
+        fb = ch.get("focus_btn")
+        if fb is not None:
+            items.append({
+                "key": "focus_btn", "rect": fb["rect"], "cmd": "toggle_focus", "arg": None,
+                "tip_title": ("Вернуть шапку и подвал" if self.focus_mode
+                              else "Только карточки: скрыть шапку и подвал"),
+                "tip_hint": ("ЛКМ — карта, тип, сторона, поиск и кнопки вернутся · "
+                             if self.focus_mode else
+                             "ЛКМ — останутся только подсказки; вернуть — эта же кнопка · ")
+                            + self._kb("toggle_focus"),
+            })
+        rb = ch.get("resize_btn")
+        if rb is not None:
+            items.append({
+                "key": "resize_btn", "rect": rb["rect"], "cmd": "resize_panel", "arg": None,
+                "tip_title": "Размер панели",
+                "tip_hint": "ЛКМ и тяни — больше/меньше, уже/шире, наискосок · "
+                            "двойной клик — вернуть 720 px и высоту экрана",
             })
         mb = ch.get("move_btn")
         if mb is not None:
@@ -2144,23 +2479,33 @@ class NadeOverlay:
         parts["side_pill"] = {"layout": side_lay, "w": sw + 16.0, "h": 21.0,
                               "bg": sc, "border": sc, "text": sc}
 
-        if r.get("community"):
-            badge_lay = self._layout("COMMUNITY · БЕЗ SETPOS · НЕ ПРОВЕРЕНО В ИГРЕ",
-                                     FONT_BADGE)
-            bw, _ = self._pixel_size(badge_lay)
-            parts["badge"] = {"layout": badge_lay, "w": bw + 16.0, "h": 21.0,
-                              "bg": WARN, "border": WARN, "text": WARN}
-        elif r.get("custom"):
-            badge_lay = self._layout(
-                "СВОЯ РАСКИДКА" + ("" if r.get("hasSetpos") else " · БЕЗ SETPOS"),
-                FONT_BADGE)
-            bw, _ = self._pixel_size(badge_lay)
-            parts["badge"] = {"layout": badge_lay, "w": bw + 16.0, "h": 21.0,
-                              "bg": ACCENT, "border": ACCENT, "text": ACCENT}
-
         idx_lay = self._layout(f"#{idx}", FONT_MONO_SMALL)
         iw, ih = self._pixel_size(idx_lay)
         parts["index"] = {"layout": idx_lay, "w": iw, "h": ih}
+        # Бейдж не должен наезжать на «↗» и «☆» справа: берём самый длинный
+        # вариант, который влезает (узкая панель — только «COMMUNITY»).
+        badge_max = (content_w - parts["type_pill"]["w"] - parts["side_pill"]["w"]
+                     - 12.0 - 78.0)
+        if r.get("community"):
+            variants = ("COMMUNITY · БЕЗ SETPOS · НЕ ПРОВЕРЕНО В ИГРЕ",
+                        "COMMUNITY · БЕЗ SETPOS", "COMMUNITY")
+            color = WARN
+        elif r.get("custom"):
+            variants = ("СВОЯ РАСКИДКА" + ("" if r.get("hasSetpos") else " · БЕЗ SETPOS"),
+                        "СВОЯ")
+            color = ACCENT
+        else:
+            variants = ()
+            color = ACCENT
+        for txt in variants:
+            badge_lay = self._layout(txt, FONT_BADGE)
+            bw, _ = self._pixel_size(badge_lay)
+            if bw + 16.0 <= badge_max or txt == variants[-1]:
+                parts["badge"] = {"layout": badge_lay, "w": bw + 16.0, "h": 21.0,
+                                  "bg": color, "border": color, "text": color}
+                break
+        if parts["badge"] is not None and parts["badge"]["w"] > badge_max + 40.0:
+            parts["badge"] = None
 
         # Заголовок "Откуда → Куда"
         src = (r.get("titleFrom") or "").strip().rstrip(".")
@@ -2192,6 +2537,10 @@ class NadeOverlay:
             if len(files) == 2:
                 szs = self.imgstore.sizes(r["id"])
                 if len(szs) == 2 and all(sz[1] for sz in szs):
+                    # Слева «откуда кидать» (с прицелом и лупой «куда целиться»),
+                    # справа «куда прилетит» — как шаги 1 → 2 → 3.
+                    files = [files[1], files[0]]
+                    szs = [szs[1], szs[0]]
                     ars = [sz[0] / float(sz[1]) for sz in szs]
                     if THUMB_H_CFG <= 0:
                         # Авто: общая высота по ширине и пропорциям двух кадров.
@@ -2199,8 +2548,8 @@ class NadeOverlay:
                     # При заданной высоте кадры делят ширину по пропорциям,
                     # а не растягиваются: фото не «плющится».
                     frames = list(zip(files, ars))
+                    parts["aim"] = True
         col_w = content_w if (not use_img or stack) else content_w - thumb_w - THUMB_GAP
-
         # 2D-схема: только если есть радар и координаты броска.
         use_mm = bool(self.minimap and mmap.has_minimap(r))
         mm_size = 0.0
@@ -2269,6 +2618,7 @@ class NadeOverlay:
             parts["thumb"] = {
                 "rid": r["id"], "w": thumb_w, "h": thumb_h,
                 "community": bool(r.get("community")), "frames": frames,
+                "aim": bool(parts.pop("aim", False)),
             }
             parts["col"] = {"x": 0.0 if stack else thumb_w + THUMB_GAP,
                             "w": col_w, "items": col_items}
@@ -2302,12 +2652,14 @@ class NadeOverlay:
                 avail = self.chrome["cards_bottom"] - self.chrome["cards_top"]
             body = thumb_h if stack else max(thumb_h, yy)
             fixed = h - body
-            if avail > 60.0 and h > avail:
-                new_body = max(90.0, avail - fixed)
-                new_h = new_body if stack else max(yy, min(thumb_h, new_body))
-                if new_h < thumb_h:
+            if avail > 60.0 and h > avail and avail - fixed >= 60.0:
+                # Сравниваем с телом карточки, а не с фото: иначе при широкой
+                # панели карточка оставалась выше страницы и подвал обрезал её.
+                new_body = avail - fixed
+                new_h = new_body if stack else min(thumb_h, new_body)
+                if new_h < thumb_h - 0.5:
                     dy = new_h - thumb_h
-                    thumb_w = thumb_w * (new_h / thumb_h)
+                    thumb_w = max(80.0, thumb_w * (new_h / thumb_h))
                     thumb_h = new_h
                     parts["thumb"]["w"] = thumb_w
                     parts["thumb"]["h"] = thumb_h
@@ -2459,24 +2811,137 @@ class NadeOverlay:
         x0 = float(PAD_X)
         inner = float(self.inner_w)
 
+        npages = len(self.pages)
+        if self.focus_mode:
+            # «Только карточки»: вместо шапки — лишь кнопки «вернуть панель»
+            # и «двигать», внизу справа — угол размера.
+            self._draw_focus_button(cr)
+            self._draw_move_button(cr)
+            self._draw_resize_button(cr)
+        else:
+            self._draw_header(cr, chrome, x0, inner, npages)
+
+        # ---- карточки
+        if self.help_open:
+            self._draw_help_panel(cr)
+            page_parts = []
+        else:
+            page_parts = self.pages[self.page] if npages and self.page < npages else []
+        if self._place_page_cards():
+            # Страница сменилась — обновляем области нажатий (звёздочка, «крупно»).
+            self._rebuild_hit_rects()
+        y = chrome["cards_top"]
+        for part in page_parts:
+            # y из раскладки страницы, а не накопленный: крупная карточка
+            # центрируется, и кнопки должны стоять на ней же.
+            y = part.get("card_y", y)
+            self._draw_card(cr, part, x0, y, inner)
+            y += part["height"] + CARD_GAP
+        if not page_parts and not self.help_open:
+            if self._query_tokens() and self.fav_only:
+                msg = "Среди избранных ничего не найдено"
+                hint_txt = (f"{self._kb('toggle_search')} — изменить запрос · "
+                            f"★ — выключить фильтр избранного")
+            elif self._query_tokens():
+                q_show = self.query.strip()
+                if len(q_show) > 28:
+                    q_show = q_show[:27] + "…"
+                msg = f"Ничего не найдено по «{q_show}»"
+                hint_txt = (f"{self._kb('toggle_search')} — изменить запрос · "
+                            f"× — очистить поиск")
+            elif self.fav_only:
+                msg = "На этой карте пока нет избранных"
+                hint_txt = "Нажми ☆ на карточке, чтобы добавить раскидку в избранное"
+            else:
+                msg = "Для выбранных фильтров раскидок нет"
+                hint_txt = (f"Смени тип ({self._kb('next_type')}) "
+                            f"или сторону ({self._kb('next_side')})")
+            empty = self._layout(msg, "Noto Sans Bold 12")
+            ew, eh = self._pixel_size(empty)
+            self._draw_layout(cr, empty, x0 + (inner - ew) / 2.0,
+                              chrome["cards_top"] + 80.0, MUTED)
+            hint = self._layout(hint_txt, FONT_SUB)
+            hw, hh = self._pixel_size(hint)
+            self._draw_layout(cr, hint, x0 + (inner - hw) / 2.0,
+                              chrome["cards_top"] + 80.0 + eh + 10.0, DIM)
+
+        # ---- подвал: подсказка слева, кнопки управления мышью справа
+        if self.focus_mode:
+            # «Только карточки»: подвала нет — сразу подсказки по кнопкам.
+            self._draw_tooltip(cr)
+            self._set_input_region(self._input_rects(), commit=False)
+            return True
+        if self.search_active:
+            hint = "Enter — ок · Esc — выйти"
+        elif self.query:
+            hint = f"× — очистить · {self._kb_short('toggle_search')} — изменить"
+        elif self.update_available:
+            hint = (f"Есть обновление {self.update_available} — "
+                    f"{self._kb_short('open_studio')}: Студия → Обновления")
+        elif self._custom_footer:
+            hint = self._custom_footer
+        elif self.mouse_mode:
+            hint = (f"Мышь вкл: колесо — стр. · "
+                    f"{self._kb_short('toggle_mouse')} — выкл")
+        else:
+            hint = (f"ЛКМ — кнопки · {self._kb_short('toggle_mouse')} мышь · "
+                    f"{self._kb_short('toggle_search')} поиск")
+        fbtns = chrome.get("footer_buttons") or []
+        hlay = self._layout(hint, FONT_FOOTER)
+        _hw, hh = self._pixel_size(hlay)
+        if fbtns:
+            avail_hint_w = max(60.0, fbtns[0]["rect"][0] - x0 - 10.0)
+            if _hw > avail_hint_w:
+                clamped = self._layout_clamped(hint, FONT_FOOTER, avail_hint_w, 20.0)
+                if clamped is not None:
+                    hlay = clamped
+                    _hw, hh = self._pixel_size(hlay)
+            fy = fbtns[0]["rect"][1]
+            fbh = fbtns[0]["rect"][3]
+            # Совсем узкая панель: вместо обрывка «ЛКМ —» подсказку не рисуем.
+            if avail_hint_w >= 90.0:
+                cr.save()
+                cr.rectangle(x0, fy, avail_hint_w, fbh)
+                cr.clip()
+                self._draw_layout(cr, hlay, x0, fy + (fbh - hh) / 2.0, DIM)
+                cr.restore()
+            for b in fbtns:
+                self._draw_footer_button(cr, b)
+        else:
+            self._draw_layout(cr, hlay, x0, h - 27.0, DIM)
+        # Всплывающая подсказка по наведённой кнопке/чипу.
+        self._draw_tooltip(cr)
+        # Input region: только кнопки (или вся панель в режиме мыши);
+        # попадает в тот же коммит wl_surface, что и кадр.
+        self._set_input_region(self._input_rects(), commit=False)
+        return True
+
+    def _draw_header(self, cr, chrome: dict, x0: float, inner: float,
+                     npages: int) -> None:
+        """Шапка: заголовок, поиск, строки карт/типов/сторон и счётчик."""
         # ---- заголовок
         rounded_rect(cr, x0, 18.0, 4.0, 42.0, 2.0)
         set_color(cr, ACCENT, 1.0)
         cr.fill()
-        npages = len(self.pages)
         pg_txt = f"{self.page + 1} / {npages}" if npages else "0 / 0"
         pg_lay = self._layout(pg_txt, FONT_PAGE)
         pw, _ph = self._pixel_size(pg_lay)
-        # Заголовок обрезаем до счётчика страниц, иначе на узкой панели он
-        # наезжает на «1 / 100» и кнопки шапки.
-        title_txt = self._elide_text(self._title_text, FONT_TITLE,
-                                     max(60.0, inner - pw - 65.0 - 14.0 - 8.0))
+        # Кнопки шапки живут в полосе [inner-118 … inner]. Счётчик страниц и
+        # заголовок обрезаем по её левому краю, иначе на узкой панели «1 / 14»
+        # наезжает на «▣», а название — на счётчик.
+        btn_left = max(0.0, inner - 118.0)
+        pg_x = btn_left - 10.0 - pw
+        title_max = max(40.0, pg_x - 14.0 - 8.0)
+        title_txt = self._elide_text(self._title_text, FONT_TITLE, title_max)
         title = self._layout(title_txt, FONT_TITLE)
         self._draw_layout(cr, title, x0 + 14.0, 17.0, TEXT)
+        if pg_x > 60.0:
+            self._draw_layout(cr, pg_lay, x0 + pg_x, 18.0, ACCENT)
         self._draw_layout(cr, chrome["sub_layout"], x0 + 14.0, 45.0, MUTED)
-        self._draw_layout(cr, pg_lay, x0 + inner - pw - 65.0, 18.0, ACCENT)
         self._draw_move_button(cr)
         self._draw_help_button(cr)
+        self._draw_focus_button(cr)
+        self._draw_resize_button(cr)
         self._draw_search_box(cr)
 
         # разделитель 1
@@ -2526,94 +2991,6 @@ class NadeOverlay:
 
         # разделитель 2
         self._hline(cr, x0, x0 + inner, chrome["divider2"], PANEL_BORDER, 0.55)
-
-        # ---- карточки
-        if self.help_open:
-            self._draw_help_panel(cr)
-            page_parts = []
-        else:
-            page_parts = self.pages[self.page] if npages and self.page < npages else []
-        if self._place_page_cards():
-            # Страница сменилась — обновляем области нажатий (звёздочка, «крупно»).
-            self._rebuild_hit_rects()
-        y = chrome["cards_top"]
-        for part in page_parts:
-            # y из раскладки страницы, а не накопленный: крупная карточка
-            # центрируется, и кнопки должны стоять на ней же.
-            y = part.get("card_y", y)
-            self._draw_card(cr, part, x0, y, inner)
-            y += part["height"] + CARD_GAP
-        if not page_parts and not self.help_open:
-            if self._query_tokens() and self.fav_only:
-                msg = "Среди избранных ничего не найдено"
-                hint_txt = (f"{self._kb('toggle_search')} — изменить запрос · "
-                            f"★ — выключить фильтр избранного")
-            elif self._query_tokens():
-                q_show = self.query.strip()
-                if len(q_show) > 28:
-                    q_show = q_show[:27] + "…"
-                msg = f"Ничего не найдено по «{q_show}»"
-                hint_txt = (f"{self._kb('toggle_search')} — изменить запрос · "
-                            f"× — очистить поиск")
-            elif self.fav_only:
-                msg = "На этой карте пока нет избранных"
-                hint_txt = "Нажми ☆ на карточке, чтобы добавить раскидку в избранное"
-            else:
-                msg = "Для выбранных фильтров раскидок нет"
-                hint_txt = (f"Смени тип ({self._kb('next_type')}) "
-                            f"или сторону ({self._kb('next_side')})")
-            empty = self._layout(msg, "Noto Sans Bold 12")
-            ew, eh = self._pixel_size(empty)
-            self._draw_layout(cr, empty, x0 + (inner - ew) / 2.0,
-                              chrome["cards_top"] + 80.0, MUTED)
-            hint = self._layout(hint_txt, FONT_SUB)
-            hw, hh = self._pixel_size(hint)
-            self._draw_layout(cr, hint, x0 + (inner - hw) / 2.0,
-                              chrome["cards_top"] + 80.0 + eh + 10.0, DIM)
-
-        # ---- подвал: подсказка слева, кнопки управления мышью справа
-        if self.search_active:
-            hint = "Enter — ок · Esc — выйти"
-        elif self.query:
-            hint = f"× — очистить · {self._kb_short('toggle_search')} — изменить"
-        elif self.update_available:
-            hint = (f"Есть обновление {self.update_available} — "
-                    f"{self._kb_short('open_studio')}: Студия → Обновления")
-        elif self._custom_footer:
-            hint = self._custom_footer
-        elif self.mouse_mode:
-            hint = (f"Мышь вкл: колесо — стр. · "
-                    f"{self._kb_short('toggle_mouse')} — выкл")
-        else:
-            hint = (f"ЛКМ — кнопки · {self._kb_short('toggle_mouse')} мышь · "
-                    f"{self._kb_short('toggle_search')} поиск")
-        fbtns = chrome.get("footer_buttons") or []
-        hlay = self._layout(hint, FONT_FOOTER)
-        _hw, hh = self._pixel_size(hlay)
-        if fbtns:
-            avail_hint_w = max(60.0, fbtns[0]["rect"][0] - x0 - 10.0)
-            if _hw > avail_hint_w:
-                clamped = self._layout_clamped(hint, FONT_FOOTER, avail_hint_w, 20.0)
-                if clamped is not None:
-                    hlay = clamped
-                    _hw, hh = self._pixel_size(hlay)
-            fy = fbtns[0]["rect"][1]
-            fbh = fbtns[0]["rect"][3]
-            cr.save()
-            cr.rectangle(x0, fy, avail_hint_w, fbh)
-            cr.clip()
-            self._draw_layout(cr, hlay, x0, fy + (fbh - hh) / 2.0, DIM)
-            cr.restore()
-            for b in fbtns:
-                self._draw_footer_button(cr, b)
-        else:
-            self._draw_layout(cr, hlay, x0, h - 27.0, DIM)
-        # Всплывающая подсказка по наведённой кнопке/чипу.
-        self._draw_tooltip(cr)
-        # Input region: только кнопки (или вся панель в режиме мыши);
-        # попадает в тот же коммит wl_surface, что и кадр.
-        self._set_input_region(self._input_rects(), commit=False)
-        return True
 
     def _hline(self, cr, x1: float, x2: float, y: float, color: str, alpha: float) -> None:
         set_color(cr, color, alpha)
@@ -2745,6 +3122,65 @@ class NadeOverlay:
         tw, th = self._pixel_size(lay)
         self._draw_layout(cr, lay, x + (w - tw) / 2.0, y + (h - th) / 2.0, tcolor)
 
+    def _draw_focus_button(self, cr) -> None:
+        """«▣»: спрятать шапку и подвал (остаются только карточки)."""
+        fb = self.chrome.get("focus_btn") if self.chrome else None
+        if fb is None:
+            return
+        x, y, w, h = fb["rect"]
+        hovered = self._hover_key == "focus_btn"
+        active = self.focus_mode
+        rounded_rect(cr, x, y, w, h, h / 2.0)
+        if active:
+            set_color(cr, ACCENT, 1.0)
+            cr.fill()
+            tcolor = "#1c111a"
+        else:
+            set_color(cr, "#3a2838" if hovered else CHIP_BG, 0.98)
+            cr.fill_preserve()
+            set_color(cr, ACCENT if hovered else CHIP_BORDER, 0.95 if hovered else 0.8)
+            cr.set_line_width(1.1)
+            cr.stroke()
+            tcolor = TEXT if hovered else ACCENT
+        # иконка: рамка с «фото» внутри
+        ix, iy = x + w / 2.0, y + h / 2.0
+        set_color(cr, tcolor, 0.95)
+        cr.set_line_width(1.3)
+        cr.rectangle(ix - 5.5, iy - 4.0, 11.0, 8.0)
+        cr.stroke()
+        cr.move_to(ix - 4.0, iy + 3.0)
+        cr.line_to(ix - 1.0, iy - 0.5)
+        cr.line_to(ix + 1.5, iy + 3.0)
+        cr.stroke()
+
+    def _draw_resize_button(self, cr) -> None:
+        """«⤡»: угол, за который панель тянется по размеру (наискосок)."""
+        rb = self.chrome.get("resize_btn") if self.chrome else None
+        if rb is None:
+            return
+        x, y, w, h = rb["rect"]
+        hovered = self._hover_key == "resize_btn"
+        dragging = self._resize is not None
+        rounded_rect(cr, x, y, w, h, 5.0 if self._resize is not None else h / 2.0)
+        if dragging:
+            set_color(cr, ACCENT, 1.0)
+            cr.fill()
+            fg = "#1c111a"
+        else:
+            set_color(cr, "#3a2838" if hovered else CHIP_BG, 0.98)
+            cr.fill_preserve()
+            set_color(cr, ACCENT if hovered else CHIP_BORDER, 0.95 if hovered else 0.8)
+            cr.set_line_width(1.1)
+            cr.stroke()
+            fg = TEXT if hovered else ACCENT
+        # три диагональные линии — «тянуть наискосок»
+        set_color(cr, fg, 0.95)
+        cr.set_line_width(1.4)
+        for k in (0.0, 4.0, 8.0):
+            cr.move_to(x + w - 7.0 - 2.0 + k * 0.55, y + h - 7.0 - k)
+            cr.line_to(x + w - 7.0 + k, y + h - 7.0 - k * 0.55)
+        cr.stroke()
+
     def _draw_move_button(self, cr) -> None:
         mb = self.chrome.get("move_btn") if self.chrome else None
         if mb is None:
@@ -2848,12 +3284,16 @@ class NadeOverlay:
         top = base_top
         bottom = h_panel - 56.0
         if len(files) == 2 and len(szs) == 2 and all(sz[1] for sz in szs):
+            # «Откуда кидать» слева (с лупой «куда целиться»), «куда прилетит» справа.
+            files = [files[1], files[0]]
+            szs = [szs[1], szs[0]]
             ars = [sz[0] / float(sz[1]) for sz in szs]
             fh = min(bottom - top, inner / sum(ars))
             # Блок (кадры + подписи под ними) по центру свободного места.
             top = base_top + max(0.0, (bottom - base_top - (fh + 96.0)) / 2.0)
             fx = x0 + (inner - fh * sum(ars)) / 2.0
-            for path, ar, label in zip(files, ars, ("КУДА", "ОТКУДА")):
+            for i, (path, ar, label) in enumerate(zip(
+                    files, ars, (ncfg.FRAME_LABEL_FROM, ncfg.FRAME_LABEL_TO))):
                 fw = fh * ar
                 surf = self.imgstore.get_file(path, fw, fh)
                 rounded_rect(cr, fx, top, fw, fh, 8.0)
@@ -2871,6 +3311,8 @@ class NadeOverlay:
                 cr.set_line_width(1.0)
                 cr.stroke()
                 self._draw_tag(cr, label, fx + 6.0, top + 6.0)
+                if i == 0:
+                    self._draw_aim_zoom(cr, path, fx, top, fw, fh)
                 fx += fw
             # текст под кадрами: куда кидать и setpos
             ty = top + fh + 14.0
@@ -2911,6 +3353,8 @@ class NadeOverlay:
                 cr.get_source().set_filter(cairo.FILTER_GOOD)
                 cr.paint()
                 cr.restore()
+                if r.get("community"):
+                    self._draw_tag(cr, "КАДР ИЗ ВИДЕО", x0 + 6.0, top + 6.0)
         # нижняя строка: стрелки листания, счётчик и подсказка
         ids = self.big_ids or []
         n = len(ids)
@@ -3327,7 +3771,7 @@ class NadeOverlay:
         if frames:
             widths = frame_widths(w, frames)
             fx = x
-            for (path, _ar), fw in zip(frames, widths):
+            for i, ((path, _ar), fw) in enumerate(zip(frames, widths)):
                 surf = self.imgstore.get_file(path, fw, h)
                 rounded_rect(cr, fx, y, fw, h, 7.0)
                 cr.save()
@@ -3342,9 +3786,20 @@ class NadeOverlay:
                 set_color(cr, PANEL_BORDER, 0.85)
                 cr.set_line_width(1.0)
                 cr.stroke()
+                # Кадры подписаны по шагам броска: 1 — откуда, 2 — лупа, 3 — куда.
+                if i == 0:
+                    label = ncfg.FRAME_LABEL_FROM
+                    if self._tag_width(label) > fw - 8.0:
+                        label = "1 · ОТКУДА"
+                    self._draw_tag(cr, label, fx + 5.0, y + 5.0)
+                    if thumb.get("aim"):
+                        self._draw_aim_zoom(cr, path, fx, y, fw, h)
+                else:
+                    label = ncfg.FRAME_LABEL_TO
+                    if self._tag_width(label) > fw - 8.0:
+                        label = "3 · КУДА"
+                    self._draw_tag(cr, label, fx + 5.0, y + 5.0)
                 fx += fw
-            self._draw_tag(cr, "КУДА", x + 5.0, y + 5.0)
-            self._draw_tag(cr, "ОТКУДА", fx - widths[-1] + 5.0, y + 5.0)
             return
         surf = self.imgstore.get(thumb["rid"], w, h)
         rounded_rect(cr, x, y, w, h, 7.0)
@@ -3361,10 +3816,72 @@ class NadeOverlay:
         cr.set_line_width(1.0)
         cr.stroke()
         if thumb.get("community"):
-            self._draw_tag(cr, "ПРЕВЬЮ ВИДЕО · COMMUNITY", x + 5.0, y + 5.0)
+            self._draw_tag(cr, "КАДР ИЗ ВИДЕО", x + 5.0, y + 5.0)
         else:
             self._draw_tag(cr, "КУДА ПАДАЕТ", x + 5.0, y + 5.0)
             self._draw_tag(cr, "ОТКУДА КИДАТЬ", x + w / 2.0 + 5.0, y + 5.0)
+
+    def _tag_width(self, text: str) -> float:
+        """Ширина плашки-подписи кадра (наложение рамки влезает в кадр)."""
+        lay = self._tag_cache.get(text)
+        if lay is None:
+            lay = self._layout(text, FONT_TAG)
+            self._tag_cache[text] = lay
+        tw, _th = self._pixel_size(lay)
+        return tw + 10.0
+
+    def _draw_aim_zoom(self, cr, path: str, fx: float, fy: float,
+                       fw: float, fh: float) -> None:
+        """Лупа «2 · куда целиться»: прицел кадра крупным планом в его углу.
+
+        Сайты-справочники показывают прицел отдельным шагом; здесь он врезан
+        в кадр «откуда кидать» — видно и откуда стоишь, и во что целишься.
+        """
+        size = min(fw, fh) * 0.46
+        if size < 34.0:
+            return
+        surf = self.imgstore.get_full(path)
+        if surf is None:
+            return
+        nat = self.imgstore.natural_size(path) or (
+            surf.get_width(), surf.get_height())
+        bx, by, bw, _bh = ncfg.aim_zoom_box(nat)
+        zx = fx + fw - size - 5.0
+        zy = fy + fh - size - 5.0
+        k = size / bw
+        cr.save()
+        rounded_rect(cr, zx, zy, size, size, 6.0)
+        cr.clip()
+        set_color(cr, CONSOLE_BG, 0.95)
+        cr.paint()
+        cr.translate(zx - bx * k, zy - by * k)
+        cr.scale(k, k)
+        cr.set_source_surface(surf, 0.0, 0.0)
+        cr.get_source().set_filter(cairo.FILTER_GOOD)
+        cr.paint()
+        cr.restore()
+        # Прицел: крест с тёмной обводкой, чтобы читался на любом фоне.
+        cx, cy = zx + size / 2.0, zy + size / 2.0
+        arm = max(5.0, size * 0.13)
+        for col, lw in (("#0c0810", 3.4), (ACCENT, 1.4)):
+            cr.set_line_width(lw)
+            set_color(cr, col, 0.92)
+            cr.move_to(cx - arm, cy)
+            cr.line_to(cx + arm, cy)
+            cr.move_to(cx, cy - arm)
+            cr.line_to(cx, cy + arm)
+            cr.stroke()
+        rounded_rect(cr, zx + 0.5, zy + 0.5, size - 1.0, size - 1.0, 6.0)
+        set_color(cr, ACCENT, 0.8)
+        cr.set_line_width(1.2)
+        cr.stroke()
+        label = ncfg.FRAME_LABEL_AIM
+        tw = self._tag_width(label)
+        if tw > size - 4.0:
+            label = "2 · ЦЕЛИМСЯ"
+            tw = self._tag_width(label)
+        if tw <= size - 4.0:
+            self._draw_tag(cr, label, zx + size - tw - 3.0, zy + 3.0)
 
     def _radar_surface(self, path: str, w: float, h: float):
         """Радар, уменьшенный до размера схемы: не держим в памяти 1024×1024."""

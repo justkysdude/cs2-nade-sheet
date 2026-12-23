@@ -187,6 +187,29 @@ try:
         check("prev_page возвращает прежнюю раскидку",
               st.get("bigOpen") is True and st.get("bigId") == first, str(st)[:300])
         req({"cmd": "close_big"})
+    # ---- «только карточки» и размер панели
+    st = req({"cmd": "toggle_focus"})
+    check("toggle_focus включает «только карточки»", st.get("focusMode") is True, str(st)[:200])
+    time.sleep(0.3)
+    st = req({"cmd": "set_focus", "arg": "off"})
+    check("set_focus off возвращает шапку", st.get("focusMode") is False, str(st)[:200])
+    st = req({"cmd": "set_focus", "arg": "maybe"})
+    check("set_focus с мусором — ошибка", st.get("ok") is False, str(st)[:200])
+    st = req({"cmd": "resize_panel", "arg": "800x900"})
+    check("resize_panel 800x900 меняет размер",
+          st.get("panelWidth") == 800 and st.get("panelHeight") == 900, str(st)[:200])
+    st = req({"cmd": "resize_panel", "arg": "10x10"})
+    check("resize_panel держит минимум",
+          st.get("panelWidth") == 420 and st.get("panelHeight") == 280, str(st)[:200])
+    st = req({"cmd": "resize_panel", "arg": "мусор"})
+    check("resize_panel с мусором — ошибка", st.get("ok") is False, str(st)[:200])
+    st = req({"cmd": "resize_panel", "arg": "720x0"})
+    check("resize_panel 720x0 — высота авто",
+          st.get("panelWidth") == 720 and (st.get("panelHeight") or 0) > 900, str(st)[:200])
+    cfg_now = json.loads((data / "config.json").read_text(encoding="utf-8"))
+    check("размер панели сохранён в config.json",
+          cfg_now["layout"].get("panel_width") == 720
+          and cfg_now["layout"].get("panel_height") == 0, cfg_now["layout"])
     st = req({"cmd": "status"})
     check("status still ok", st.get("ok") is True and st.get("panelSide") in ("left", "right")
           and "gsi" not in st, str(st)[:300])

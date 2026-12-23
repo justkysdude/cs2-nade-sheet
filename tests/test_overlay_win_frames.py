@@ -101,6 +101,9 @@ def make_ov(width=720, height=1048, images=True, minimap=False):
     ov.f_help = Font("help", 7, 14)
     ov.images = images
     ov.minimap = minimap
+    ov.hide_video = False
+    ov.focus_mode = False
+    ov._resize = None
     ov.search_active = False
     ov.mouse_mode = False
     ov.help_open = False
@@ -169,11 +172,16 @@ with_frames(ov, {FRAME_ID}, {SINGLE_ID})
 m = ov._card_metrics(dict(BASE, id=FRAME_ID))
 frames = m.get("frames") or []
 check("пара кадров: в карточке два кадра", len(frames) == 2, str(frames))
-check("пара кадров: подписи «КУДА» и «ОТКУДА»",
-      [f["label"] for f in frames] == ["КУДА", "ОТКУДА"], str([f["label"] for f in frames]))
+check("пара кадров: подписи по шагам броска",
+      [f["label"] for f in frames] == [ncfg.FRAME_LABEL_FROM, ncfg.FRAME_LABEL_TO],
+      str([f["label"] for f in frames]))
 check("пара кадров: файлы _land и _stand",
       all(f["path"].name.endswith(("_land.jpg", "_stand.jpg")) for f in frames),
       str([f["path"].name for f in frames]))
+check("пара кадров: первым «откуда» с прицелом, вторым «куда прилетит»",
+      frames[0]["path"].name.endswith("_stand.jpg") and frames[0].get("aim")
+      and not frames[1].get("aim"),
+      str([(f["path"].name, f.get("aim")) for f in frames]))
 ars = [561 / 540.0, 317 / 540.0]
 check("пара кадров: высота бокса по сумме пропорций",
       abs(m["thumb_h"] - m["thumb_w"] / sum(ars)) < 0.6 and abs(m["thumb_h"] - 167.0) > 1.0,
@@ -227,23 +235,43 @@ for r in page:
 ov._cards_top, ov._cards_bottom = 0.0, ov.panel_h
 ov._saved = None
 ov._by_id = {r["id"]: r for r in page}
+zooms = []
+ov._get_zoom = lambda path, w, h: (zooms.append((str(path), int(w), int(h))),
+                                   ("zoom", str(path), int(w), int(h)))[1]
 ov.canvas = RecCanvas()
 ov._draw_cards()
 imgs = ov.canvas.images()
-check("_draw_cards: два create_image для пары кадров + одна миниатюра",
-      len(imgs) == 3, str([(c[1][0], c[2].get("image")) for c in imgs]))
-tags = [t for t in ov.canvas.texts() if t in ("КУДА", "ОТКУДА")]
-check("_draw_cards: подписи кадров нарисованы", tags == ["КУДА", "ОТКУДА"], str(tags))
+check("_draw_cards: два кадра пары + миниатюра + лупа",
+      len(imgs) == 4, str([(c[1][0], c[2].get("image")) for c in imgs]))
+tags = [t for t in ov.canvas.texts() if t.startswith(("1 ·", "3 ·"))]
+check("_draw_cards: подписи кадров по шагам",
+      tags == [ncfg.FRAME_LABEL_FROM, ncfg.FRAME_LABEL_TO], str(tags))
+check("_draw_cards: лупа «куда целиться» в кадре «откуда»",
+      len(zooms) == 1 and zooms[0][0].endswith("_stand.jpg") and zooms[0][1] == zooms[0][2],
+      str(zooms))
+comm = dict(BASE, id=SINGLE_ID, map="", community=True)
+comm["_m"] = ov._card_metrics(comm)
+ov._pages = [[comm]]
+ov._page_rects = [(comm, comm["_m"], 0.0,
+                   (22.0, 0.0, ov.panel_w - 44.0, comm["_m"]["height"]),
+                   (ov.panel_w - 60.0, 11.0, 26.0, 21.0), False)]
+ov.canvas = RecCanvas()
+ov._draw_cards()
+check("_draw_cards: community-кадр подписан «из видео»",
+      "КАДР ИЗ ВИДЕО" in ov.canvas.texts(), str(ov.canvas.texts())[:300])
 
 ov.big_open = True
 ov.big_id = FRAME_ID
+zooms.clear()
 ov.canvas = RecCanvas()
 ov._draw_big()
 imgs = ov.canvas.images()
-check("_draw_big: оба кадра во весь оверлей", len(imgs) == 2,
+check("_draw_big: оба кадра во весь оверлей + лупа", len(imgs) == 3,
       str([(c[1][0], c[1][1]) for c in imgs]))
-big_tags = [t for t in ov.canvas.texts() if t in ("КУДА", "ОТКУДА")]
-check("_draw_big: подписи кадров", big_tags == ["КУДА", "ОТКУДА"], str(big_tags))
+check("_draw_big: лупа в крупном кадре", len(zooms) == 1, str(zooms))
+big_tags = [t for t in ov.canvas.texts() if t.startswith(("1 ·", "3 ·"))]
+check("_draw_big: подписи кадров по шагам",
+      big_tags == [ncfg.FRAME_LABEL_FROM, ncfg.FRAME_LABEL_TO], str(big_tags))
 texts = ov.canvas.texts()
 check("_draw_big: инструкция и setpos под кадрами",
       any("Встань" in t or "На бегу" in t or "Кидай" in t for t in texts)

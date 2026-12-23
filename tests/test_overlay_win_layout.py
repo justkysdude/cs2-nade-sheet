@@ -54,6 +54,9 @@ def make_ov(width=720, height=1048, maps=None):
     ov.f_star = Font(9, 17)
     ov.f_help = Font(7, 14)
     ov.images = False
+    ov.hide_video = False
+    ov.focus_mode = False
+    ov._resize = None
     ov.search_active = False
     ov.mouse_mode = False
     ov.help_open = False
@@ -392,6 +395,81 @@ for width in (720, 520):
           str((mv and mv["rect"], hp and hp["rect"])))
     check(f"w={width}: move handle inside panel",
           mv is not None and inside(mv["rect"], width, ov7.panel_h), str(mv and mv["rect"]))
+
+
+# ------------------------------------------- «только карточки» и размер панели
+ov = make_ov(width=720)
+ov.focus_mode = True
+flt = ov._filtered()
+ov._layout_for_width(flt)
+keys = {h["key"] for h in ov.hits}
+check("focus: нет чипов, поиска, помощи и подвала",
+      not any(k.startswith(("map:", "type:", "side:", "fav_filter", "footer:",
+                            "search_box", "help_btn"))
+              for k in keys), sorted(k for k in keys if not k.startswith(("fav:", "big:"))))
+check("focus: остаются «вернуть панель», «двигать» и угол размера",
+      {"focus_btn", "move_btn", "resize_btn"} <= keys, sorted(keys))
+check("focus: карточки на всю панель",
+      ov._cards_top == 40.0 and ov._cards_bottom > ov.panel_h - 10.0 - 5.0,
+      (ov._cards_top, ov._cards_bottom, ov.panel_h))
+rb = next(h for h in ov.hits if h["key"] == "resize_btn")["rect"]
+check("focus: угол размера внутри панели", inside(rb, ov.panel_w, ov.panel_h), rb)
+mv = next(h for h in ov.hits if h["key"] == "move_btn")["rect"]
+fb = next(h for h in ov.hits if h["key"] == "focus_btn")["rect"]
+check("focus: «двигать» не наезжает на «вернуть панель»", not overlap(mv, fb), (mv, fb))
+
+ov = make_ov(width=720)
+ov._layout_for_width(ov._filtered())
+rects = [h for h in ov.hits if h["key"] in ("focus_btn", "resize_btn", "help_btn", "move_btn")]
+check("обычный режим: есть «только карточки» и угол размера",
+      {h["key"] for h in rects} == {"focus_btn", "resize_btn", "help_btn", "move_btn"},
+      [h["key"] for h in rects])
+check("обычный режим: кнопки шапки не пересекаются",
+      all(not overlap(a["rect"], b["rect"]) for i, a in enumerate(rects)
+          for b in rects[i + 1:]), [(h["key"], h["rect"]) for h in rects])
+
+
+# ручной размер панели: разбор аргумента и сохранение
+ov = make_ov(width=720)
+check("win: размер «800x900»", ov._parse_size_arg("800x900") == (800, 900))
+check("win: размер мусор", ov._parse_size_arg("zzz") == (None, None))
+ov._monitor_rect = lambda: (0, 0, 1920, 1080)
+ov.saved = []
+ov._persist_layout = lambda **kw: ov.saved.append(kw)
+ov.root = None
+ov.render = lambda: None
+ov._set_panel_size(820, 920)
+check("win: ручной размер применяется", (ov.panel_w, ov.panel_h) == (820, 920),
+      (ov.panel_w, ov.panel_h))
+check("win: ручной размер сохраняется",
+      ov.saved[-1] == {"panel_width": 820, "panel_height": 920}, ov.saved[-1])
+ov._set_panel_size(820, 0)
+check("win: 0 по высоте — авто", ov.panel_h > 900 and ov.saved[-1]["panel_height"] == 0,
+      (ov.panel_h, ov.saved[-1]))
+
+# высота панели из конфига: 0 — авто, иначе точно
+ov = make_ov(width=720)
+ov._monitor_rect = lambda: (0, 0, 1920, 1080)
+ov.cfg["layout"]["panel_height"] = 640
+ov.dpi = 1.0
+
+
+class _Root:
+    def geometry(self, geo):
+        self.geo = geo
+
+    def attributes(self, *a):
+        pass
+
+
+ov.root = _Root()
+ov.canvas = type("C", (), {"configure": lambda self, **kw: None})()
+ov._last_geo = None
+ov._apply_geometry()
+check("win: panel_height из конфига", ov.panel_h == 640, ov.panel_h)
+ov.cfg["layout"]["panel_height"] = 0
+ov._apply_geometry()
+check("win: panel_height 0 — на весь экран", ov.panel_h > 900, ov.panel_h)
 
 print()
 print("RESULT:", "ALL PASS" if not fails else f"FAILED: {fails}")

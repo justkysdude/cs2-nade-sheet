@@ -275,6 +275,128 @@ check("cover keeps the photo unsqueezed on wide frames",
       and abs(cr.ty - (20.0 - (360 * 1000.0 / 640.0 - 150.0) / 2.0)) < 0.01,
       str((cr.k, cr.tx, cr.ty)))
 
+
+# ------------------------------------------------ «только карточки» и размер
+class _Geom:
+    def __init__(self, w, h):
+        self.width, self.height = w, h
+
+
+ov = make_ov()
+ov.focus_mode = False
+ov.chrome = None
+ov._hit_rects = []
+ov.saved = []
+ov._persist_layout = lambda **kw: ov.saved.append(kw)
+ov.status = lambda: {"ok": True}
+ov.ensure_rebuilt = lambda: None
+ov._set_input_region = lambda *a, **k: True
+ov._rebuild_hit_rects = lambda: None
+ov._input_rects = lambda: []
+ov._resize = None
+ov.help_open = True
+ov._set_focus(True)
+check("focus mode: включается и сохраняется",
+      ov.focus_mode is True and ov.saved == [{"focus_mode": True}], (ov.focus_mode, ov.saved))
+check("focus mode: панель «?» закрывается", ov.help_open is False)
+ov._set_focus(False)
+check("focus mode: выключается", ov.focus_mode is False and ov.saved[-1] == {"focus_mode": False},
+      ov.saved)
+
+# раскладка «только карточки»: без чипов, поиска и подвала
+ov = make_ov()
+ov.panel_w, ov.panel_h = 720, 1048
+ov.inner_w = 720 - 2 * 22
+ov.focus_mode = True
+ov._resize = None
+ov.chrome = {"map_chips": [1], "type_chips": [1], "side_chips": [1],
+             "fav_filter_chip": {"rect": (1, 1, 1, 1)},
+             "search_rect": (1, 1, 1, 1), "search_clear": (1, 1, 1, 1),
+             "footer_buttons": [1], "help_btn": {"rect": (1, 1, 1, 1)},
+             "move_btn": None, "cards_top": 300.0, "cards_bottom": 900.0}
+ov._apply_focus_chrome()
+ch = ov.chrome
+check("focus chrome: нет строк карт/типов/сторон",
+      not ch["map_chips"] and not ch["type_chips"] and not ch["side_chips"]
+      and ch["fav_filter_chip"] is None)
+check("focus chrome: нет поиска, помощи и подвала",
+      ch["search_rect"] is None and ch["help_btn"] is None and not ch["footer_buttons"])
+check("focus chrome: карточки на всю панель",
+      ch["cards_top"] == 40.0 and ch["cards_bottom"] == ov.panel_h - 10.0,
+      (ch["cards_top"], ch["cards_bottom"]))
+mb, fb, rb = ch["move_btn"]["rect"], ch["focus_btn"]["rect"], ch["resize_btn"]["rect"]
+check("focus chrome: «вернуть панель» и «двигать» внутри панели",
+      mb[0] > 0 and mb[0] + mb[2] < ov.panel_w and fb[0] + fb[2] <= ov.panel_w - 20.0,
+      (mb, fb))
+check("focus chrome: угол размера в панели",
+      rb[0] + rb[2] <= ov.panel_w and rb[1] + rb[3] <= ov.panel_h, rb)
+check("focus chrome: «двигать» не наезжает на «вернуть»", mb[0] + mb[2] < fb[0], (mb, fb))
+
+# высота панели: 0 — авто, иначе по значению с ограничениями
+ov = make_ov()
+check("panel height auto = экран с отступами", ov._fit_panel_h(0, _Geom(1920, 1080)) == 1080 - 32,
+      ov._fit_panel_h(0, _Geom(1920, 1080)))
+check("panel height по значению", ov._fit_panel_h(600, _Geom(1920, 1080)) == 600)
+check("panel height не выше экрана", ov._fit_panel_h(5000, _Geom(1920, 1080)) == 1080 - 32)
+check("panel height не ниже минимума", ov._fit_panel_h(10, _Geom(1920, 1080)) == 280)
+
+# тянуть угол: размер меняется наискосок и не вылезает за экран
+ov = make_ov()
+ov.panel_w, ov.panel_h, ov.inner_w = 720, 1048, 720 - 44
+ov._monitor_geom = _Geom(1920, 1080)
+ov._resize = {"px": 100.0, "py": 100.0, "w": 720.0, "h": 600.0, "pos": (0, 0)}
+ov._current_panel_pos = lambda: (0, 0)
+ov._place_panel = lambda pos: None
+ov.win = type("W", (), {"set_size_request": lambda self, w, h: None,
+                        "queue_draw": lambda self: None})()
+ov.chrome = None
+ov.invalidate = lambda: setattr(ov, "chrome", None)
+ov.ensure_rebuilt = lambda: None
+ev = type("E", (), {"x_root": 150.0, "y_root": 80.0})()
+check("resize: тянем вправо-вниз — панель больше", ov._resize_motion(ev) is True
+      and (ov.panel_w, ov.panel_h) == (770, 580), (ov.panel_w, ov.panel_h))
+ev = type("E", (), {"x_root": 5000.0, "y_root": 5000.0})()
+ov._resize_motion(ev)
+check("resize: панель не вылезает за экран",
+      ov.panel_w <= 1920 - 32 and ov.panel_h <= 1080 - 32, (ov.panel_w, ov.panel_h))
+ev = type("E", (), {"x_root": -5000.0, "y_root": -5000.0})()
+ov._resize_motion(ev)
+check("resize: панель не сжимается меньше минимума",
+      ov.panel_w == 420 and ov.panel_h == 280, (ov.panel_w, ov.panel_h))
+
+
+# разбор аргумента размера «800x900» (кириллическая «х» тоже)
+ov = make_ov()
+check("размер панели: «800x900»", ov._parse_size_arg("800x900") == (800, 900),
+      ov._parse_size_arg("800x900"))
+check("размер панели: кириллическая «800х900»", ov._parse_size_arg("800х900") == (800, 900))
+check("размер панели: мусор", ov._parse_size_arg("abc") == (None, None))
+
+# ручной размер: сохраняется, ограничен экраном, 0 — высота авто
+ov = make_ov()
+ov.panel_w, ov.panel_h, ov.inner_w = 720, 1048, 720 - 44
+ov._monitor_geom = _Geom(1920, 1080)
+ov._resize = {"px": 0}
+ov.saved = []
+ov._persist_layout = lambda **kw: ov.saved.append(kw)
+ov.cfg = {"layout": {}}
+ov.invalidate = lambda: None
+ov.ensure_rebuilt = lambda: None
+ov._current_panel_pos = lambda: (0, 0)
+ov._place_panel = lambda pos: None
+ov.win = None
+ov._set_panel_size(800, 900)
+check("ручной размер применяется", (ov.panel_w, ov.panel_h) == (800, 900), (ov.panel_w, ov.panel_h))
+check("ручной размер сохраняется", ov.saved[-1] == {"panel_width": 800, "panel_height": 900},
+      ov.saved[-1])
+check("ручной размер снимает «тянуть»", ov._resize is None)
+ov._set_panel_size(5000, 0)
+check("ручной размер не шире экрана и 0 = авто",
+      ov.panel_w == 1920 - 2 * ol.MARGIN and ov.panel_h == 1080 - 2 * ol.MARGIN,
+      (ov.panel_w, ov.panel_h))
+check("ручной размер 0 по высоте пишется как авто",
+      ov.saved[-1] == {"panel_width": ov.panel_w, "panel_height": 0}, ov.saved[-1])
+
 print()
 print("RESULT:", "ALL PASS" if not fails else f"FAILED: {fails}")
 sys.exit(1 if fails else 0)

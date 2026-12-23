@@ -20,7 +20,7 @@ h = {aid: (mods, code) for mods, code, aid in ov._hotkeys}
 check("hotkey toggle exists", "toggle" in h)
 check("hotkey toggle = Super+F1(0x70)", h["toggle"][0] == frozenset({"Super"}) and h["toggle"][1] == 0x70, str(h.get("toggle")))
 check("hotkey toggle_help = Super+Shift+F1", h["toggle_help"][0] == frozenset({"Super", "Shift"}) and h["toggle_help"][1] == 0x70)
-check("hotkey count == 15 (крупный кадр — кнопкой на карточке)", len(ov._hotkeys) == 15,
+check("hotkey count == 17 (крупный кадр — кнопкой на карточке)", len(ov._hotkeys) == 17,
       str(len(ov._hotkeys)))
 check("крупный кадр не занимает бинд (кнопка ↗ на карточке)", "toggle_big" not in h,
       str(h.get("toggle_big")))

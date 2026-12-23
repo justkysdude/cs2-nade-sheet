@@ -80,6 +80,14 @@ ACTIONS = [
     {"id": "toggle_images", "group": "Оформление и сервис", "label": "Фото-подсказки вкл / выкл",
      "default": "Super+F9", "cmd": "toggle-images",
      "hint": "Текстовый компактный режим без картинок"},
+    {"id": "toggle_video", "group": "Оформление и сервис",
+     "label": "Карточки с превью видео вкл / выкл",
+     "default": "Super+Shift+F9", "cmd": "toggle-video",
+     "hint": "Вкл — показывать community-карточки с кадром из видео; выкл — только «откуда → куда»"},
+    {"id": "toggle_focus", "group": "Оформление и сервис",
+     "label": "Только карточки (скрыть шапку и подвал)",
+     "default": "Super+Shift+F10", "cmd": "toggle-focus",
+     "hint": "Вкл — на экране остаются только подсказки; выкл — карта, тип, сторона, поиск и кнопки"},
     {"id": "toggle_mouse", "group": "Оформление и сервис", "label": "Режим мыши вкл / выкл",
      "default": "Super+F10", "cmd": "toggle-mouse",
      "hint": "Вкл — вся панель ловит мышь и колесо; выкл — только кнопки"},
@@ -107,6 +115,10 @@ DEFAULT_THEME = {
 
 DEFAULT_LAYOUT = {
     "panel_width": 720,
+    # 0 — авто (по высоте монитора); иначе высота панели в px.
+    "panel_height": 0,
+    # «Только карточки»: без шапки и подвала, одни подсказки.
+    "focus_mode": False,
     "margin": 16,
     "opacity": 0.88,
     "font_scale": 1.0,
@@ -118,6 +130,9 @@ DEFAULT_LAYOUT = {
     "thumb_height": 0,
     "show_images": True,
     "show_minimap": True,
+    # Скрывать карточки, у которых есть только кадр из видео (community), без
+    # пары «откуда кидать / куда целиться / куда прилетит».
+    "hide_video_cards": False,
     "side": "right",
     "monitor": -1,
     # Куда пользователь перетащил панель кнопкой «✥» (логические px от левого
@@ -307,7 +322,13 @@ def normalize_config(cfg: dict) -> dict:
     if int(c.get("version") or 1) < 2 and lay.get("thumb_width") in (None, 296):
         lay["thumb_width"] = 432
     c["layout"] = {
-        "panel_width": int(clamp(lay.get("panel_width"), 520, 1400, 720)),
+        "panel_width": int(clamp(lay.get("panel_width"), 420, 1600, 720)),
+        # Высота панели в px (0 — авто: по высоте монитора с отступами).
+        # Тянешь угол «наискосок» в оверлее — сохраняется сюда.
+        "panel_height": int(clamp(lay.get("panel_height"), 0, 2400, 0)),
+        # «Только карточки»: спрятать шапку (карта/тип/сторона/поиск) и
+        # подвал — на экране остаются лишь сами подсказки.
+        "focus_mode": bool(lay.get("focus_mode", False)),
         "margin": int(clamp(lay.get("margin"), 0, 120, 16)),
         "opacity": round(clamp(lay.get("opacity"), 0.35, 1.0, 0.88), 2),
         "font_scale": round(clamp(lay.get("font_scale"), 0.75, 1.5, 1.0), 2),
@@ -319,6 +340,7 @@ def normalize_config(cfg: dict) -> dict:
         "thumb_height": int(clamp(lay.get("thumb_height"), 0, 1000, 0)),
         "show_images": bool(lay.get("show_images", True)),
         "show_minimap": bool(lay.get("show_minimap", True)),
+        "hide_video_cards": bool(lay.get("hide_video_cards", False)),
         "side": "left" if str(lay.get("side") or "right").strip().lower() == "left" else "right",
         "monitor": int(clamp(lay.get("monitor"), -1, 7, -1)),
         "pos_x": int(clamp(lay.get("pos_x"), -1, 20000, -1)),
@@ -1485,6 +1507,37 @@ def lineup_frames(rid: str) -> tuple[Path, Path] | None:
     if land.is_file() and stand.is_file():
         return land, stand
     return None
+
+
+def lineup_is_video_preview(r: dict) -> bool:
+    """Карточка только с кадром из видео (community): нет пары «откуда/куда».
+
+    Такие раскидки пришли с csnades.gg без кадров броска — на карточке виден
+    лишь стоп-кадр видео. Фильтр «Видео: выкл» убирает их из выдачи, оставляя
+    раскидки, где видно, откуда кидать, куда целиться и куда прилетит.
+    """
+    if not r.get("community"):
+        return False
+    return lineup_frames(str(r.get("id") or "")) is None
+
+
+# Куда целиться: прицел на кадре «откуда кидаешь» стоит в одной точке у всех
+# кадров csnades (317×540). Доли кадра — чтобы работало и на другие размеры.
+AIM_POINT = (133.0 / 317.0, 269.0 / 540.0)
+# Подписи кадров: 1 — откуда кидать, 2 — лупа «куда целиться», 3 — куда прилетит.
+FRAME_LABEL_FROM = "1 · ОТКУДА КИДАТЬ"
+FRAME_LABEL_AIM = "2 · ЦЕЛИМСЯ"
+FRAME_LABEL_TO = "3 · КУДА ПРИЛЕТИТ"
+
+
+def aim_zoom_box(size: tuple[int, int], frac: float = 0.2) -> tuple[float, float, float, float]:
+    """Квадрат вокруг прицела кадра в его пикселях: (x, y, side, side)."""
+    w, h = max(1.0, float(size[0])), max(1.0, float(size[1]))
+    side = max(8.0, min(w, h) * max(0.05, min(0.9, frac)))
+    cx, cy = AIM_POINT[0] * w, AIM_POINT[1] * h
+    x = min(max(0.0, cx - side / 2.0), w - side)
+    y = min(max(0.0, cy - side / 2.0), h - side)
+    return x, y, side, side
 
 
 # -------------------------------------------------------- overlay IPC/helper

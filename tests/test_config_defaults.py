@@ -125,6 +125,54 @@ check("open_studio in frozen build launches the single exe",
       bool(ok and _launched and _launched[0] == [target] and "--overlay" not in _launched[0]),
       (_launched, target))
 
+
+# ----------------------------------- «только карточки», размер, прицел, видео
+cfg = ncfg.normalize_config({})
+check("focus_mode по умолчанию выключен", cfg["layout"]["focus_mode"] is False)
+check("panel_height по умолчанию авто", cfg["layout"]["panel_height"] == 0)
+check("hide_video_cards по умолчанию выключен", cfg["layout"]["hide_video_cards"] is False)
+cfg = ncfg.normalize_config({"layout": {"panel_width": 300, "panel_height": 5000,
+                                        "focus_mode": 1}})
+check("panel_width держит минимум 420", cfg["layout"]["panel_width"] == 420,
+      cfg["layout"]["panel_width"])
+check("panel_height ограничивается 2400", cfg["layout"]["panel_height"] == 2400,
+      cfg["layout"]["panel_height"])
+check("focus_mode читается из конфига", cfg["layout"]["focus_mode"] is True)
+
+binds = ncfg.DEFAULT_BINDS
+check("toggle_focus есть и по умолчанию Super+Shift+F10",
+      binds.get("toggle_focus") == "Super+Shift+F10", binds.get("toggle_focus"))
+check("все бинды по умолчанию уникальны",
+      len(set(binds.values())) == len(binds),
+      [b for b in binds.values() if list(binds.values()).count(b) > 1])
+
+# Прицел на кадрах csnades (317×540) стоит в (133, 269) у всех — лупа «куда
+# целиться» стоит ровно в центре кадра.
+check("AIM_POINT — центр прицела stand-кадра",
+      abs(ncfg.AIM_POINT[0] - 133.0 / 317.0) < 1e-9
+      and abs(ncfg.AIM_POINT[1] - 269.0 / 540.0) < 1e-9, ncfg.AIM_POINT)
+bx, by, bw, bh = ncfg.aim_zoom_box((317, 540))
+check("aim_zoom_box внутри кадра", bx >= 0 and by >= 0 and bw > 0
+      and bx + bw <= 317 and by + bh <= 540, (bx, by, bw, bh))
+check("aim_zoom_box по центру прицела",
+      abs(bx + bw / 2 - ncfg.AIM_POINT[0] * 317) < 1e-6
+      and abs(by + bh / 2 - ncfg.AIM_POINT[1] * 540) < 1e-6, (bx, by, bw, bh))
+
+raw = json.loads((REPO / "data" / "lineups.json").read_text(encoding="utf-8"))
+lineups = raw.get("lineups") or []
+_real_img = ncfg.IMG_DIR
+ncfg.IMG_DIR = REPO / "data" / "img"
+vid = [r for r in lineups if ncfg.lineup_is_video_preview(r)]
+check("карточки «только видео» находятся (community без пары кадров)",
+      len(vid) > 0, len(vid))
+check("фильтр видео не трогает раскидки с парой кадров",
+      all(not ncfg.lineup_is_video_preview(r) for r in lineups if ncfg.lineup_frames(r["id"])),
+      [r["id"] for r in lineups if ncfg.lineup_frames(r["id"])
+       and ncfg.lineup_is_video_preview(r)][:5])
+check("фильтр видео — только community",
+      all(r.get("community") for r in vid), [r["id"] for r in vid if not r.get("community")][:5])
+ncfg.IMG_DIR = _real_img
+
 print()
 print("RESULT:", "ALL PASS" if not fails else f"FAILED: {fails}")
 sys.exit(1 if fails else 0)

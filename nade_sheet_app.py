@@ -533,7 +533,8 @@ def api_overlay(payload: dict) -> tuple[int, dict]:
                "close_help", "open_studio", "next_map", "prev_map", "next_type",
                "next_page", "prev_page", "next_side", "toggle_mouse", "toggle_images",
                "toggle_big", "open_big", "close_big",
-               "toggle_search", "toggle_fav_only", "quit"}
+               "toggle_search", "toggle_fav_only", "toggle_video", "set_video",
+               "toggle_focus", "set_focus", "quit"}
     if cmd not in allowed:
         return 400, {"ok": False, "error": "неизвестная команда оверлея"}
     msg = {"cmd": cmd}
