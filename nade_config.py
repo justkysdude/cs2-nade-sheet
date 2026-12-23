@@ -41,6 +41,10 @@ APP_NAME = "CS2 Nade Sheet"
 APP_ID = "cs2-nade-sheet"
 
 TYPE_ORDER = ["smoke", "flash", "molotov", "he"]
+# Источники базы в подзаголовке шапки: csnades.gg и справочники, с которых
+# раскидки забраны в 2.15.0.
+SOURCES_LABEL = "csnades.gg · cs2util · раскидки-гранат.рф"
+
 TYPE_LABEL = {"smoke": "Дым", "flash": "Флеш", "molotov": "Молотов", "he": "ХЕ"}
 TYPE_BADGE = {"smoke": "ДЫМ", "flash": "ФЛЕШ", "molotov": "МОЛОТОВ", "he": "ХЕ"}
 SIDE_LABEL = {"t": "T", "ct": "CT", "any": "T/CT"}
@@ -117,6 +121,9 @@ DEFAULT_LAYOUT = {
     "panel_width": 720,
     # 0 — авто (по высоте монитора); иначе высота панели в px.
     "panel_height": 0,
+    # Ширину панели задали вручную (уголок «наискосок» или Студия): тогда
+    # панель не расширяется сама под крупную карточку.
+    "panel_manual": False,
     # «Только карточки»: без шапки и подвала, одни подсказки.
     "focus_mode": False,
     "margin": 16,
@@ -326,6 +333,7 @@ def normalize_config(cfg: dict) -> dict:
         # Высота панели в px (0 — авто: по высоте монитора с отступами).
         # Тянешь угол «наискосок» в оверлее — сохраняется сюда.
         "panel_height": int(clamp(lay.get("panel_height"), 0, 2400, 0)),
+        "panel_manual": bool(lay.get("panel_manual", False)),
         # «Только карточки»: спрятать шапку (карта/тип/сторона/поиск) и
         # подвал — на экране остаются лишь сами подсказки.
         "focus_mode": bool(lay.get("focus_mode", False)),
@@ -1524,17 +1532,31 @@ def lineup_is_video_preview(r: dict) -> bool:
 # Куда целиться: прицел на кадре «откуда кидаешь» стоит в одной точке у всех
 # кадров csnades (317×540). Доли кадра — чтобы работало и на другие размеры.
 AIM_POINT = (133.0 / 317.0, 269.0 / 540.0)
+# У кадров из других справочников (cs2util, раскидки-гранат.рф) прицел стоит
+# ровно в середине кадра — там картинка снята от первого лица.
+AIM_POINT_CENTER = (0.5, 0.5)
+
+
+def lineup_aim_point(r: dict) -> tuple[float, float]:
+    """Доли кадра, где на кадре «откуда» стоит прицел."""
+    src = str((r or {}).get("source") or "")
+    return AIM_POINT if src in ("", "csnades") else AIM_POINT_CENTER
+
+
 # Подписи кадров: 1 — откуда кидать, 2 — лупа «куда целиться», 3 — куда прилетит.
 FRAME_LABEL_FROM = "1 · ОТКУДА КИДАТЬ"
 FRAME_LABEL_AIM = "2 · ЦЕЛИМСЯ"
 FRAME_LABEL_TO = "3 · КУДА ПРИЛЕТИТ"
 
 
-def aim_zoom_box(size: tuple[int, int], frac: float = 0.2) -> tuple[float, float, float, float]:
+def aim_zoom_box(size: tuple[int, int], frac: float = 0.2,
+                 point: tuple[float, float] | None = None
+                 ) -> tuple[float, float, float, float]:
     """Квадрат вокруг прицела кадра в его пикселях: (x, y, side, side)."""
     w, h = max(1.0, float(size[0])), max(1.0, float(size[1]))
     side = max(8.0, min(w, h) * max(0.05, min(0.9, frac)))
-    cx, cy = AIM_POINT[0] * w, AIM_POINT[1] * h
+    px, py = point or AIM_POINT
+    cx, cy = px * w, py * h
     x = min(max(0.0, cx - side / 2.0), w - side)
     y = min(max(0.0, cy - side / 2.0), h - side)
     return x, y, side, side

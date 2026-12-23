@@ -117,7 +117,19 @@ FONT_TAG = "Noto Sans Bold 7.4"
 FONT_SEARCH = "Noto Sans 9.5"
 FONT_STAR = "Noto Sans Bold 13"
 FONT_STAR_SMALL = "Noto Sans Bold 11"
+FONT_BIG_CAPTION = "Noto Sans Bold 10.5"
 SEARCH_W_MAX = 300.0
+
+# Подписи кадров как на сайтах-справочниках (см. примеры в Download): тёмная
+# полоса во всю ширину кадра с акцентной линией сверху. Первый вариант — полный,
+# остальные короче — берётся первый, который влезает в кадр.
+FRAME_CAPTION_FROM = (ncfg.FRAME_LABEL_FROM, "1 · ОТКУДА", "ОТКУДА")
+FRAME_CAPTION_TO = (ncfg.FRAME_LABEL_TO, "3 · КУДА", "КУДА")
+FRAME_CAPTION_AIM = (ncfg.FRAME_LABEL_AIM, "2")
+FRAME_CAPTION_VIDEO = ("КАДР ИЗ ВИДЕО", "ВИДЕО")
+FRAME_CAPTION_BOTH = ("ОТКУДА КИДАТЬ → КУДА ПАДАЕТ", "ОТКУДА → КУДА")
+# Одиночный кадр-прицел из справочников (cs2util без обложки).
+FRAME_CAPTION_AIM_VIEW = ("2 · ЦЕЛИМСЯ", "ЦЕЛИМСЯ", "ПРИЦЕЛ")
 
 
 def log(msg: str) -> None:
@@ -471,7 +483,7 @@ class NadeOverlay:
         # В режиме крупной карточки панель расширяется под ширину фото:
         # иначе ползунок «Ширина фото» упирался бы в ширину панели.
         want_w = PANEL_WIDTH
-        if THUMB_W > 460.0:
+        if THUMB_W > 460.0 and not self._panel_manual():
             want_w = max(want_w, int(THUMB_W) + 76)
         self.panel_w = min(want_w, max(420, geom.width - 2 * MARGIN))
         self.panel_h = self._fit_panel_h(PANEL_H_CFG, geom)
@@ -541,14 +553,22 @@ class NadeOverlay:
             monitor = display.get_primary_monitor() or display.get_monitor(0)
         return monitor
 
+    def _panel_manual(self) -> bool:
+        """Ширину панели задали вручную (уголок, Студия) — не расширяем её сами."""
+        try:
+            return bool((self.cfg.get("layout") or {}).get("panel_manual"))
+        except Exception:  # noqa: BLE001
+            return False
+
     def _apply_panel_geometry(self) -> None:
         geom = getattr(self, "_monitor_geom", None)
         if geom is None:
             return
         # В режиме крупной карточки панель расширяется под ширину фото:
-        # иначе ползунок «Ширина фото» упирался бы в ширину панели.
+        # иначе ползунок «Ширина фото» упирался бы в ширину панели. Но если
+        # ширину задали вручную (уголок или Студия), не подрастаем у неё за спиной.
         want_w = PANEL_WIDTH
-        if THUMB_W > 460.0:
+        if THUMB_W > 460.0 and not self._panel_manual():
             want_w = max(want_w, int(THUMB_W) + 76)
         self.panel_w = min(want_w, max(420, geom.width - 2 * MARGIN))
         self.panel_h = self._fit_panel_h(PANEL_H_CFG, geom)
@@ -578,9 +598,10 @@ class NadeOverlay:
         h = h_cfg
         self.inner_w = w - 2 * PAD_X
         self._resize = None
-        self._persist_layout(panel_width=w, panel_height=h)
+        self._persist_layout(panel_width=w, panel_height=h, panel_manual=True)
         self.cfg.setdefault("layout", {})["panel_width"] = w
         self.cfg["layout"]["panel_height"] = h
+        self.cfg["layout"]["panel_manual"] = True
         PANEL_WIDTH, PANEL_H_CFG = w, h
         self.chrome = None
         self.invalidate()
@@ -1246,9 +1267,10 @@ class NadeOverlay:
             # Двойной клик — вернуть размер по умолчанию (ширина 720, высота авто).
             self._resize_click_ts = 0.0
             global PANEL_WIDTH, PANEL_H_CFG
-            self._persist_layout(panel_width=720, panel_height=0)
+            self._persist_layout(panel_width=720, panel_height=0, panel_manual=False)
             self.cfg.setdefault("layout", {})["panel_width"] = 720
             self.cfg["layout"]["panel_height"] = 0
+            self.cfg["layout"]["panel_manual"] = False
             PANEL_WIDTH, PANEL_H_CFG = 720, 0
             self._apply_panel_geometry()
             self.chrome = None
@@ -1502,7 +1524,8 @@ class NadeOverlay:
         версия сборки должна оставаться видимой.
         """
         return (f"v{ncfg.APP_VERSION} · {self.total} раскидок · "
-                f"{self.with_setpos} с setpos · {len(self.maps)} карт · csnades.gg")
+                f"{self.with_setpos} с setpos · {len(self.maps)} карт · "
+                f"{ncfg.SOURCES_LABEL}")
 
     def _elide_text(self, txt: str, font, max_w: float) -> str:
         """Обрезать строку по «…», чтобы она влезла в max_w (шапка панели).
@@ -2249,8 +2272,8 @@ class NadeOverlay:
     def _resize_btn_rect(self) -> tuple[float, float, float, float]:
         """Кнопка-угол «⤡»: тянется мышью, меняя ширину и высоту панели."""
         inner = float(self.inner_w)
-        if self._resize is not None and self.focus_mode:
-            # В «только карточки» шапки нет — угол переезжает в низ панели.
+        if self.focus_mode:
+            # В «только карточки» шапки нет — угол живёт в низу панели.
             return (PAD_X + inner - 34.0, self.panel_h - 30.0, 28.0, 24.0)
         return (PAD_X + inner - 118.0, 14.5, 25.0, 22.0)
 
@@ -2524,11 +2547,15 @@ class NadeOverlay:
         # с зазором 12 px. В панели 720 px это ровно 432 + 12 + 200.
         # Ползунок «Ширина фото» дальше обычных 460 px — крупная карточка:
         # фото во всю ширину, текст под ним, одна на экран.
-        stack = bool(use_img and THUMB_W > max(460.0, content_w - 212.0) + 0.5)
+        stack = bool(use_img and (THUMB_W > max(460.0, content_w - 212.0) + 0.5
+                                  or content_w < 300.0))
         # Крупная карточка: фото занимает всю ширину карточки (ползунок в этом
         # режиме задаёт ширину панели), иначе — обычная колонка слева.
+        # На узкой панели фото делит ширину с текстом примерно поровну, но
+        # тексту остаётся не меньше 150 px — иначе подписи режутся.
+        col_min = min(212.0, max(150.0, content_w * 0.55))
         thumb_w = (content_w if stack
-                   else min(THUMB_W, max(160.0, content_w - 212.0)))
+                   else min(THUMB_W, max(120.0, content_w - col_min)))
         frames: list[tuple[str, float]] = []
         # Высота фото: из настроек («Высота фото-подсказки», 0 — авто).
         thumb_h = float(THUMB_H_CFG) if THUMB_H_CFG > 0 else thumb_w * 9.0 / 16.0
@@ -2619,6 +2646,8 @@ class NadeOverlay:
                 "rid": r["id"], "w": thumb_w, "h": thumb_h,
                 "community": bool(r.get("community")), "frames": frames,
                 "aim": bool(parts.pop("aim", False)),
+                "aim_point": ncfg.lineup_aim_point(r),
+                "kind": str(r.get("photoKind") or ""),
             }
             parts["col"] = {"x": 0.0 if stack else thumb_w + THUMB_GAP,
                             "w": col_w, "items": col_items}
@@ -3293,7 +3322,7 @@ class NadeOverlay:
             top = base_top + max(0.0, (bottom - base_top - (fh + 96.0)) / 2.0)
             fx = x0 + (inner - fh * sum(ars)) / 2.0
             for i, (path, ar, label) in enumerate(zip(
-                    files, ars, (ncfg.FRAME_LABEL_FROM, ncfg.FRAME_LABEL_TO))):
+                    files, ars, (FRAME_CAPTION_FROM, FRAME_CAPTION_TO))):
                 fw = fh * ar
                 surf = self.imgstore.get_file(path, fw, fh)
                 rounded_rect(cr, fx, top, fw, fh, 8.0)
@@ -3305,12 +3334,12 @@ class NadeOverlay:
                     cr.set_source_surface(surf, 0.0, 0.0)
                     cr.get_source().set_filter(cairo.FILTER_GOOD)
                     cr.paint()
+                self._draw_frame_caption(cr, label, fx, top, fw, FONT_BIG_CAPTION)
                 cr.restore()
                 rounded_rect(cr, fx + 0.5, top + 0.5, fw - 1.0, fh - 1.0, 8.0)
                 set_color(cr, PANEL_BORDER, 0.85)
                 cr.set_line_width(1.0)
                 cr.stroke()
-                self._draw_tag(cr, label, fx + 6.0, top + 6.0)
                 if i == 0:
                     self._draw_aim_zoom(cr, path, fx, top, fw, fh)
                 fx += fw
@@ -3352,9 +3381,14 @@ class NadeOverlay:
                 cr.set_source_surface(surf, 0.0, 0.0)
                 cr.get_source().set_filter(cairo.FILTER_GOOD)
                 cr.paint()
-                cr.restore()
                 if r.get("community"):
-                    self._draw_tag(cr, "КАДР ИЗ ВИДЕО", x0 + 6.0, top + 6.0)
+                    cap = FRAME_CAPTION_VIDEO
+                elif r.get("photoKind") == "aim":
+                    cap = FRAME_CAPTION_AIM_VIEW
+                else:
+                    cap = FRAME_CAPTION_BOTH
+                self._draw_frame_caption(cr, cap, x0, top, inner, FONT_BIG_CAPTION)
+                cr.restore()
         # нижняя строка: стрелки листания, счётчик и подсказка
         ids = self.big_ids or []
         n = len(ids)
@@ -3777,28 +3811,24 @@ class NadeOverlay:
                 cr.save()
                 cr.clip()
                 if surf is not None:
+                    cr.save()
                     self._paint_cover(cr, surf, fx, y, fw, h)
+                    cr.restore()
                 else:
                     set_color(cr, CONSOLE_BG, 0.92)
                     cr.paint()
+                # Кадры подписаны по шагам броска: 1 — откуда, 2 — лупа, 3 — куда.
+                self._draw_frame_caption(
+                    cr, FRAME_CAPTION_FROM if i == 0 else FRAME_CAPTION_TO,
+                    fx, y, fw)
                 cr.restore()
                 rounded_rect(cr, fx + 0.5, y + 0.5, fw - 1.0, h - 1.0, 7.0)
                 set_color(cr, PANEL_BORDER, 0.85)
                 cr.set_line_width(1.0)
                 cr.stroke()
-                # Кадры подписаны по шагам броска: 1 — откуда, 2 — лупа, 3 — куда.
-                if i == 0:
-                    label = ncfg.FRAME_LABEL_FROM
-                    if self._tag_width(label) > fw - 8.0:
-                        label = "1 · ОТКУДА"
-                    self._draw_tag(cr, label, fx + 5.0, y + 5.0)
-                    if thumb.get("aim"):
-                        self._draw_aim_zoom(cr, path, fx, y, fw, h)
-                else:
-                    label = ncfg.FRAME_LABEL_TO
-                    if self._tag_width(label) > fw - 8.0:
-                        label = "3 · КУДА"
-                    self._draw_tag(cr, label, fx + 5.0, y + 5.0)
+                if i == 0 and thumb.get("aim"):
+                    self._draw_aim_zoom(cr, path, fx, y, fw, h,
+                                        thumb.get("aim_point"))
                 fx += fw
             return
         surf = self.imgstore.get(thumb["rid"], w, h)
@@ -3806,46 +3836,44 @@ class NadeOverlay:
         cr.save()
         cr.clip()
         if surf is not None:
+            cr.save()
             self._paint_cover(cr, surf, x, y, w, h)
+            cr.restore()
         else:
             set_color(cr, CONSOLE_BG, 0.92)
             cr.paint()
+        # Одиночный кадр: community — стоп-кадр видео, «aim» — вид с прицелом,
+        # остальное (обложка-склейка справочника) — сразу «откуда → куда».
+        if thumb.get("community"):
+            cap = FRAME_CAPTION_VIDEO
+        elif thumb.get("kind") == "aim":
+            cap = FRAME_CAPTION_AIM_VIEW
+        else:
+            cap = FRAME_CAPTION_BOTH
+        self._draw_frame_caption(cr, cap, x, y, w)
         cr.restore()
         rounded_rect(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 7.0)
         set_color(cr, PANEL_BORDER, 0.85)
         cr.set_line_width(1.0)
         cr.stroke()
-        if thumb.get("community"):
-            self._draw_tag(cr, "КАДР ИЗ ВИДЕО", x + 5.0, y + 5.0)
-        else:
-            self._draw_tag(cr, "КУДА ПАДАЕТ", x + 5.0, y + 5.0)
-            self._draw_tag(cr, "ОТКУДА КИДАТЬ", x + w / 2.0 + 5.0, y + 5.0)
-
-    def _tag_width(self, text: str) -> float:
-        """Ширина плашки-подписи кадра (наложение рамки влезает в кадр)."""
-        lay = self._tag_cache.get(text)
-        if lay is None:
-            lay = self._layout(text, FONT_TAG)
-            self._tag_cache[text] = lay
-        tw, _th = self._pixel_size(lay)
-        return tw + 10.0
 
     def _draw_aim_zoom(self, cr, path: str, fx: float, fy: float,
-                       fw: float, fh: float) -> None:
+                       fw: float, fh: float, point=None) -> None:
         """Лупа «2 · куда целиться»: прицел кадра крупным планом в его углу.
 
         Сайты-справочники показывают прицел отдельным шагом; здесь он врезан
         в кадр «откуда кидать» — видно и откуда стоишь, и во что целишься.
         """
         size = min(fw, fh) * 0.46
-        if size < 34.0:
+        if size < 44.0:
+            # Меньшая врезка только мешает: на узкой карточке лупу не рисуем.
             return
         surf = self.imgstore.get_full(path)
         if surf is None:
             return
         nat = self.imgstore.natural_size(path) or (
             surf.get_width(), surf.get_height())
-        bx, by, bw, _bh = ncfg.aim_zoom_box(nat)
+        bx, by, bw, _bh = ncfg.aim_zoom_box(nat, point=point)
         zx = fx + fw - size - 5.0
         zy = fy + fh - size - 5.0
         k = size / bw
@@ -3875,13 +3903,11 @@ class NadeOverlay:
         set_color(cr, ACCENT, 0.8)
         cr.set_line_width(1.2)
         cr.stroke()
-        label = ncfg.FRAME_LABEL_AIM
-        tw = self._tag_width(label)
-        if tw > size - 4.0:
-            label = "2 · ЦЕЛИМСЯ"
-            tw = self._tag_width(label)
-        if tw <= size - 4.0:
-            self._draw_tag(cr, label, zx + size - tw - 3.0, zy + 3.0)
+        cr.save()
+        rounded_rect(cr, zx, zy, size, size, 6.0)
+        cr.clip()
+        self._draw_frame_caption(cr, FRAME_CAPTION_AIM, zx, zy, size)
+        cr.restore()
 
     def _radar_surface(self, path: str, w: float, h: float):
         """Радар, уменьшенный до размера схемы: не держим в памяти 1024×1024."""
@@ -3983,16 +4009,36 @@ class NadeOverlay:
         cr.fill()
         self._draw_layout(cr, lay, box[0] + 10.0, box[1] + 7.0, "#ffe6f3")
 
-    def _draw_tag(self, cr, text: str, x: float, y: float) -> None:
-        lay = self._tag_cache.get(text)
-        if lay is None:
-            lay = self._layout(text, FONT_TAG)
-            self._tag_cache[text] = lay
-        tw, th = self._pixel_size(lay)
-        rounded_rect(cr, x, y, tw + 10.0, th + 4.0, 4.0)
-        set_color(cr, "#0c0810", 0.74)
+    def _draw_frame_caption(self, cr, variants, x: float, y: float,
+                            w: float, font: str = FONT_TAG) -> float:
+        """Тёмная полоса-подпись во всю ширину кадра — как шаг на примерах.
+
+        Возвращает высоту полосы. Берём самый длинный вариант подписи, который
+        влезает по ширине, иначе режем полный по краю кадра.
+        """
+        if w < 24.0:
+            return 0.0
+        lay = None
+        th = 0.0
+        for txt in variants:
+            cand = self._layout(txt, font)
+            tw, cth = self._pixel_size(cand)
+            lay, th = cand, cth
+            if tw + 14.0 <= w:
+                break
+        band = th + 9.0
+        cr.save()
+        cr.rectangle(x, y, w, band + 1.0)
+        cr.clip()
+        # Тёмная полоса как на кадрах справочников: почти чёрная, без оттенка.
+        set_color(cr, "#17171b", 0.88)
+        cr.paint()
+        set_color(cr, ACCENT, 0.92)
+        cr.rectangle(x, y, w, 2.0)
         cr.fill()
-        self._draw_layout(cr, lay, x + 5.0, y + 2.0, "#ffe6f3")
+        self._draw_layout(cr, lay, x + 7.0, y + 4.5, "#ffeaf5")
+        cr.restore()
+        return band
 
     # -------------------------------------------------------------- signals
     def _check_updates_async(self) -> bool:

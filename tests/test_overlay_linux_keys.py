@@ -365,6 +365,22 @@ check("resize: панель не сжимается меньше минимум�
       ov.panel_w == 420 and ov.panel_h == 280, (ov.panel_w, ov.panel_h))
 
 
+# ручная ширина панели: крупное фото не расширяет её у пользователя за спиной
+ov = make_ov()
+ov._monitor_geom = _Geom(1920, 1080)
+ov._place_panel = lambda pos: None
+ov._current_panel_pos = lambda: (0, 0)
+ov.win = type("W", (), {"set_size_request": lambda self, w, h: None})()
+ov.cfg = {"layout": {"panel_manual": False}}
+_over = (ol.PANEL_WIDTH, ol.THUMB_W)
+ol.PANEL_WIDTH, ol.THUMB_W = 720, 900
+ov._apply_panel_geometry()
+check("крупное фото расширяет панель сама", ov.panel_w == 976, ov.panel_w)
+ov.cfg = {"layout": {"panel_manual": True}}
+ov._apply_panel_geometry()
+check("ручную ширину панели не расширяем под фото", ov.panel_w == 720, ov.panel_w)
+ol.PANEL_WIDTH, ol.THUMB_W = _over
+
 # разбор аргумента размера «800x900» (кириллическая «х» тоже)
 ov = make_ov()
 check("размер панели: «800x900»", ov._parse_size_arg("800x900") == (800, 900),
@@ -387,7 +403,8 @@ ov._place_panel = lambda pos: None
 ov.win = None
 ov._set_panel_size(800, 900)
 check("ручной размер применяется", (ov.panel_w, ov.panel_h) == (800, 900), (ov.panel_w, ov.panel_h))
-check("ручной размер сохраняется", ov.saved[-1] == {"panel_width": 800, "panel_height": 900},
+check("ручной размер сохраняется",
+      ov.saved[-1] == {"panel_width": 800, "panel_height": 900, "panel_manual": True},
       ov.saved[-1])
 check("ручной размер снимает «тянуть»", ov._resize is None)
 ov._set_panel_size(5000, 0)
@@ -395,7 +412,8 @@ check("ручной размер не шире экрана и 0 = авто",
       ov.panel_w == 1920 - 2 * ol.MARGIN and ov.panel_h == 1080 - 2 * ol.MARGIN,
       (ov.panel_w, ov.panel_h))
 check("ручной размер 0 по высоте пишется как авто",
-      ov.saved[-1] == {"panel_width": ov.panel_w, "panel_height": 0}, ov.saved[-1])
+      ov.saved[-1] == {"panel_width": ov.panel_w, "panel_height": 0,
+                       "panel_manual": True}, ov.saved[-1])
 
 print()
 print("RESULT:", "ALL PASS" if not fails else f"FAILED: {fails}")

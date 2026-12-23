@@ -1015,7 +1015,10 @@ function collectLook(){
   const layout = {show_images: $("layShowImages").checked,
                   show_minimap: $("layShowMinimap").checked,
                   hide_video_cards: $("layHideVideo").checked,
-                  focus_mode: $("layFocusMode").checked};
+                  focus_mode: $("layFocusMode").checked,
+                  // Ширину панели в Студии задают руками — значит, оверлей
+                  // не должен расширять её сам под крупное фото.
+                  panel_manual: true};
   document.querySelectorAll("#layoutGrid input[type=range]").forEach(inp => {
     const def = LAYOUT_FIELDS.find(f => f[0] === inp.dataset.layout);
     layout[inp.dataset.layout] = def[5] === "int" ? parseInt(inp.value, 10) : parseFloat(inp.value);
@@ -1037,8 +1040,8 @@ function updatePreview(){
   $("pvTitle").style.color = theme.text;
   const nLineups = Number(STATE.lineupCount || 0), nMaps = (STATE.maps || []).length;
   $("pvSub").textContent = nLineups && nMaps
-    ? L(`${nLineups} раскидок · ${nMaps} карт`, `${nLineups} lineups · ${nMaps} maps`) + " · csnades.gg"
-    : "csnades.gg";
+    ? L(`${nLineups} раскидок · ${nMaps} карт`, `${nLineups} lineups · ${nMaps} maps`) + " · " + L("csnades.gg и справочники", "csnades.gg + guides")
+    : L("csnades.gg и справочники", "csnades.gg + guides");
   $("pvSub").style.color = theme.muted;
   const chips = [["pvChip1", "#9cc4f5"], ["pvChip2", "#ffd866"], ["pvChip3", "#ff9a62"]];
   chips.forEach(([id, col]) => {

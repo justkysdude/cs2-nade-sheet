@@ -316,6 +316,18 @@ def _search_blob(r: dict) -> str:
     return " ".join(search_norm(p) for p in parts if p)
 
 
+# Подписи кадров как на сайтах-справочниках (примеры в Download): тёмная
+# полоса во всю ширину кадра с акцентной линией сверху. Первый вариант полный,
+# остальные короче — берётся первый, который влезает по ширине.
+FRAME_CAPTION_FROM = (ncfg.FRAME_LABEL_FROM, "1 · ОТКУДА", "ОТКУДА")
+FRAME_CAPTION_TO = (ncfg.FRAME_LABEL_TO, "3 · КУДА", "КУДА")
+FRAME_CAPTION_AIM = (ncfg.FRAME_LABEL_AIM, "2")
+FRAME_CAPTION_VIDEO = ("КАДР ИЗ ВИДЕО", "ВИДЕО")
+FRAME_CAPTION_BOTH = ("ОТКУДА КИДАТЬ → КУДА ПАДАЕТ", "ОТКУДА → КУДА")
+# Одиночный кадр-прицел из справочников (cs2util без обложки).
+FRAME_CAPTION_AIM_VIEW = ("2 · ЦЕЛИМСЯ", "ЦЕЛИМСЯ", "ПРИЦЕЛ")
+
+
 class WinOverlay:
     def __init__(self):
         self.safe_mode = "--safe" in sys.argv[1:] or os.environ.get("NADE_SHEET_SAFE") == "1"
@@ -1960,7 +1972,7 @@ class WinOverlay:
         frames = ncfg.lineup_frames(rid)
         if frames:
             # Слева «откуда кидать» (с лупой «куда целиться»), справа «куда прилетит».
-            out = [(frames[1], ncfg.FRAME_LABEL_FROM), (frames[0], ncfg.FRAME_LABEL_TO)]
+            out = [(frames[1], FRAME_CAPTION_FROM), (frames[0], FRAME_CAPTION_TO)]
         else:
             p = self._img_path(rid)
             if p.is_file():
@@ -2019,12 +2031,12 @@ class WinOverlay:
         except Exception:  # noqa: BLE001
             return None
 
-    def _get_zoom(self, path, w, h):
+    def _get_zoom(self, path, w, h, point=None):
         """Лупа «где целиться»: квадрат вокруг прицела кадра, с LRU-кэшем."""
         size = self._frame_size(path)
         if not size:
             return None
-        bx, by, side, _bh = ncfg.aim_zoom_box(size)
+        bx, by, side, _bh = ncfg.aim_zoom_box(size, point=point)
         key = f"zoom:{path}:{int(bx)}x{int(by)}+{int(round(side))}:{int(w)}x{int(h)}"
         cache = self._img_cache
         if key in cache:
@@ -2189,15 +2201,20 @@ class WinOverlay:
         use_img = bool(self.images and Image is not None and ImageTk is not None and files)
         # Ползунок «Ширина фото» дальше обычных 460 px — это режим крупной
         # карточки: фото во всю ширину карточки, текст под ним, одна на экран.
-        stack = bool(use_img and want_thumb > max(460.0, cw - 212.0) + 0.5)
+        stack = bool(use_img and (want_thumb > max(460.0, cw - 212.0) + 0.5
+                                  or cw < 300.0))
         # Крупная карточка: фото во всю ширину карточки (ползунок в этом режиме
         # задаёт ширину панели), иначе — обычная колонка слева.
+        # На узкой панели фото делит ширину с текстом примерно поровну, но
+        # тексту остаётся не меньше 150 px — иначе подписи режутся.
+        col_min = min(212.0, max(150.0, cw * 0.55))
         thumb_w = (cw if stack
-                   else min(want_thumb, max(180.0, cw - 212.0)))
+                   else min(want_thumb, max(120.0, cw - col_min)))
         # Высота фото: из настроек («Высота фото-подсказки», 0 — авто).
         want_thumb_h = int(self.cfg["layout"].get("thumb_height") or 0)
         thumb_h = float(want_thumb_h) if want_thumb_h > 0 else thumb_w * 9.0 / 16.0
         frames = []
+        aim_pt = ncfg.lineup_aim_point(r)
         if use_img and len(files) == 2:
             sizes = [self._frame_size(p) for p, _ in files]
             if all(sizes):
@@ -2207,13 +2224,13 @@ class WinOverlay:
                     # Высота задана ползунком: кадры делят ширину по пропорциям,
                     # а лишнее по высоте обрезается при рисовании (без искажений).
                     frames = [{"path": p, "label": lab, "w": thumb_w * ar / total_ar,
-                               "aim": i == 0}
+                               "aim": i == 0, "point": aim_pt}
                               for i, ((p, lab), ar) in enumerate(zip(files, ars))]
                 else:
                     # Пара кадров встаёт в общий бокс без полей: высота общая.
                     thumb_h = thumb_w / total_ar
                     frames = [{"path": p, "label": lab, "w": thumb_h * ar,
-                               "aim": i == 0}
+                               "aim": i == 0, "point": aim_pt}
                               for i, ((p, lab), ar) in enumerate(zip(files, ars))]
         title = f"{r.get('titleFrom') or ''}  →  {r.get('titleTo') or ''}".strip(" →") or "Раскидка"
         title = self._fit_lines(title, self.f_card_title, cw, 3)
@@ -2596,8 +2613,8 @@ class WinOverlay:
     def _resize_btn_rect(self):
         """Кнопка-угол «⤡»: тянется мышью, меняя ширину и высоту панели."""
         inner = self.panel_w - 2 * 22.0
-        if getattr(self, "_resize", None) is not None and self.focus_mode:
-            # В «только карточки» шапки нет — угол переезжает в низ панели.
+        if self.focus_mode:
+            # В «только карточки» шапки нет — угол живёт в низу панели.
             return (22.0 + inner - 34.0, self.panel_h - 30.0, 28.0, 24.0)
         return (22.0 + inner - 118.0, 14.5, 25.0, 22.0)
 
@@ -2732,7 +2749,7 @@ class WinOverlay:
         # Версия — первой: подзаголовок обрезается на узкой панели, а версия
         # сборки должна оставаться видимой.
         return (f"v{ncfg.APP_VERSION} · {self.total} раскидок · {len(self.maps)} карт"
-                + f" · csnades.gg" + (f" · своих: {own}" if own else ""))
+                + f" · {ncfg.SOURCES_LABEL}" + (f" · своих: {own}" if own else ""))
 
     def render(self):
         if not self.visible:
@@ -3049,9 +3066,10 @@ class WinOverlay:
                         c.create_rectangle(fx, cyy, fx + fw, cyy + th_h,
                                            outline=th["panel_border"])
                         if fr.get("label"):
-                            self._frame_tag(fx + 4, cyy + 4, fr["label"])
+                            self._frame_caption(fx, cyy, fw, fr["label"])
                         if fr.get("aim"):
-                            self._draw_aim_zoom(fr["path"], fx, cyy, fw, th_h)
+                            self._draw_aim_zoom(fr["path"], fx, cyy, fw, th_h,
+                                                fr.get("point"))
                         fx += fw
                 if not drawn:
                     photo = self._get_photo(self._img_path(r["id"]),
@@ -3060,7 +3078,12 @@ class WinOverlay:
                         c.create_image(thumb_x, cyy, image=photo, anchor="nw")
                         c.create_rectangle(thumb_x, cyy, thumb_x + tw, cyy + th_h, outline=th["panel_border"])
                         if r.get("community"):
-                            self._frame_tag(thumb_x + 4, cyy + 4, "КАДР ИЗ ВИДЕО")
+                            cap = FRAME_CAPTION_VIDEO
+                        elif r.get("photoKind") == "aim":
+                            cap = FRAME_CAPTION_AIM_VIEW
+                        else:
+                            cap = FRAME_CAPTION_BOTH
+                        self._frame_caption(thumb_x, cyy, tw, cap)
                     else:
                         c.create_rectangle(thumb_x, cyy, thumb_x + tw, cyy + th_h,
                                            fill=th["console_bg"], outline=th["panel_border"])
@@ -3231,9 +3254,10 @@ class WinOverlay:
                                        fill=th["console_bg"], outline=th["panel_border"])
                 c.create_rectangle(fx, top, fx + fw, top + fh, outline=th["panel_border"])
                 if label:
-                    self._frame_tag(fx + 6, top + 6, label)
+                    self._frame_caption(fx, top, fw, label, self.f_card_title)
                 if i == 0:
-                    self._draw_aim_zoom(path, fx, top, fw, fh)
+                    self._draw_aim_zoom(path, fx, top, fw, fh,
+                                        ncfg.lineup_aim_point(r))
                 fx += fw
         else:
             fx = PAD + (avail_w - fw_total) / 2.0
@@ -3243,7 +3267,13 @@ class WinOverlay:
                 c.create_image(fx, top, image=photo, anchor="nw")
             c.create_rectangle(fx, top, fx + fw_total, top + fh, outline=th["panel_border"])
             if r.get("community"):
-                self._frame_tag(fx + 6, top + 6, "КАДР ИЗ ВИДЕО")
+                self._frame_caption(fx, top, fw_total, FRAME_CAPTION_VIDEO, self.f_card_title)
+            elif r.get("photoKind") == "aim":
+                self._frame_caption(fx, top, fw_total, FRAME_CAPTION_AIM_VIEW,
+                                    self.f_card_title)
+            else:
+                self._frame_caption(fx, top, fw_total, FRAME_CAPTION_BOTH,
+                                    self.f_card_title)
         # ---- текст под кадрами
         ty = top + fh + 12.0
         if guide_txt:
@@ -3297,20 +3327,49 @@ class WinOverlay:
         self._round_rect(x, y, w, 15, 4, fill=th["console_bg"], outline=th["panel_border"], width=1)
         self._text(x + w / 2, y + 7.5, text, self.f_small, th["muted"], anchor="center")
 
-    def _draw_aim_zoom(self, path, fx, fy, fw, fh):
+    def _caption_label(self, variants, w, font=None):
+        """Самый длинный вариант подписи, который влезает в полосу ширины w."""
+        font = font or self.f_small
+        if isinstance(variants, str):
+            return variants
+        for txt in variants:
+            if self._ms(font, txt) + 14.0 <= w:
+                return txt
+        return variants[0]
+
+    def _frame_caption(self, x, y, w, variants, font=None):
+        """Тёмная полоса-подпись во всю ширину кадра — как шаг на примерах.
+
+        Акцентная линия сверху, белый текст шага; длинная подпись сокращается
+        («3 · КУДА ПРИЛЕТИТ» → «3 · КУДА» → «КУДА»), чтобы не обрезалась.
+        """
+        th = self._theme()
+        font = font or self.f_small
+        if w < 26:
+            return
+        text = self._caption_label(variants, w, font)
+        band = self._lh(font) + 9.0
+        c = self.canvas
+        c.create_rectangle(x, y, x + w, y + band, fill="#170e14", outline="")
+        c.create_rectangle(x, y, x + w, y + 2.0, fill=th["accent"], outline="")
+        c.create_rectangle(x, y + band - 1.0, x + w, y + band, fill=th["card_border"], outline="")
+        self._text(x + 7.0, y + band / 2.0, text, font, "#ffeaf5", anchor="w")
+
+    def _draw_aim_zoom(self, path, fx, fy, fw, fh, point=None):
         """Лупа «2 · куда целиться» в углу кадра «откуда кидать».
 
         Сайты-справочники показывают прицел отдельным шагом; здесь он врезан
         в кадр — видно и откуда стоишь, и во что целишься.
         """
         size = min(float(fw), float(fh)) * 0.46
-        if size < 34.0:
+        if size < 44.0:
+            # Меньшая врезка только мешает: на узкой карточке лупу не рисуем.
             return
         th = self._theme()
         zx = fx + fw - size - 5.0
         zy = fy + fh - size - 5.0
         photo = self._get_zoom(path, max(1, int(round(size * self.dpi))),
-                               max(1, int(round(size * self.dpi))))
+                               max(1, int(round(size * self.dpi))), point)
         c = self.canvas
         if photo is None:
             self._round_rect(zx, zy, size, size, 6, fill=th["console_bg"],
@@ -3327,13 +3386,7 @@ class WinOverlay:
                           fill=col, width=max(1, int(round(lw * self.dpi))))
         self._round_rect(zx + 0.5, zy + 0.5, size - 1.0, size - 1.0, 6,
                          outline=th["accent"], width=1)
-        label = ncfg.FRAME_LABEL_AIM
-        tw = self._ms(self.f_small, label) + 10
-        if tw > size - 4.0:
-            label = "2 · ЦЕЛИМСЯ"
-            tw = self._ms(self.f_small, label) + 10
-        if tw <= size - 4.0:
-            self._frame_tag(zx + size - tw - 3.0, zy + 3.0, label)
+        self._frame_caption(zx, zy, size, FRAME_CAPTION_AIM)
 
     def _draw_minimap_win(self, r, x, y, size):
         pts = mmap.points(r)

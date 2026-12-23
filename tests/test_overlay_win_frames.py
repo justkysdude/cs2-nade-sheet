@@ -173,7 +173,7 @@ m = ov._card_metrics(dict(BASE, id=FRAME_ID))
 frames = m.get("frames") or []
 check("пара кадров: в карточке два кадра", len(frames) == 2, str(frames))
 check("пара кадров: подписи по шагам броска",
-      [f["label"] for f in frames] == [ncfg.FRAME_LABEL_FROM, ncfg.FRAME_LABEL_TO],
+      [f["label"][0] for f in frames] == [ncfg.FRAME_LABEL_FROM, ncfg.FRAME_LABEL_TO],
       str([f["label"] for f in frames]))
 check("пара кадров: файлы _land и _stand",
       all(f["path"].name.endswith(("_land.jpg", "_stand.jpg")) for f in frames),
@@ -236,7 +236,7 @@ ov._cards_top, ov._cards_bottom = 0.0, ov.panel_h
 ov._saved = None
 ov._by_id = {r["id"]: r for r in page}
 zooms = []
-ov._get_zoom = lambda path, w, h: (zooms.append((str(path), int(w), int(h))),
+ov._get_zoom = lambda path, w, h, point=None: (zooms.append((str(path), int(w), int(h))),
                                    ("zoom", str(path), int(w), int(h)))[1]
 ov.canvas = RecCanvas()
 ov._draw_cards()
