@@ -182,16 +182,24 @@ class FakePath:
 class FakeIm:
     def draft(self, m, sz): return self
     def convert(self, m): return self
-    def resize(self, sz, r): return self
+    def resize(self, sz, r, **kw): return self
 class FakeImage:
     LANCZOS = 1
     @staticmethod
     def open(p): return FakeIm()
+class FakeOps:
+    """ImageOps.fit: PIL на Windows ставится вместе с Tk, поэтому ветка
+    «обрезка краёв» (cover) должна проверяться и без настоящего PIL."""
+    calls = []
+    @staticmethod
+    def fit(im, size, **kw):
+        FakeOps.calls.append((size, kw.get("centering")))
+        return im
 class FakePhoto:
     def __init__(self, im): pass
 class FakeImageTk:
     PhotoImage = FakePhoto
-ow.Image, ow.ImageTk = FakeImage, FakeImageTk
+ow.Image, ow.ImageTk, ow.ImageOps = FakeImage, FakeImageTk, FakeOps
 ov3 = ow.WinOverlay.__new__(ow.WinOverlay)
 ov3._img_cache = ow.OrderedDict(); ov3._img_cache_max = 8
 ov3._img_path = lambda rid: FakePath()
@@ -203,6 +211,15 @@ check("LRU keeps newest", f"r29:10x10" in ov3._img_cache and "r0:10x10" not in o
 ov3._get_photo(FakePath("r22"), 10, 10)
 ov3._get_photo(FakePath("r30"), 10, 10)
 check("LRU promotes on access", "r22:10x10" in ov3._img_cache and "r23:10x10" not in ov3._img_cache, str(list(ov3._img_cache)))
+# Фото заполняет рамку с обрезкой краёв (cover) и центрированием, а не тянется.
+check("photo is cropped to the box (cover)", FakeOps.calls[-1] == ((10, 10), (0.5, 0.5)),
+      str(FakeOps.calls[-1:]))
+# Без ImageOps (старый PIL) остаётся обычное масштабирование.
+ow.ImageOps = None
+ov3._img_cache.clear()
+ov3._get_photo(FakePath("fallback"), 10, 10)
+check("without ImageOps the photo is resized", "fallback:10x10" in ov3._img_cache)
+ow.ImageOps = FakeOps
 
 # ---------- 5. DPI helpers ----------
 ov4 = ow.WinOverlay.__new__(ow.WinOverlay)
