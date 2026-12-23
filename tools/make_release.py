@@ -198,6 +198,12 @@ def make_zip(stage: Path, zip_path: Path) -> None:
 
 
 def main(argv=None) -> int:
+    # В консоли Windows кодировка по умолчанию не UTF-8: русские сообщения
+    # не должны ронять сборку UnicodeEncodeError.
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001
+        pass
     ap = argparse.ArgumentParser(description="Сборка релиза CS2 Nade Sheet")
     ap.add_argument("--version", default=(BASE / "VERSION").read_text().strip() if (BASE / "VERSION").is_file() else "")
     ap.add_argument("--notes", default="")
