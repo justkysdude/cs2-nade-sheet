@@ -116,6 +116,10 @@ DEFAULT_LAYOUT = {
     "show_minimap": True,
     "side": "right",
     "monitor": -1,
+    # Куда пользователь перетащил панель кнопкой «✥» (логические px от левого
+    # верхнего угла монитора). -1 — автоматически: у края с отступом.
+    "pos_x": -1,
+    "pos_y": -1,
 }
 
 DEFAULT_TEXTS = {
@@ -304,11 +308,15 @@ def normalize_config(cfg: dict) -> dict:
         "opacity": round(clamp(lay.get("opacity"), 0.35, 1.0, 0.88), 2),
         "font_scale": round(clamp(lay.get("font_scale"), 0.75, 1.5, 1.0), 2),
         "card_gap": int(clamp(lay.get("card_gap"), 4, 24, 10)),
-        "thumb_width": int(clamp(lay.get("thumb_width"), 180, 460, 432)),
+        # До 1400 px: дальше обычных 460 — режим крупной карточки (фото во всю
+        # ширину, текст под ним, одна на экране).
+        "thumb_width": int(clamp(lay.get("thumb_width"), 180, 1400, 432)),
         "show_images": bool(lay.get("show_images", True)),
         "show_minimap": bool(lay.get("show_minimap", True)),
         "side": "left" if str(lay.get("side") or "right").strip().lower() == "left" else "right",
         "monitor": int(clamp(lay.get("monitor"), -1, 7, -1)),
+        "pos_x": int(clamp(lay.get("pos_x"), -1, 20000, -1)),
+        "pos_y": int(clamp(lay.get("pos_y"), -1, 20000, -1)),
     }
     # texts
     tx = c.get("texts") or {}
@@ -426,14 +434,66 @@ MOUSE_LABEL = {
     "Mouse4": "M4", "Mouse5": "M5", "WheelUp": "Колесо↑", "WheelDown": "Колесо↓",
 }
 
+# Имена клавиш: те же, что понимают и Sway (xkb keysym), и оверлей в Windows.
+# Одно имя на клавишу — иначе «KP_1» из Студии превращался бы в «Kp_1» и
+# переставал срабатывать.
 _KEY_ALIASES = {
     "escape": "Escape", "esc": "Escape", "return": "Return", "enter": "Return",
     "space": "Space", "tab": "Tab", "backspace": "BackSpace", "delete": "Delete",
     "insert": "Insert", "home": "Home", "end": "End", "page_up": "Page_Up",
     "page_down": "Page_Down", "up": "Up", "down": "Down", "left": "Left", "right": "Right",
+    "prior": "Page_Up", "next": "Page_Down",
+    "print": "Print", "printscreen": "Print", "print_screen": "Print", "sysrq": "Print",
+    "pause": "Pause", "break": "Pause", "menu": "Menu", "apps": "Menu", "contextmenu": "Menu",
+    "numlock": "Num_Lock", "num_lock": "Num_Lock",
+    "capslock": "Caps_Lock", "caps_lock": "Caps_Lock",
+    "scrolllock": "Scroll_Lock", "scroll_lock": "Scroll_Lock",
     "minus": "minus", "equal": "equal", "comma": "comma", "period": "period",
     "slash": "slash", "backslash": "backslash",
+    # «+» на верхнем ряду — это Shift+=, отдельного имени у клавиши нет:
+    # оставляем keysym «plus» (его знают и Sway, и GTK, и Windows VK 0xBB).
+    "plus": "plus", "+": "plus",
+    "semicolon": "semicolon", "apostrophe": "apostrophe", "quote": "apostrophe",
+    "grave": "grave", "backquote": "grave",
+    "bracketleft": "bracketleft", "bracketright": "bracketright",
+    # Сам символ тоже годится: впиши «Super+[» — сохранится «Super+bracketleft».
+    "-": "minus", "=": "equal", ",": "comma", ".": "period", "/": "slash",
+    "\\": "backslash", ";": "semicolon", "'": "apostrophe", "`": "grave",
+    "[": "bracketleft", "]": "bracketright",
+    # Цифровой блок (numpad). KP_Enter — клавиша Enter на нумпаде (VK_RETURN,
+    # он же extended): в Windows она отдельной клавиши не имеет.
 }
+for _n in range(10):
+    _KEY_ALIASES[f"kp_{_n}"] = f"KP_{_n}"
+    _KEY_ALIASES[f"numpad{_n}"] = f"KP_{_n}"
+    _KEY_ALIASES[f"num{_n}"] = f"KP_{_n}"
+_KEY_ALIASES.update({
+    "kp_enter": "KP_Enter", "kp_return": "KP_Enter", "numpadenter": "KP_Enter",
+    "kp_add": "KP_Add", "kp_plus": "KP_Add", "numpadadd": "KP_Add",
+    "kp_subtract": "KP_Subtract", "kp_minus": "KP_Subtract", "numpadsubtract": "KP_Subtract",
+    "kp_multiply": "KP_Multiply", "kp_asterisk": "KP_Multiply", "numpadmultiply": "KP_Multiply",
+    "kp_divide": "KP_Divide", "kp_slash": "KP_Divide", "numpaddivide": "KP_Divide",
+    "kp_decimal": "KP_Decimal", "kp_period": "KP_Decimal", "numpaddecimal": "KP_Decimal",
+    "kp_separator": "KP_Separator", "kp_comma": "KP_Separator", "numpadcomma": "KP_Separator",
+    "kp_equal": "KP_Equal", "numpadequal": "KP_Equal",
+    "kp_begin": "KP_Begin",
+})
+
+# Подписи клавиш для панели «?» и подсказок: «Num1» понятнее, чем «KP_1».
+KEY_LABEL = {
+    "KP_Enter": "Num Enter", "KP_Add": "Num +", "KP_Subtract": "Num −",
+    "KP_Multiply": "Num ×", "KP_Divide": "Num ÷", "KP_Decimal": "Num .",
+    "KP_Separator": "Num ,", "KP_Equal": "Num =", "KP_Begin": "Num 5",
+    "Return": "Enter", "BackSpace": "BackSpace", "Page_Up": "PgUp",
+    "Page_Down": "PgDn", "Escape": "Esc", "Print": "PrintScreen", "Menu": "Menu",
+    "Num_Lock": "NumLock", "Caps_Lock": "CapsLock", "Scroll_Lock": "ScrollLock",
+    "bracketleft": "[", "bracketright": "]", "semicolon": ";", "apostrophe": "'",
+    "grave": "`", "minus": "-", "equal": "=", "comma": ",", "period": ".",
+    "plus": "+",
+    "slash": "/", "backslash": "\\",
+}
+for _n in range(10):
+    KEY_LABEL[f"KP_{_n}"] = f"Num{_n}"
 
 
 def normalize_binding(text) -> str | None:
@@ -441,29 +501,37 @@ def normalize_binding(text) -> str | None:
     s = str(text or "").strip()
     if not s:
         return None
+    # «+» — это сама клавиша, а не разделитель: «Super++» и «+» иначе
+    # разваливались на пустые части и бинд терялся.
+    if s == "+":
+        s = "plus"
+    elif s.endswith("++"):
+        s = s[:-2] + "+plus"
     parts = [p.strip() for p in s.split("+") if p.strip()]
     if not parts:
         return None
     key = parts[-1]
     mods = parts[:-1]
-    if key.lower() in _MOUSE_ALIASES:
-        key = _MOUSE_ALIASES[key.lower()]
-    elif key.lower().startswith(("mouse", "button", "btn", "wheel", "scroll", "xbutton")):
+    kl = key.lower()
+    if kl in _MOUSE_ALIASES:
+        key = _MOUSE_ALIASES[kl]
+    elif kl.startswith(("mouse", "button", "btn", "wheel", "scroll", "xbutton")):
         # Похоже на кнопку мыши, но такой кнопки нет (например Mouse99) —
         # молча делать из этого клавишу нельзя.
         return None
+    elif kl in _KEY_ALIASES:
+        # Имена клавиш (в том числе «[», «kp_1», «prior») — до общего правила,
+        # иначе одиночный символ превратился бы в «[» вместо bracketleft, а
+        # KP_1 — в «Kp_1» и перестал срабатывать.
+        key = _KEY_ALIASES[kl]
     elif len(key) == 1:
         key = key.upper()
-    else:
-        kl = key.lower()
-        if kl in _KEY_ALIASES:
-            key = _KEY_ALIASES[kl]
-        elif re.fullmatch(r"f([1-9]|1[0-9]|2[0-4])", kl):
-            key = kl.upper()
-        elif re.fullmatch(r"[A-Za-z0-9_]+", key):
-            key = key.capitalize() if len(key) > 1 and kl not in ("xf86audioraisevolume",) else key
-            if kl.startswith("xf86"):
-                key = kl[:1] + kl[1:]
+    elif re.fullmatch(r"f([1-9]|1[0-9]|2[0-4])", kl):
+        key = kl.upper()
+    elif re.fullmatch(r"[A-Za-z0-9_]+", key):
+        key = key.capitalize() if len(key) > 1 and kl not in ("xf86audioraisevolume",) else key
+        if kl.startswith("xf86"):
+            key = kl[:1] + kl[1:]
     canon_mods = []
     for m in mods:
         cm = _MOD_ALIASES.get(m.lower())
@@ -531,7 +599,7 @@ def short_binding(binding: str) -> str:
     b = normalize_binding(binding) or str(binding)
     b = b.replace("Super+", "")
     parts = b.split("+")
-    parts[-1] = MOUSE_LABEL.get(parts[-1], parts[-1])
+    parts[-1] = MOUSE_LABEL.get(parts[-1]) or KEY_LABEL.get(parts[-1], parts[-1])
     return "+".join(parts)
 
 

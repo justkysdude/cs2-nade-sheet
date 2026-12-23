@@ -113,6 +113,35 @@ ov._apply_query_text = lambda q: setattr(ov, "query", q)
 ov._on_key_press(None, Ev("u", int(Gdk.ModifierType.CONTROL_MASK)))
 check("Ctrl+U clears query", ov.query == "", ov.query)
 
+# Позиция панели: кнопка «гребёнка» сохраняет её в конфиг, а оверлей ставит
+# панель туда, где её оставили (и не даёт уехать за монитор).
+class _Geom:
+    def __init__(self, w, h):
+        self.width, self.height = w, h
+
+
+def pos_ov(pos_x, pos_y, side="right", w=1920, h=1080):
+    o = ol.NadeOverlay.__new__(ol.NadeOverlay)
+    o.cfg = {"layout": {"pos_x": pos_x, "pos_y": pos_y, "side": side, "margin": 16}}
+    o._monitor_geom = _Geom(w, h)
+    o.panel_w, o.panel_h = 720, 900
+    o.panel_side = side
+    return o
+
+
+o = pos_ov(-1, -1)
+check("auto panel position: right edge with margin",
+      o._current_panel_pos() == (1920 - 720 - 16, 16), str(o._current_panel_pos()))
+o = pos_ov(-1, -1, side="left")
+check("auto panel position: left edge", o._current_panel_pos() == (16, 16),
+      str(o._current_panel_pos()))
+o = pos_ov(100, 50)
+check("dragged panel position is restored", o._current_panel_pos() == (100, 50),
+      str(o._current_panel_pos()))
+o = pos_ov(5000, 5000)
+check("dragged panel position is clamped to the monitor",
+      o._current_panel_pos() == (1920 - 720, 1080 - 900), str(o._current_panel_pos()))
+
 # ImageStore LRU default
 st = ol.ImageStore("/nonexistent")
 check("ImageStore cache capped at 64", st.max_items == 64, str(st.max_items))

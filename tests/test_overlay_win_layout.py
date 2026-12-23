@@ -223,6 +223,95 @@ for width in (720, 520, 420):
     check(f"w={width}: quit button asks for confirmation",
           (q or {}).get("arg") == "ask", str(q))
 
+# --- максимум ползунка «Ширина фото»: крупная карточка, одна на экране
+ov5 = make_ov()
+ov5.images = True
+ov5._photo_files = lambda rid: [("a.png", "куда"), ("b.png", "откуда")]
+ov5._frame_size = lambda path: (16, 9)
+orig_image, orig_imagetk = ow.Image, ow.ImageTk
+ow.Image, ow.ImageTk = object, object
+try:
+    for tw in (432, 460, 700, 1400):
+        ov5.cfg["layout"]["thumb_width"] = tw
+        ov5._card_cache = {}
+        flt = ov5._filtered()
+        pages = ov5._layout_for_width(flt)
+        m = ov5._card_metrics(flt[0])
+        stack = bool(m.get("stack"))
+        expect_stack = tw > 460
+        check(f"thumb {tw}: stack mode {'on' if expect_stack else 'off'}", stack == expect_stack,
+              str({k: m.get(k) for k in ("stack", "thumb_w", "thumb_h", "height")}))
+        check(f"thumb {tw}: photo fits the card", m["thumb_w"] <= m["cw"] + 0.01, str(m["thumb_w"]))
+        if stack:
+            check(f"thumb {tw}: one card per page",
+                  all(len(p) == 1 for p in pages), str([len(p) for p in pages][:5]))
+            check(f"thumb {tw}: text column is full width",
+                  abs(m["col_w"] - m["cw"]) < 0.01, str((m["col_w"], m["cw"])))
+            check(f"thumb {tw}: card taller than a 16:9 photo",
+                  m["height"] > m["thumb_h"] + 40.0, str((m["height"], m["thumb_h"])))
+    ov5.cfg["layout"]["thumb_width"] = 432
+    ov5._card_cache = {}
+    pages = ov5._layout_for_width(ov5._filtered())
+    check("thumb 432: default keeps normal stacked two-per-page cards",
+          any(len(p) > 1 for p in pages), str([len(p) for p in pages][:5]))
+finally:
+    ow.Image, ow.ImageTk = orig_image, orig_imagetk
+
+# --- положение панели из конфига (кнопка «гребёнка»)
+class FakeRoot:
+    def __init__(self):
+        self.geo = ""
+
+    def winfo_screenwidth(self):
+        return 1920
+
+    def winfo_screenheight(self):
+        return 1080
+
+    def geometry(self, g):
+        self.geo = g
+
+    def attributes(self, *_a):
+        pass
+
+
+class QuietCanvas:
+    def configure(self, **_kw):
+        pass
+
+
+ow._enum_monitor_rects = lambda: []
+ov6 = make_ov()
+ov6.root = FakeRoot()
+ov6.canvas = QuietCanvas()
+ov6.cfg["layout"]["panel_width"] = 720
+ov6.cfg["layout"]["margin"] = 16
+ov6.cfg["layout"]["side"] = "right"
+ov6.cfg["layout"]["pos_x"], ov6.cfg["layout"]["pos_y"] = -1, -1
+ov6._apply_geometry()
+check("auto position: right edge with margin", ov6.root.geo == "720x1048+1184+16", ov6.root.geo)
+ov6.cfg["layout"]["pos_x"], ov6.cfg["layout"]["pos_y"] = 100, 50
+ov6._apply_geometry()
+# панель 1048 px на экране 1080: по вертикали остаётся 32 px хода, поэтому y=32
+check("dragged position is applied", ov6.root.geo == "720x1048+100+32", ov6.root.geo)
+ov6.cfg["layout"]["pos_x"], ov6.cfg["layout"]["pos_y"] = 5000, 5000
+ov6._apply_geometry()
+check("dragged position is clamped to the screen", ov6.root.geo == "720x1048+1200+32", ov6.root.geo)
+
+# --- ручки перемещения в шапке
+for width in (720, 520):
+    ov7 = make_ov(width=width)
+    ov7._layout_for_width(ov7._filtered())
+    hits = {h["key"]: h for h in ov7.hits}
+    mv, hp = hits.get("move_btn"), hits.get("help_btn")
+    check(f"w={width}: move handle in the header", mv is not None and mv["cmd"] == "move_panel",
+          str(sorted(hits)))
+    check(f"w={width}: move handle doesn't cover help",
+          mv is not None and hp is not None and not overlap(mv["rect"], hp["rect"]),
+          str((mv and mv["rect"], hp and hp["rect"])))
+    check(f"w={width}: move handle inside panel",
+          mv is not None and inside(mv["rect"], width, ov7.panel_h), str(mv and mv["rect"]))
+
 print()
 print("RESULT:", "ALL PASS" if not fails else f"FAILED: {fails}")
 sys.exit(1 if fails else 0)

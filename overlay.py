@@ -365,6 +365,9 @@ class NadeOverlay:
         self._tag_cache: dict[str, object] = {}
         self._radar_cache: OrderedDict[str, object] = OrderedDict()
         self._hit_rects: list[dict] = []
+        # Перетаскивание панели кнопкой «гребёнка» в шапке: None — не тащим.
+        self._drag: dict | None = None
+        self._move_click_ts = 0.0
         self._hover_key: str | None = None
         self._cursor_pointer = None
         self._cursor_default = None
@@ -478,18 +481,40 @@ class NadeOverlay:
         self.panel_w = min(PANEL_WIDTH, max(520, geom.width - 2 * MARGIN))
         self.panel_h = max(480, geom.height - 2 * MARGIN)
         self.inner_w = self.panel_w - 2 * PAD_X
+        self._place_panel(self._current_panel_pos())
+        self.win.set_size_request(self.panel_w, self.panel_h)
+
+    def _current_panel_pos(self) -> tuple[int, int]:
+        """Где панель сейчас: из конфига (её перетащили) или у края с отступом."""
+        lay = self.cfg.get("layout") or {}
         try:
-            left = self.panel_side == "left"
-            on_edge = GtkLayerShell.Edge.LEFT if left else GtkLayerShell.Edge.RIGHT
-            off_edge = GtkLayerShell.Edge.RIGHT if left else GtkLayerShell.Edge.LEFT
-            GtkLayerShell.set_anchor(self.win, on_edge, True)
-            GtkLayerShell.set_anchor(self.win, off_edge, False)
-            GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.TOP, MARGIN)
-            GtkLayerShell.set_margin(self.win, on_edge, MARGIN)
-            GtkLayerShell.set_margin(self.win, off_edge, 0)
-            self.win.set_size_request(self.panel_w, self.panel_h)
-        except Exception:  # noqa: BLE001
-            pass
+            px, py = int(lay.get("pos_x", -1)), int(lay.get("pos_y", -1))
+        except (TypeError, ValueError):
+            px = py = -1
+        geom = getattr(self, "_monitor_geom", None)
+        if px >= 0 and py >= 0 and geom is not None:
+            return (max(0, min(px, max(0, geom.width - self.panel_w))),
+                    max(0, min(py, max(0, geom.height - self.panel_h))))
+        if geom is None:
+            return 0, 0
+        x = MARGIN if self.panel_side == "left" else geom.width - self.panel_w - MARGIN
+        return max(0, x), MARGIN
+
+    def _place_panel(self, pos: tuple[int, int]) -> None:
+        """Ставит панель в точку (логические px от угла монитора) через anchors+margins."""
+        try:
+            edges = (GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT,
+                     GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.BOTTOM)
+            for edge in edges:
+                GtkLayerShell.set_anchor(self.win, edge, False)
+            GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.TOP, True)
+            GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.LEFT, True)
+            GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.TOP, int(pos[1]))
+            GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.LEFT, int(pos[0]))
+            GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.RIGHT, 0)
+            GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.BOTTOM, 0)
+        except Exception as e:  # noqa: BLE001
+            log(f"place panel error: {e!r}")
 
     def _kb(self, action_id: str) -> str:
         """Текущая привязка действия (например, 'Super+F10')."""
@@ -786,12 +811,14 @@ class NadeOverlay:
             | Gdk.EventMask.ENTER_NOTIFY_MASK
             | Gdk.EventMask.LEAVE_NOTIFY_MASK
             | Gdk.EventMask.SCROLL_MASK
+            | Gdk.EventMask.BUTTON_RELEASE_MASK
         )
         self.win.set_can_focus(True)
         self.win.add_events(Gdk.EventMask.KEY_PRESS_MASK)
         self.win.connect("button-press-event", self._on_button_press)
         self.win.connect("motion-notify-event", self._on_motion)
         self.win.connect("leave-notify-event", self._on_leave)
+        self.win.connect("button-release-event", self._on_button_release)
         self.win.connect("scroll-event", self._on_scroll)
         self.win.connect("key-press-event", self._on_key_press)
 
@@ -911,7 +938,7 @@ class NadeOverlay:
 
     def _input_rects(self) -> list:
         """Input region: кнопки (обычный режим) или вся панель (режим мыши/крупный кадр)."""
-        if self.mouse_mode or self.big_open:
+        if self.mouse_mode or self.big_open or self._drag is not None:
             return [{"rect": (0.0, 0.0, float(self.panel_w), float(self.panel_h))}]
         return self._hit_rects
 
@@ -968,6 +995,8 @@ class NadeOverlay:
             self.win.queue_draw()
 
     def _on_motion(self, _widget, event) -> bool:
+        if self._drag is not None:
+            return self._drag_motion(event)
         if self.visible:
             it = self._hit_test(self._hit_rects, event.x, event.y)
             self._set_hover(it["key"] if it else None)
@@ -976,6 +1005,72 @@ class NadeOverlay:
     def _on_leave(self, _widget, _event) -> bool:
         self._set_hover(None)
         return False
+
+    # ------------------------------------------------- перемещение панели
+    def _move_press(self, event) -> None:
+        """ЛКМ по «гребёнке» — тащим; второй клик подряд — вернуть панель к краю."""
+        import time as _time
+        now = _time.monotonic()
+        if now - self._move_click_ts < 0.45:
+            self._move_click_ts = 0.0
+            self._save_panel_pos(-1, -1)
+            self._apply_panel_geometry()
+            self.win.queue_draw()
+            return
+        self._move_click_ts = now
+        x, y = self._current_panel_pos()
+        self._drag = {"px": float(event.x_root), "py": float(event.y_root),
+                      "x": float(x), "y": float(y), "cur": (int(x), int(y))}
+        # Пока тащим, вся панель ловит мышь: иначе движение за пределами кнопки
+        # не дойдёт до оверлея.
+        self._set_input_region(self._input_rects(), commit=True)
+        self._set_hover(None)
+        try:
+            display = self.win.get_display() or Gdk.Display.get_default()
+            if display is not None:
+                gw = self.win.get_window()
+                if gw is not None:
+                    gw.set_cursor(Gdk.Cursor.new_from_name(display, "grabbing"))
+        except Exception:  # noqa: BLE001
+            pass
+        log(f"panel drag start at {x},{y}")
+
+    def _drag_motion(self, event) -> bool:
+        d = self._drag
+        if not d:
+            return False
+        geom = getattr(self, "_monitor_geom", None)
+        x = int(round(d["x"] + (float(event.x_root) - d["px"])))
+        y = int(round(d["y"] + (float(event.y_root) - d["py"])))
+        if geom is not None:
+            x = max(0, min(x, max(0, geom.width - self.panel_w)))
+            y = max(0, min(y, max(0, geom.height - self.panel_h)))
+        d["cur"] = (x, y)
+        self._place_panel((x, y))
+        return True
+
+    def _on_button_release(self, _widget, event) -> bool:
+        d = self._drag
+        if d is None:
+            return False
+        self._drag = None
+        self._set_cursor(False)
+        x, y = d.get("cur") or self._current_panel_pos()
+        self._save_panel_pos(x, y)
+        self._set_input_region(self._input_rects(), commit=True)
+        log(f"panel drag end at {x},{y}")
+        return True
+
+    def _save_panel_pos(self, x: int, y: int) -> None:
+        """Запоминает позицию панели в config.json (-1 — вернуть к краю)."""
+        try:
+            cfg = ncfg.load_config()
+            lay = dict(cfg.get("layout") or {})
+            lay["pos_x"], lay["pos_y"] = int(x), int(y)
+            cfg["layout"] = lay
+            self.cfg = ncfg.save_config(cfg)
+        except Exception as e:  # noqa: BLE001
+            log(f"save panel pos error: {e!r}")
 
     # ----------------------------------------------------- search / keyboard
     def _set_search_active(self, active: bool) -> None:
@@ -1120,6 +1215,9 @@ class NadeOverlay:
         it = self._hit_test(self._hit_rects, event.x, event.y)
         if it is None:
             return False
+        if it.get("cmd") == "move_panel":
+            self._move_press(event)
+            return True
         cmd, arg = str(it["cmd"]), it.get("arg")
         log(f"click {cmd}({arg}) at {event.x:.0f},{event.y:.0f}")
         req: dict = {"cmd": cmd}
@@ -1735,6 +1833,10 @@ class NadeOverlay:
             "rect": (x0 + inner - 25.0, 14.5, 25.0, 22.0),
             "layout": self._layout("?", "Noto Sans Bold 13"),
         }
+        move_btn = {
+            "key": "move_btn",
+            "rect": (x0 + inner - 56.0, 14.5, 25.0, 22.0),
+        }
         help_close = {
             "key": "help_close",
             "rect": (x0 + inner - 82.0, cards_top + 6.0, 78.0, 24.0),
@@ -1773,6 +1875,7 @@ class NadeOverlay:
             "cards_bottom": cards_bottom,
             "footer_buttons": footer_buttons,
             "help_btn": help_btn,
+            "move_btn": move_btn,
             "help_close": help_close,
             "help_studio": help_studio,
             "help_quit": help_quit,
@@ -1834,6 +1937,13 @@ class NadeOverlay:
                 "tip_title": "Поиск по словам",
                 "tip_hint": f"ЛКМ или {self._kb('toggle_search')} — ввести слова "
                             "(название, место, описание, тип); Enter/Esc — вернуться в игру",
+            })
+        mb = ch.get("move_btn")
+        if mb is not None:
+            items.append({
+                "key": "move_btn", "rect": mb["rect"], "cmd": "move_panel", "arg": None,
+                "tip_title": "Двигать панель",
+                "tip_hint": "ЛКМ и тяни — панель поедет за курсором · второй клик — к краю",
             })
         hb = ch.get("help_btn")
         if hb is not None:
@@ -1988,7 +2098,11 @@ class NadeOverlay:
         # Фото занимает столько, сколько задано в Студии (по умолчанию 432 px),
         # но не съедает колонку с инструкцией: ей остаётся минимум 200 px вместе
         # с зазором 12 px. В панели 720 px это ровно 432 + 12 + 200.
-        thumb_w = min(THUMB_W, max(160.0, content_w - 212.0))
+        # Ползунок «Ширина фото» дальше обычных 460 px — крупная карточка:
+        # фото во всю ширину, текст под ним, одна на экран.
+        stack = bool(use_img and THUMB_W > max(460.0, content_w - 212.0) + 0.5)
+        thumb_w = (min(THUMB_W, content_w) if stack
+                   else min(THUMB_W, max(160.0, content_w - 212.0)))
         frames: list[tuple[str, float]] = []
         thumb_h = thumb_w * 9.0 / 16.0
         if use_img:
@@ -2000,7 +2114,7 @@ class NadeOverlay:
                     # Два кадра рядом: общая высота, ширины по пропорциям.
                     thumb_h = thumb_w / sum(ars)
                     frames = list(zip(files, ars))
-        col_w = content_w - thumb_w - THUMB_GAP if use_img else content_w
+        col_w = content_w if (not use_img or stack) else content_w - thumb_w - THUMB_GAP
 
         # 2D-схема: только если есть радар и координаты броска.
         use_mm = bool(self.minimap and mmap.has_minimap(r))
@@ -2037,11 +2151,13 @@ class NadeOverlay:
         if use_img:
             # Картинка-подсказка слева, текст в колонке справа.
             col_items = []
-            yy = 0.0
+            yy = thumb_h + 8.0 if stack else 0.0
             if guide_txt:
                 # Не обрезаем инструкцию: карточка может быть выше картинки,
                 # зато все 4 шага остаются читаемыми.
-                g_lay = self._layout_clamped(guide_txt, FONT_DESC, col_w, thumb_h * 1.8)
+                # Под фото места много: разрешаем до 6 строк (≈20 px строка).
+                g_lay = self._layout_clamped(guide_txt, FONT_DESC, col_w,
+                                             120.0 if stack else thumb_h * 1.8)
                 if g_lay is not None:
                     _gw, gh2 = self._pixel_size(g_lay)
                     col_items.append({"kind": "guide", "layout": g_lay, "y": yy,
@@ -2057,7 +2173,7 @@ class NadeOverlay:
                                   "h": box_h, "box_h": box_h})
                 yy += box_h + 5.0
             if note:
-                avail = thumb_h - yy
+                avail = 100.0 if stack else (thumb_h - yy)
                 if avail > 12.0:
                     d_lay = self._layout_clamped("Заметка: " + note, FONT_DESC, col_w, avail)
                     if d_lay is not None:
@@ -2069,7 +2185,9 @@ class NadeOverlay:
                 "rid": r["id"], "w": thumb_w, "h": thumb_h,
                 "community": bool(r.get("community")), "frames": frames,
             }
-            parts["col"] = {"x": thumb_w + THUMB_GAP, "w": col_w, "items": col_items}
+            parts["col"] = {"x": 0.0 if stack else thumb_w + THUMB_GAP,
+                            "w": col_w, "items": col_items}
+            parts["stack"] = stack
             h += 7.0 + max(thumb_h, yy)
         else:
             if guide_lay is not None:
@@ -2107,6 +2225,13 @@ class NadeOverlay:
         cur_h = 0.0
         for r in self.filtered:
             part = self.partials[r["id"]]
+            if part.get("stack") and part.get("thumb"):
+                # Крупная карточка занимает экран одна.
+                if cur:
+                    pages.append(cur)
+                    cur, cur_h = [], 0.0
+                pages.append([part])
+                continue
             need = part["height"] if not cur else part["height"] + CARD_GAP
             if cur and cur_h + need > avail:
                 pages.append(cur)
@@ -2123,6 +2248,8 @@ class NadeOverlay:
         # Координаты звёздочек избранного на карточках текущей страницы.
         cur_page = self.pages[self.page] if self.pages else []
         y_card = self.chrome["cards_top"]
+        if len(cur_page) == 1 and cur_page[0].get("stack") and cur_page[0]["height"] < avail:
+            y_card += (avail - cur_page[0]["height"]) / 2.0
         star_x = (PAD_X + CARD_PAD_X + (self.inner_w - 2 * CARD_PAD_X) - 26.0)
         for part in cur_page:
             part["fav_rect"] = (float(star_x), y_card + CARD_TOP_PAD, 26.0, 21.0)
@@ -2215,7 +2342,8 @@ class NadeOverlay:
         pg_txt = f"{self.page + 1} / {npages}" if npages else "0 / 0"
         pg_lay = self._layout(pg_txt, FONT_PAGE)
         pw, _ph = self._pixel_size(pg_lay)
-        self._draw_layout(cr, pg_lay, x0 + inner - pw - 34.0, 18.0, ACCENT)
+        self._draw_layout(cr, pg_lay, x0 + inner - pw - 65.0, 18.0, ACCENT)
+        self._draw_move_button(cr)
         self._draw_help_button(cr)
         self._draw_search_box(cr)
 
@@ -2471,6 +2599,33 @@ class NadeOverlay:
         lay = hb["layout"]
         tw, th = self._pixel_size(lay)
         self._draw_layout(cr, lay, x + (w - tw) / 2.0, y + (h - th) / 2.0, tcolor)
+
+    def _draw_move_button(self, cr) -> None:
+        mb = self.chrome.get("move_btn") if self.chrome else None
+        if mb is None:
+            return
+        x, y, w, h = mb["rect"]
+        hovered = self._hover_key == "move_btn"
+        dragging = self._drag is not None
+        rounded_rect(cr, x, y, w, h, h / 2.0)
+        if dragging:
+            set_color(cr, ACCENT, 1.0)
+            cr.fill()
+            fg = "#1c111a"
+        else:
+            set_color(cr, "#3a2838" if hovered else CHIP_BG, 0.98)
+            cr.fill_preserve()
+            set_color(cr, ACCENT if hovered else CHIP_BORDER, 0.95 if hovered else 0.8)
+            cr.set_line_width(1.1)
+            cr.stroke()
+            fg = TEXT if hovered else ACCENT
+        # «гребёнка»: две колонки по три точки
+        set_color(cr, fg, 0.95)
+        cx, cy = x + w / 2.0, y + h / 2.0
+        for dx in (-3.5, 3.5):
+            for dy in (-5.0, 0.0, 5.0):
+                cr.arc(cx + dx, cy + dy, 1.35, 0.0, 6.283185307)
+                cr.fill()
 
     def _open_big(self, rid: str | None = None) -> bool:
         """Крупный кадр: переданная раскидка (кнопка ↗), иначе под курсором,
@@ -2749,6 +2904,7 @@ class NadeOverlay:
         lines = [
             "Мышь: клик по чипам, звёздам ☆/★, полю поиска, кнопкам подвала; наведи — появится подсказка.",
             f"Режим мыши ({self._kb_short('toggle_mouse')}): вся панель ловит мышь и колесо; выкл — клики вне кнопок идут в игру.",
+            "Двигать панель — «гребёнка» в шапке (рядом с «?»): ЛКМ и тяни, двойной клик — вернуть к краю.",
             f"Поиск ({self._kb_short('toggle_search')}): слова через пробел; Enter/Esc — вернуться в игру. "
             f"Избранное — {self._kb_short('toggle_fav_only')} или ★ на карточке.",
         ]

@@ -369,6 +369,9 @@ class WinOverlay:
         self._mouse_pressed: set[str] = set()
         self._wheel_ts = 0.0
         self._cursor_on_overlay = False
+        # Перетаскивание панели кнопкой «гребёнка» в шапке: None — не тащим.
+        self._drag: dict | None = None
+        self._drag_pos: tuple[int, int] | None = None
         self._quit_armed = False
         self._quit_timer = None
         self._hotkeys_q: "queue.Queue[str]" = queue.Queue()
@@ -650,13 +653,9 @@ class WinOverlay:
         except OSError:
             pass
 
-    def _apply_geometry(self):
+    def _monitor_rect(self) -> tuple[int, int, int, int]:
+        """(x, y, w, h) выбранного монитора в физических px; основной — запасной."""
         lay = self.cfg["layout"]
-        d = self.dpi
-        margin = int(round(lay["margin"] * d))
-        side = "left" if lay.get("side") == "left" else "right"
-        self.panel_side = side
-        # Выбор монитора: 0..N-1 из конфига; -1 или недоступный → основной.
         mons = _enum_monitor_rects()
         rect = None
         if mons:
@@ -670,11 +669,16 @@ class WinOverlay:
                 primary = next((m for m in mons if m.get("primary")), None)
                 rect = primary or mons[0]
         if rect is not None:
-            sw, sh = rect["w"], rect["h"]
-            ox, oy = rect["x"], rect["y"]
-        else:
-            sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-            ox, oy = 0, 0
+            return rect["x"], rect["y"], rect["w"], rect["h"]
+        return 0, 0, self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+
+    def _apply_geometry(self):
+        lay = self.cfg["layout"]
+        d = self.dpi
+        margin = int(round(lay["margin"] * d))
+        side = "left" if lay.get("side") == "left" else "right"
+        self.panel_side = side
+        ox, oy, sw, sh = self._monitor_rect()
         # Не даём панели стать шире/выше логического экрана (маленькие экраны с
         # масштабом 150–200 %): иначе футер и карточки уезжают за край.
         self.panel_w = min(int(lay["panel_width"]), max(420, int((sw - 2 * margin) / d)))
@@ -682,6 +686,14 @@ class WinOverlay:
         pw, ph = int(round(self.panel_w * d)), int(round(self.panel_h * d))
         x = (ox + margin) if side == "left" else (ox + sw - pw - margin)
         y = oy + margin
+        # Панель перетащили кнопкой «гребёнка» — ставим туда, где оставили.
+        try:
+            px, py = int(lay.get("pos_x", -1)), int(lay.get("pos_y", -1))
+        except (TypeError, ValueError):
+            px = py = -1
+        if px >= 0 and py >= 0:
+            x = ox + int(round(px * d))
+            y = oy + int(round(py * d))
         # Не даём окну уехать за монитор: на высоком DPI/маленьком экране
         # правая панель могла получить отрицательный x и «не открыться».
         x = max(ox, min(x, ox + max(0, sw - pw)))
@@ -744,7 +756,8 @@ class WinOverlay:
 
     def _desired_through(self) -> bool:
         return not (self.mouse_mode or self.search_active
-                    or getattr(self, "big_open", False))
+                    or getattr(self, "big_open", False)
+                    or getattr(self, "_drag", None) is not None)
 
     def _set_click_through(self, through: bool):
         """WS_EX_TRANSPARENT (клики проходят в игру) + topmost. Не трогает окно,
@@ -907,7 +920,7 @@ class WinOverlay:
             if IS_WIN and self.visible:
                 self._ticks += 1
                 if not self.mouse_mode and not self.search_active and not getattr(
-                        self, "big_open", False):
+                        self, "big_open", False) and getattr(self, "_drag", None) is None:
                     pos = self._cursor_logical()
                     rec = self._hit_at(pos[0], pos[1]) if pos else None
                     # Запоминаем для хука мыши: клик по кнопке интерфейса — это
@@ -1157,7 +1170,20 @@ class WinOverlay:
                  "EQUAL": 0xBB, "COMMA": 0xBC, "PERIOD": 0xBE, "SLASH": 0xBF,
                  "BACKSLASH": 0xDC, "PRINT": 0x2C, "SEMICOLON": 0xBA, "APOSTROPHE": 0xDE,
                  "GRAVE": 0xC0, "BRACKET_LEFT": 0xDB, "BRACKET_RIGHT": 0xDD,
-                 "BRACKETLEFT": 0xDB, "BRACKETRIGHT": 0xDD, "PLUS": 0xBB}
+                 "BRACKETLEFT": 0xDB, "BRACKETRIGHT": 0xDD, "PLUS": 0xBB,
+                 "MENU": 0x5D, "APPS": 0x5D, "PAUSE": 0x13, "BREAK": 0x13,
+                 "NUM_LOCK": 0x90, "NUMLOCK": 0x90, "CAPS_LOCK": 0x14, "CAPSLOCK": 0x14,
+                 "SCROLL_LOCK": 0x91, "SCROLLLOCK": 0x91,
+                 # Цифровой блок: у Windows это отдельные VK 0x60–0x6F, а не
+                 # верхний ряд цифр. KP_Enter — тот же VK_RETURN, что и Enter.
+                 "KP_ENTER": 0x0D, "KP_RETURN": 0x0D,
+                 "KP_MULTIPLY": 0x6A, "KP_ADD": 0x6B, "KP_SEPARATOR": 0x6C,
+                 "KP_SUBTRACT": 0x6D, "KP_DECIMAL": 0x6E, "KP_DIVIDE": 0x6F,
+                 "KP_BEGIN": 0x0C, "CLEAR": 0x0C,
+                 # «=» на цифровом блоке Windows отдаёт как NEC '=' (0x92).
+                 "KP_EQUAL": 0x92, "OEM_NEC_EQUAL": 0x92}
+        for _i in range(10):
+            table[f"KP_{_i}"] = 0x60 + _i
         if k in table:
             return table[k]
         if len(key) == 1 and IS_WIN:
@@ -1351,13 +1377,21 @@ class WinOverlay:
 
     def _kb_short(self, aid):
         # На Windows подсказки должны показывать «Win+F1», а не «F1» (как в Sway).
-        b = ncfg.normalize_binding(self._kb(aid)) or self._kb(aid)
+        raw = self._kb(aid)
+        cache = getattr(self, "_kb_short_cache", None)
+        if cache is None:
+            cache = self._kb_short_cache = {}
+        got = cache.get(raw)
+        if got is not None:
+            return got
+        b = ncfg.normalize_binding(raw) or raw
         b = b.replace("Super+", "Win+")
         token = ncfg.mouse_button(b)
         if token:
             parts = b.split("+")
             parts[-1] = ncfg.MOUSE_LABEL.get(token, token)
             b = "+".join(parts)
+        cache[raw] = b
         return b
 
     # ----------------------------------------------------------- commands
@@ -2038,7 +2072,8 @@ class WinOverlay:
     def _card_metrics(self, r):
         cache = getattr(self, "_card_cache", None)
         ckey = (r.get("id"), bool(self.images), bool(getattr(self, "minimap", True)),
-                self.panel_w, self.dpi, round(float(getattr(self, "scale", 1.0)), 3))
+                self.panel_w, self.dpi, round(float(getattr(self, "scale", 1.0)), 3),
+                float(self.cfg["layout"].get("thumb_width") or 0))
         if cache is not None:
             hit = cache.get(ckey)
             if hit is not None:
@@ -2048,10 +2083,15 @@ class WinOverlay:
         # Фото занимает столько, сколько задано в Студии (по умолчанию 432 px),
         # но не съедает колонку с инструкцией: ей остаётся минимум 200 px вместе
         # с зазором 12 px. В панели 720 px это ровно 432 + 12 + 200.
-        thumb_w = min(float(self.cfg["layout"]["thumb_width"]), max(180.0, cw - 212.0))
-        thumb_h = thumb_w * 9.0 / 16.0
+        want_thumb = float(self.cfg["layout"]["thumb_width"])
         files = self._photo_files(r["id"])
         use_img = bool(self.images and Image is not None and ImageTk is not None and files)
+        # Ползунок «Ширина фото» дальше обычных 460 px — это режим крупной
+        # карточки: фото во всю ширину карточки, текст под ним, одна на экран.
+        stack = bool(use_img and want_thumb > max(460.0, cw - 212.0) + 0.5)
+        thumb_w = (min(want_thumb, cw) if stack
+                   else min(want_thumb, max(180.0, cw - 212.0)))
+        thumb_h = thumb_w * 9.0 / 16.0
         frames = []
         if use_img and len(files) == 2:
             sizes = [self._frame_size(p) for p, _ in files]
@@ -2070,7 +2110,7 @@ class WinOverlay:
         if console and not console.startswith("setpos"):
             console = ""
         desc = ncfg.lineup_note(r)
-        col_w = cw - thumb_w - 12 if use_img else cw
+        col_w = cw if (not use_img or stack) else cw - thumb_w - 12
         use_mm = bool(getattr(self, "minimap", True) and mmap.has_minimap(r))
         mm_size = 0.0
         if use_mm:
@@ -2085,7 +2125,7 @@ class WinOverlay:
         if guide and use_img:
             # Не обрезаем инструкцию под высоту фото: карточка может быть
             # немного выше, зато все шаги остаются на месте.
-            max_lines = max(4, int((thumb_h * 1.8) // max(1.0, lh)))
+            max_lines = (8 if stack else max(4, int((thumb_h * 1.8) // max(1.0, lh))))
             guide_text = self._fit_lines(guide, self.f_small, col_w, max_lines)
         guide_h = self._wrap_lines(guide_text, self.f_small, col_w) * lh if guide_text else 0
         overhead = (guide_h + 4 if guide_text else 0) + (cons_h + 5 if console else 0)
@@ -2094,7 +2134,9 @@ class WinOverlay:
         desc_h = 0
         desc_text = ""
         if desc:
-            if use_img:
+            if stack:
+                max_lines = 4
+            elif use_img:
                 room = thumb_h - overhead
                 max_lines = int(room // max(1.0, lh)) if room >= lh else 0
             else:
@@ -2104,9 +2146,14 @@ class WinOverlay:
                 if desc_text:
                     desc_h = self._wrap_lines(desc_text, self.f_small, col_w) * lh
         text_h = overhead + desc_h
-        body_h = max(thumb_h if use_img else 0.0, text_h)
+        if stack:
+            # Текст под фото: ширина полная, высота складывается.
+            body_h = thumb_h + 8.0 + text_h
+        else:
+            body_h = max(thumb_h if use_img else 0.0, text_h)
         h = 11 + 21 + 6 + title_h + 7 + body_h + 11
         m = {"height": h + 4, "use_img": use_img, "thumb_w": thumb_w, "thumb_h": thumb_h,
+             "stack": stack,
              "title": title, "title_h": title_h, "guide": guide_text,
              "console": console, "desc": desc_text, "col_w": col_w, "cw": cw, "pad": pad,
              "use_mm": use_mm, "mm_size": mm_size, "frames": frames}
@@ -2269,7 +2316,11 @@ class WinOverlay:
                 fx += bw + gap_f
         hits.extend(self._footer_buttons)
         self._footer_top = footer_top
-        # ? и поиск
+        # «гребёнка» (двигать панель), ? и поиск
+        self._move_rect = (PAD + inner - 56.0, 14.5, 25.0, 22.0)
+        hits.append({"key": "move_btn", "rect": self._move_rect, "cmd": "move_panel", "arg": None,
+                     "tip_title": "Двигать панель",
+                     "tip_hint": "ЛКМ и тяни — панель поедет за курсором · двойной клик — к краю"})
         self._help_rect = (PAD + inner - 25.0, 14.5, 25.0, 22.0)
         hits.append({"key": "help_btn", "rect": self._help_rect, "cmd": "toggle_help", "arg": None,
                      "tip_title": "Все горячие клавиши",
@@ -2293,6 +2344,13 @@ class WinOverlay:
         for r in filtered:
             m = self._card_metrics(r)
             r["_m"] = m
+            if m.get("stack"):
+                # Фото во всю ширину: карточка крупная, на экране она одна.
+                if cur:
+                    pages.append(cur)
+                    cur, cur_h = [], 0.0
+                pages.append([r])
+                continue
             need = m["height"] if not cur else m["height"] + 10.0
             if cur and cur_h + need > avail:
                 pages.append(cur)
@@ -2308,6 +2366,10 @@ class WinOverlay:
         self._page_rects = []
         cy = cards_top
         page_rows = pages[self.page] if pages and self.page < len(pages) else []
+        if len(page_rows) == 1:
+            m1 = page_rows[0].get("_m") or {}
+            if m1.get("stack") and m1["height"] < avail:
+                cy = cards_top + (avail - m1["height"]) / 2.0
         for r in page_rows:
             m = r.get("_m") or self._card_metrics(r)
             card_rect = (PAD, cy, inner, m["height"])
@@ -2368,14 +2430,15 @@ class WinOverlay:
         pg = f"{self.page + 1} / {len(pages)}"
         pg_w = self._ms(self.f_chip, pg)
         title = self._elide(self.cfg["texts"]["title"], self.f_title,
-                            (PAD + inner - 34 - pg_w - 12) - (PAD + 14))
+                            (PAD + inner - 65 - pg_w - 12) - (PAD + 14))
         self._text(PAD + 14, title_y, title, self.f_title, th["text"])
         sub = (f"{self.total} раскидок · {len(self.maps)} карт · csnades.gg"
                + (f" · своих: {sum(1 for r in self.lineups if r.get('custom'))}" if any(r.get('custom') for r in self.lineups) else ""))
         self._text(PAD + 14, getattr(self, "_sub_y", 43.0),
                    self._elide(sub, self.f_sub, inner - 28), self.f_sub, th["muted"])
-        self._text(PAD + inner - 34, title_y + self._lh(self.f_title) / 2.0, pg,
+        self._text(PAD + inner - 65, title_y + self._lh(self.f_title) / 2.0, pg,
                    self.f_chip, th["accent"], anchor="e")
+        self._draw_move_button(th)
         hx, hy, hw, hh = self._help_rect
         hov_h = self.hover == "help_btn"
         self._round_rect(hx, hy, hw, hh, 11, fill=(th["accent"] if self.help_open else ("#3a2838" if hov_h else th["chip_bg"])),
@@ -2402,7 +2465,7 @@ class WinOverlay:
         # чипы/кнопки hits — рисуем по типам
         for rec in self.hits:
             key = rec["key"]
-            if key == "help_btn" or key == "search_box" or key == "search_clear":
+            if key in ("help_btn", "move_btn", "search_box", "search_clear"):
                 continue
             if (key.startswith("fav:") or key.startswith("big:")
                     or key in ("help_close", "help_studio", "help_quit")):
@@ -2471,6 +2534,7 @@ class WinOverlay:
             c.scale("all", 0, 0, self.dpi, self.dpi)
         if self.search_active:
             self.entry.lift()
+        self._rendered = True
         self._schedule_prewarm()
 
     def _schedule_prewarm(self, delay: int = 250) -> None:
@@ -2487,7 +2551,8 @@ class WinOverlay:
         if not self.lineups:
             return
         sig = (bool(self.images), bool(self.minimap), self.panel_w, self.dpi,
-               round(float(self.scale), 3))
+               round(float(self.scale), 3),
+               float(self.cfg["layout"].get("thumb_width") or 0))
         if sig != getattr(self, "_prewarm_sig", None) or not hasattr(self, "_prewarm_order"):
             self._prewarm_sig = sig
             self._prewarm_i = 0
@@ -2638,11 +2703,17 @@ class WinOverlay:
                                    self.f_small, th["dim"], anchor="center")
                         self._text(body_x + tw / 2, cyy + th_h / 2 + 15, "не удалось загрузить фото",
                                    self.f_small, th["dim"], anchor="center")
-                col_x = body_x + tw + 12
-                col_w = m["col_w"]
+                if m.get("stack"):
+                    # Фото во всю ширину, инструкция и setpos — под ним.
+                    col_x, col_w = body_x, m["cw"]
+                    ty = cyy + th_h + 8
+                else:
+                    col_x = body_x + tw + 12
+                    col_w = m["col_w"]
+                    ty = cyy
             else:
                 col_x, col_w = body_x, m["cw"]
-            ty = cyy
+                ty = cyy
             if m.get("guide"):
                 self._text(col_x, ty, m["guide"], self.f_small, "#e7d4e1", width=col_w)
                 ty += self._wrap_lines(m["guide"], self.f_small, col_w) * self._lh(self.f_small) + 4
@@ -2977,6 +3048,8 @@ class WinOverlay:
             "наведи курсор — появится подсказка.",
             "Режим мыши (" + self._kb_short("toggle_mouse") + "): вся панель ловит мышь "
             "и колесо; выкл — клики проходят в игру.",
+            "Двигать панель — «гребёнка» в шапке (рядом с «?»): ЛКМ и тяни в любое "
+            "место экрана, двойной клик — вернуть к краю.",
             "Выгрузить оверлей — кнопка справа внизу: второй клик подтверждает; "
             "запустить снова — ярлык или ./run.sh start.",
         ]
@@ -3065,6 +3138,22 @@ class WinOverlay:
         self._round_rect(qx + 0.5, qy + 0.5, qw - 1, qh - 1, 7, fill=fill, outline=outline, width=1)
         self._text(qx + qw / 2, qy + qh / 2, label, self.f_small, tcol, anchor="center")
 
+    def _draw_move_button(self, th):
+        """Кнопка-«гребёнка»: тянется мышью, панель едет за курсором."""
+        mx, my, mw, mh = self._move_rect
+        hov = self.hover == "move_btn"
+        dragging = self._drag is not None
+        self._round_rect(mx, my, mw, mh, mh / 2,
+                         fill=(th["accent"] if dragging else ("#3a2838" if hov else th["chip_bg"])),
+                         outline=(th["accent"] if (hov or dragging) else th["chip_border"]), width=1)
+        fg = "#1c111a" if dragging else (th["text"] if hov else th["accent"])
+        cx, cy = mx + mw / 2.0, my + mh / 2.0
+        for dx in (-3.5, 3.5):
+            for dy in (-4.5, 0.0, 4.5):
+                self.canvas.create_oval(cx + dx - 1.3, cy + dy - 1.3,
+                                        cx + dx + 1.3, cy + dy + 1.3,
+                                        fill=fg, outline="", width=0)
+
     def _draw_hover_tip(self):
         self.canvas.delete("tip")
         if not self.hover:
@@ -3090,10 +3179,76 @@ class WinOverlay:
         if hint:
             self._text(bx + 11, by + 23, hint, self.f_small, th["muted"], width=bw - 20, tags=("tip",))
 
+    # ------------------------------------------------- перемещение панели
+    def _move_press(self, event):
+        """ЛКМ по «гребёнке»: начинаем тащить панель за курсором."""
+        self._drag = {"sx": int(event.x_root), "sy": int(event.y_root),
+                      "wx": int(self.root.winfo_x()), "wy": int(self.root.winfo_y())}
+        self._drag_pos = (self._drag["wx"], self._drag["wy"])
+        try:
+            self.canvas.configure(cursor="fleur")
+        except Exception:  # noqa: BLE001
+            pass
+        self._update_click_through()
+
+    def _on_drag_move(self, event):
+        d = self._drag
+        if d is None:
+            return
+        x = d["wx"] + (int(event.x_root) - d["sx"])
+        y = d["wy"] + (int(event.y_root) - d["sy"])
+        ox, oy, sw, sh = self._monitor_rect()
+        pw = int(round(self.panel_w * self.dpi))
+        ph = int(round(self.panel_h * self.dpi))
+        x = max(ox, min(x, ox + max(0, sw - pw)))
+        y = max(oy, min(y, oy + max(0, sh - ph)))
+        self._drag_pos = (x, y)
+        self.root.geometry(f"+{x}+{y}")
+
+    def _on_drag_end(self, _event):
+        if self._drag is None:
+            return
+        self._drag = None
+        try:
+            self.canvas.configure(cursor="")
+        except Exception:  # noqa: BLE001
+            pass
+        pos = self._drag_pos or (self.root.winfo_x(), self.root.winfo_y())
+        ox, oy, _sw, _sh = self._monitor_rect()
+        self._persist_pos(round((pos[0] - ox) / self.dpi), round((pos[1] - oy) / self.dpi))
+        self._update_click_through()
+
+    def _on_double_click(self, event):
+        rec = self._hit_at(event.x / self.dpi, event.y / self.dpi)
+        if rec and rec.get("cmd") == "move_panel":
+            self._drag = None
+            try:
+                self.canvas.configure(cursor="")
+            except Exception:  # noqa: BLE001
+                pass
+            self._persist_pos(-1, -1)
+            self._apply_geometry()
+            self.render()
+
+    def _persist_pos(self, px: int, py: int) -> None:
+        """Запоминает позицию панели в config.json (-1 — вернуть к краю)."""
+        self.cfg["layout"]["pos_x"], self.cfg["layout"]["pos_y"] = int(px), int(py)
+        try:
+            cfg = ncfg.load_config()
+            lay = dict(cfg.get("layout") or {})
+            lay["pos_x"], lay["pos_y"] = int(px), int(py)
+            cfg["layout"] = lay
+            ncfg.save_config(cfg)
+        except Exception:  # noqa: BLE001
+            _log_error("overlay-error.log", traceback.format_exc())
+
     # --------------------------------------------------------------- events
     def _bind_events(self):
         c = self.canvas
         c.bind("<Button-1>", self._on_click)
+        c.bind("<B1-Motion>", self._on_drag_move)
+        c.bind("<ButtonRelease-1>", self._on_drag_end)
+        c.bind("<Double-Button-1>", self._on_double_click)
         c.bind("<Motion>", self._on_motion)
         c.bind("<Leave>", lambda e: self._set_hover(None))
         c.bind("<MouseWheel>", self._on_wheel)
@@ -3106,6 +3261,13 @@ class WinOverlay:
 
     def _on_map(self):
         self._last_ex = None
+        # После показа окно могло оказаться не там, где просили (менеджер окон
+        # ставит панель по-своему): повторяем геометрию уже на экране, иначе
+        # перетащенная позиция терялась до следующего скрытия/показа.
+        try:
+            self._apply_geometry()
+        except Exception:  # noqa: BLE001
+            _log_error("overlay-error.log", traceback.format_exc())
         self._update_click_through()
 
     def _on_wheel(self, event):
@@ -3132,7 +3294,41 @@ class WinOverlay:
             self.canvas.configure(cursor="hand2" if key else "")
         except Exception:  # noqa: BLE001
             pass
+        if self._hover_fast():
+            return
         self.render()
+
+    def _hover_fast(self) -> bool:
+        """Подсветка кнопки под курсором без полной перерисовки панели.
+
+        Полный render() на каждое движение курсора — самая дорогая операция на
+        Windows. Здесь поверх уже нарисованного рисуем только рамку и подсказку.
+        Возвращает False, если нужна обычная перерисовка.
+        """
+        if not self.visible or getattr(self, "big_open", False) or self.help_open:
+            return False
+        if not getattr(self, "hits", None) or getattr(self, "_rendered", None) is None:
+            return False
+        c = self.canvas
+        try:
+            c.delete("hoverhl")
+            c.delete("tip")
+            rec = next((h for h in self.hits if h["key"] == self.hover), None)
+            if rec is None:
+                return True
+            th = self._theme()
+            x, y, w, h = rec["rect"]
+            self._round_rect(x + 0.5, y + 0.5, w - 1, h - 1, min(h / 2.0, 12.0),
+                             fill="", outline=th["accent"], width=2, tags=("hoverhl",))
+            self._draw_hover_tip()
+            # render() в конце масштабирует всё в физические пиксели, а мы рисуем
+            # поверх уже готовой картинки — масштабируем только новые элементы.
+            if abs(self.dpi - 1.0) > 1e-6:
+                c.scale("hoverhl", 0, 0, self.dpi, self.dpi)
+                c.scale("tip", 0, 0, self.dpi, self.dpi)
+        except Exception:  # noqa: BLE001
+            return False
+        return True
 
     def _on_motion(self, event):
         if not self.visible:
@@ -3162,6 +3358,9 @@ class WinOverlay:
         if not rec:
             return
         cmd, arg = rec["cmd"], rec.get("arg")
+        if cmd == "move_panel":
+            self._move_press(event)
+            return
         if cmd == "open_studio":
             self.handle_command({"cmd": "open_studio"})
             return
