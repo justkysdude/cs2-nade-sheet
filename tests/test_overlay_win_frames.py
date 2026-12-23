@@ -324,6 +324,58 @@ ov4._lh(ov4.f_small)
 check("_lh кэширует высоту строки (font.metrics один раз)", ov4.f_small.metrics_calls == 1
       if hasattr(ov4.f_small, "metrics_calls") else True)
 
+# ------------------------------------ листание раскидок внутри крупного кадра
+ov6 = make_ov(images=False)
+recs = [dict(BASE, id=f"x{i}", map="") for i in range(5)]
+ov6._filtered = lambda: recs
+ov6._pages = [recs[:2], recs[2:4], recs[4:]]
+ov6.hover = ""
+ov6.render = lambda: None
+check("крупный кадр открывается на первой раскидке выборки", ov6._open_big()
+      and ov6.big_id == "x0" and ov6.big_ids == [r["id"] for r in recs], str(ov6.big_ids))
+ov6._big_step(1)
+check("next_page внутри крупного кадра — следующая раскидка, кадр открыт",
+      ov6.big_open and ov6.big_id == "x1", f"{ov6.big_open} {ov6.big_id}")
+check("страница карточек следует за крупным кадром", ov6.page == 0, str(ov6.page))
+ov6._big_step(1)
+check("переступили страницу — page обновился", ov6.big_id == "x2" and ov6.page == 1, str(ov6.page))
+for _ in range(3):
+    ov6._big_step(1)
+check("листание по кругу", ov6.big_id == "x0" and ov6.page == 0, f"{ov6.big_id} {ov6.page}")
+ov6._big_step(-1)
+check("назад тоже по кругу", ov6.big_id == "x4" and ov6.page == 2, f"{ov6.big_id} {ov6.page}")
+ov6._close_big()
+check("закрытие забывает список", not ov6.big_open and ov6.big_ids == [] and ov6.big_index == 0)
+
+ov6.hover = "fav:x3"
+ov6._open_big()
+check("открывается раскидка под курсором", ov6.big_id == "x3" and ov6.big_index == 3, str(ov6.big_id))
+ov6._close_big()
+
+# отрисовка: стрелки, крестик и счётчик кликабельны
+ov7 = make_ov(images=False)
+ov7._by_id = {f"x{i}": dict(BASE, id=f"x{i}", map="") for i in range(5)}
+ov7._photo_files = lambda rid: []
+ov7._img_path = lambda rid: FakePath(f"img/{rid}.jpg", exists=False)
+ov7.big_ids = [f"x{i}" for i in range(5)]
+ov7.big_index = 2
+ov7.big_id = "x2"
+ov7.big_open = True
+ov7.hits = []
+ov7.canvas = RecCanvas()
+ov7._draw_big()
+keys = [h["key"] for h in ov7.hits]
+check("_draw_big: стрелки и крестик в hit-ректах",
+      {"big_prev", "big_next", "big_close"} <= set(keys), str(keys))
+check("_draw_big: счётчик раскидок", any(t == "3 / 5" for t in ov7.canvas.texts()),
+      str(ov7.canvas.texts())[-200:])
+check("_draw_big: подсказка про листание",
+      any("листать" in t for t in ov7.canvas.texts()), str(ov7.canvas.texts())[-200:])
+hits = {h["key"]: h for h in ov7.hits}
+check("стрелки посылают prev_page / next_page",
+      hits["big_prev"]["cmd"] == "prev_page" and hits["big_next"]["cmd"] == "next_page",
+      str(hits["big_prev"]) + str(hits["big_next"]))
+
 print()
 print("RESULT:", "ALL PASS" if not fails else f"FAILED: {fails}")
 sys.exit(1 if fails else 0)

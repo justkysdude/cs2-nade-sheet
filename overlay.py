@@ -293,6 +293,8 @@ class NadeOverlay:
         self.help_open = False
         self.big_open = False
         self.big_id = None
+        self.big_ids: list[str] = []
+        self.big_index = 0
         self._quit_armed = False
         self.update_available = ""
         self._title_text = "CS2 · ШПАРГАЛКА ПО РАСКИДКАМ"
@@ -1012,7 +1014,13 @@ class NadeOverlay:
             return False
         self.ensure_rebuilt()
         if self.big_open:
-            # Крупный кадр: клик в любом месте панели возвращает карточки.
+            # Крупный кадр: стрелки листают раскидки, клик мимо — закрыть.
+            for key, rect in (("big_prev", getattr(self, "_big_prev_rect", None)),
+                              ("big_next", getattr(self, "_big_next_rect", None))):
+                if rect and rect[0] <= event.x <= rect[0] + rect[2] \
+                        and rect[1] <= event.y <= rect[1] + rect[3]:
+                    self.handle_command({"cmd": "prev_page" if key == "big_prev" else "next_page"})
+                    return True
             self.handle_command({"cmd": "close_big"})
             return True
         it = self._hit_test(self._hit_rects, event.x, event.y)
@@ -1144,6 +1152,8 @@ class NadeOverlay:
             "searchActive": self.search_active,
             "helpOpen": self.help_open,
             "bigOpen": self.big_open, "bigId": self.big_id,
+            "bigIndex": self.big_index if self.big_open else None,
+            "bigCount": len(self.big_ids) if self.big_open else None,
             "panelSide": self.panel_side,
             "version": ncfg.APP_VERSION,
             "customCount": sum(1 for r in self.lineups if r.get("custom")),
@@ -1169,11 +1179,18 @@ class NadeOverlay:
             self.invalidate()
         if self.big_open and cmd not in (
                 "status", "ping", "toggle_big", "open_big", "close_big",
-                "hide", "toggle", "quit", "reload", "open_studio"):
+                "hide", "toggle", "quit", "reload", "open_studio",
+                "next_page", "prev_page"):
             # Любое другое действие закрывает крупный кадр и работает как обычно.
             self.big_open = False
             self.big_id = None
+            self.big_ids = []
+            self.big_index = 0
             self.invalidate()
+        if self.big_open and cmd in ("next_page", "prev_page"):
+            # Внутри крупного кадра страницы листают раскидки, а не страницы.
+            self._big_step(1 if cmd == "next_page" else -1)
+            return self.status()
 
         if cmd in ("status", "ping"):
             return self.status()
@@ -1350,11 +1367,15 @@ class NadeOverlay:
                 if self.big_open:
                     self.big_open = False
                     self.big_id = None
+                    self.big_ids = []
+                    self.big_index = 0
                 else:
                     self._open_big()
             elif cmd == "close_big":
                 self.big_open = False
                 self.big_id = None
+                self.big_ids = []
+                self.big_index = 0
             else:
                 self._open_big()
             if self.big_open and not self.visible:
@@ -2345,15 +2366,46 @@ class NadeOverlay:
         self._draw_layout(cr, lay, x + (w - tw) / 2.0, y + (h - th) / 2.0, tcolor)
 
     def _open_big(self) -> bool:
-        """Крупный кадр: первая раскидка страницы, у которой есть пара кадров."""
-        parts = self.pages[self.page] if self.pages and self.page < len(self.pages) else []
-        for part in parts:
-            rid = part["entry"]["id"]
-            if self.imgstore.files(rid):
-                self.big_id = rid
-                self.big_open = True
-                return True
-        return False
+        """Крупный кадр: раскидка под курсором, иначе первая с фото.
+
+        Запоминается вся текущая выборка: внутри крупного кадра колесо,
+        Super+F5/F6 и стрелки листают раскидки, не закрывая кадр.
+        """
+        ids = [r["id"] for r in (self.filtered or [])]
+        if not ids:
+            return False
+        hv = str(getattr(self, "_hover_key", "") or "")
+        rid = hv[4:] if hv.startswith("fav:") else ""
+        idx = ids.index(rid) if rid in ids else None
+        if idx is None:
+            idx = next((i for i, rid2 in enumerate(ids)
+                        if self.images and self.imgstore.files(rid2)), 0)
+        self.big_ids = ids
+        self.big_index = idx
+        self.big_id = ids[idx]
+        self.big_open = True
+        self._sync_page_for_big()
+        return True
+
+    def _sync_page_for_big(self) -> None:
+        """Страница карточек следует за крупным кадром."""
+        if not self.big_id:
+            return
+        for i, pg in enumerate(self.pages or []):
+            if any(part["entry"]["id"] == self.big_id for part in pg):
+                self.page = i
+                return
+
+    def _big_step(self, delta: int) -> bool:
+        """Следующая/предыдущая раскидка внутри крупного кадра (по кругу)."""
+        if not self.big_open or not self.big_ids:
+            return False
+        self.big_index = (self.big_index + delta) % len(self.big_ids)
+        self.big_id = self.big_ids[self.big_index]
+        self._sync_page_for_big()
+        self.invalidate()
+        self.win.queue_draw()
+        return True
 
     def _draw_big(self, cr) -> None:
         """Крупный кадр раскидки: «куда прилетает» и «откуда кидаешь» во весь оверлей."""
@@ -2388,6 +2440,8 @@ class NadeOverlay:
         if len(files) == 2 and len(szs) == 2 and all(sz[1] for sz in szs):
             ars = [sz[0] / float(sz[1]) for sz in szs]
             fh = min(bottom - top, inner / sum(ars))
+            # Блок (кадры + подписи под ними) по центру свободного места.
+            top = 80.0 + max(0.0, (bottom - 80.0 - (fh + 96.0)) / 2.0)
             fx = x0 + (inner - fh * sum(ars)) / 2.0
             for path, ar, label in zip(files, ars, ("КУДА", "ОТКУДА")):
                 fw = fh * ar
@@ -2437,6 +2491,7 @@ class NadeOverlay:
             surf = self.imgstore.get(r["id"], inner, inner * 9.0 / 16.0)
             if surf is not None:
                 fh = inner * 9.0 / 16.0
+                top = 80.0 + max(0.0, (bottom - 80.0 - (fh + 96.0)) / 2.0)
                 cr.save()
                 rounded_rect(cr, x0, top, inner, fh, 8.0)
                 cr.clip()
@@ -2446,9 +2501,37 @@ class NadeOverlay:
                 cr.get_source().set_filter(cairo.FILTER_GOOD)
                 cr.paint()
                 cr.restore()
-        # подсказка
-        hint = self._layout(f"{self._kb('toggle_big')} — закрыть крупный кадр", FONT_SUB)
-        self._draw_layout(cr, hint, x0, h_panel - 34.0, DIM)
+        # нижняя строка: стрелки листания, счётчик и подсказка
+        ids = self.big_ids or []
+        n = len(ids)
+        by = h_panel - 40.0
+        self._big_prev_rect = (x0, by, 30.0, 24.0)
+        self._big_next_rect = (x0 + 36.0, by, 30.0, 24.0)
+        for key, rect, label in (("big_prev", self._big_prev_rect, "‹"),
+                                 ("big_next", self._big_next_rect, "›")):
+            x, y, w, h = rect
+            hov = self._hover_key == key
+            rounded_rect(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 7.0)
+            set_color(cr, "#3a2838" if hov else CHIP_BG, 1.0)
+            cr.fill_preserve()
+            set_color(cr, ACCENT if hov else CHIP_BORDER, 0.9)
+            cr.set_line_width(1.0)
+            cr.stroke()
+            llay = self._layout(label, "Noto Sans Bold 13")
+            _lw, lhh = self._pixel_size(llay)
+            self._draw_layout(cr, llay, x + (w - _lw) / 2.0, y + (h - lhh) / 2.0,
+                              "#fff" if hov else TEXT)
+        px = x0 + 74.0
+        if n > 1:
+            cnt_lay = self._layout(f"{self.big_index + 1} / {n}", FONT_CHIP)
+            _cw2, chh2 = self._pixel_size(cnt_lay)
+            self._draw_layout(cr, cnt_lay, px, by + (24.0 - chh2) / 2.0, ACCENT)
+            px += _cw2 + 14.0
+        hint = (f"Колесо / {self._kb('prev_page')}–{self._kb('next_page')} — листать · "
+                f"{self._kb('toggle_big')} — закрыть")
+        hint_lay = self._layout(hint, FONT_SUB, width=max(60.0, x0 + inner - px))
+        _hw2, hh3 = self._pixel_size(hint_lay)
+        self._draw_layout(cr, hint_lay, px, by + (24.0 - hh3) / 2.0, DIM)
 
     def _draw_help_panel(self, cr) -> None:
         """Панель «?»: все горячие клавиши и подсказки по управлению."""

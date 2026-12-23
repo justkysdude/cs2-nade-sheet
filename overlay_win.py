@@ -343,6 +343,8 @@ class WinOverlay:
         self.help_open = False
         self.big_open = False
         self.big_id = None
+        self.big_ids: list[str] = []
+        self.big_index = 0
         self._last_action = None
         self.fav_only = False
         self.images = bool(self.cfg["layout"].get("show_images", True)) and not self.safe_mode
@@ -1359,6 +1361,8 @@ class WinOverlay:
                 "favIds": sorted(self._fav_ids()), "query": self.query,
                 "searchActive": self.search_active, "helpOpen": self.help_open,
                 "bigOpen": self.big_open, "bigId": self.big_id,
+                "bigIndex": self.big_index if self.big_open else None,
+                "bigCount": len(self.big_ids) if self.big_open else None,
                 "lastActionMs": (self._last_action or {}).get("ms"),
                 "lastAction": (self._last_action or {}).get("aid"),
                 "panelSide": "left" if self.cfg["layout"].get("side") == "left" else "right",
@@ -1382,10 +1386,17 @@ class WinOverlay:
             return self.status()
         if getattr(self, "big_open", False) and cmd not in ("status", "ping", "toggle_big", "open_big",
                                           "close_big", "toggle", "hide", "quit",
-                                          "reload", "open_studio"):
+                                          "reload", "open_studio",
+                                          "next_page", "prev_page"):
             # Любое другое действие закрывает крупный кадр и применяется как обычно.
             self.big_open = False
             self.big_id = None
+            self.big_ids = []
+            self.big_index = 0
+        if getattr(self, "big_open", False) and cmd in ("next_page", "prev_page"):
+            # Внутри крупного кадра страницы листают раскидки, а не страницы.
+            self._big_step(1 if cmd == "next_page" else -1)
+            return self.status()
         if cmd == "quit":
             return self._quit_command(arg)
         if cmd == "reload":
@@ -1520,6 +1531,8 @@ class WinOverlay:
                 if self.big_open:
                     self.big_open = False
                     self.big_id = None
+                    self.big_ids = []
+                    self.big_index = 0
                 else:
                     self._open_big()
                 self._validate()
@@ -1529,6 +1542,8 @@ class WinOverlay:
             if cmd == "close_big":
                 self.big_open = False
                 self.big_id = None
+                self.big_ids = []
+                self.big_index = 0
             else:
                 self._open_big()
             self._update_click_through()
@@ -2573,25 +2588,46 @@ class WinOverlay:
                 self._text(col_x, ty, m["desc"], self.f_small, "#c9b1c3", width=col_w)
 
     def _open_big(self) -> bool:
-        """Открыть крупный кадр: раскидка под курсором, иначе первая с кадрами."""
-        rid = ""
-        hv = str(getattr(self, "hover", "") or "")
-        if hv.startswith("fav:"):
-            rid = hv[4:]
-        if not rid or not (self.images and self._photo_files(rid)):
-            for rec in (getattr(self, "_page_rects", None) or []):
-                r = rec[0]
-                if self.images and self._photo_files(r["id"]):
-                    rid = r["id"]
-                    break
-        if not rid:
-            for rec in (getattr(self, "_page_rects", None) or []):
-                rid = rec[0]["id"]
-                break
-        if not rid:
+        """Открыть крупный кадр и запомнить всю текущую выборку для листания.
+
+        Открывается раскидка под курсором, иначе первая с кадрами. Внутри
+        крупного кадра работают колесо, Win+F5/F6 и стрелки на панели: можно
+        пролистать все раскидки текущего фильтра, не закрывая кадр.
+        """
+        ids = [r["id"] for r in self._filtered()]
+        if not ids:
             return False
-        self.big_id = rid
+        hv = str(getattr(self, "hover", "") or "")
+        rid = hv[4:] if hv.startswith("fav:") else ""
+        idx = ids.index(rid) if rid in ids else None
+        if idx is None:
+            idx = next((i for i, rid2 in enumerate(ids)
+                        if self.images and self._photo_files(rid2)), 0)
+        self.big_ids = ids
+        self.big_index = idx
+        self.big_id = ids[idx]
         self.big_open = True
+        self._sync_page_for_big()
+        return True
+
+    def _sync_page_for_big(self) -> None:
+        """Страница карточек следует за крупным кадром: после закрытия видно,
+        где остановился."""
+        if not self.big_id:
+            return
+        for i, pg in enumerate(getattr(self, "_pages", None) or []):
+            if any(r.get("id") == self.big_id for r in pg):
+                self.page = i
+                return
+
+    def _big_step(self, delta: int) -> bool:
+        """Следующая/предыдущая раскидка внутри крупного кадра (по кругу)."""
+        if not self.big_open or not self.big_ids:
+            return False
+        self.big_index = (self.big_index + delta) % len(self.big_ids)
+        self.big_id = self.big_ids[self.big_index]
+        self._sync_page_for_big()
+        self.render()
         return True
 
     def _close_big(self) -> None:
@@ -2599,6 +2635,8 @@ class WinOverlay:
             return
         self.big_open = False
         self.big_id = None
+        self.big_ids = []
+        self.big_index = 0
         self._update_click_through()
         self.render()
 
@@ -2610,6 +2648,9 @@ class WinOverlay:
             return
         th = self._theme()
         c = self.canvas
+        hits = getattr(self, "hits", None)
+        if hits is None:
+            hits = self.hits = []
         W, H, PAD = float(self.panel_w), float(self.panel_h), 22.0
         c.create_rectangle(0, 0, W, H, fill=th["bg"], outline=th["panel_border"], width=1)
         # ---- заголовок
@@ -2624,9 +2665,14 @@ class WinOverlay:
         # ---- кнопка закрытия
         self._big_close_rect = (W - PAD - 30.0, 16.0, 30.0, 26.0)
         bx, by, bw, bh = self._big_close_rect
-        self._round_rect(bx, by, bw, bh, 7, fill=th["chip_bg"],
-                         outline=th["chip_border"], width=1)
+        hov_x = self.hover == "big_close"
+        self._round_rect(bx, by, bw, bh, 7, fill=("#3a2838" if hov_x else th["chip_bg"]),
+                         outline=(th["accent"] if hov_x else th["chip_border"]), width=1)
         self._text(bx + bw / 2, by + bh / 2, "×", self.f_chip, th["text"], anchor="center")
+        hits.append({"key": "big_close", "rect": self._big_close_rect,
+                          "cmd": "close_big", "arg": None,
+                          "tip_title": "Закрыть крупный кадр",
+                          "tip_hint": "ЛКМ или " + self._kb_short("toggle_big")})
         # ---- размеры кадров и текста (блок центрируется по высоте панели)
         files = self._photo_files(r["id"])
         avail_w = W - 2 * PAD
@@ -2696,9 +2742,39 @@ class WinOverlay:
             ty += cons_h
         if note_txt:
             self._text(PAD, ty, note_txt, self.f_small, "#c9b1c3", width=avail_w)
-        # ---- подсказка внизу
-        hint = f"ЛКМ — закрыть · {self._kb_short('toggle_big')} — закрыть"
-        self._text(PAD, H - PAD - 14, hint, self.f_small, th["dim"])
+        # ---- нижняя строка: листание раскидок, счётчик и подсказка
+        ids = getattr(self, "big_ids", None) or []
+        n = len(ids)
+        idx = getattr(self, "big_index", 0)
+        by = H - PAD - 26.0
+        self._big_prev_rect = (PAD, by, 30.0, 24.0)
+        self._big_next_rect = (PAD + 36.0, by, 30.0, 24.0)
+        for key, rect, label in (("big_prev", self._big_prev_rect, "‹"),
+                                 ("big_next", self._big_next_rect, "›")):
+            x, y, w, h = rect
+            hov = self.hover == key
+            self._round_rect(x + 0.5, y + 0.5, w - 1, h - 1, 7,
+                             fill=("#3a2838" if hov else th["chip_bg"]),
+                             outline=(th["accent"] if hov else th["chip_border"]), width=1)
+            self._text(x + w / 2, y + h / 2, label, self.f_star,
+                       ("#fff" if hov else th["text"]), anchor="center")
+        px = PAD + 74.0
+        if n > 1:
+            cnt = f"{idx + 1} / {n}"
+            self._text(px, by + 12.0, cnt, self.f_chip, th["accent"], anchor="w")
+            px += self._ms(self.f_chip, cnt) + 14.0
+        hint = (f"Колесо / {self._kb_short('prev_page')}–{self._kb_short('next_page')} — "
+                f"листать · ЛКМ — закрыть")
+        avail_w = W - PAD - px
+        while hint and self._ms(self.f_small, hint) > avail_w:
+            hint = hint[:-2].rstrip() + "…"
+        self._text(px, by + 12.0, hint, self.f_small, th["dim"], anchor="w")
+        for i, (key, rect) in enumerate((("big_prev", self._big_prev_rect),
+                                         ("big_next", self._big_next_rect))):
+            hits.append({"key": key, "rect": rect,
+                              "cmd": "next_page" if key == "big_next" else "prev_page", "arg": None,
+                              "tip_title": "Следующая раскидка" if key == "big_next" else "Предыдущая раскидка",
+                              "tip_hint": "ЛКМ · колесо · " + self._kb_short("next_page" if key == "big_next" else "prev_page")})
 
     def _frame_tag(self, x, y, text):
         """Подпись кадра («КУДА» / «ОТКУДА») поверх картинки."""
@@ -2899,8 +2975,10 @@ class WinOverlay:
         c.bind("<Motion>", self._on_motion)
         c.bind("<Leave>", lambda e: self._set_hover(None))
         c.bind("<MouseWheel>", self._on_wheel)
-        c.bind("<Button-4>", lambda e: self.mouse_mode and self.handle_command({"cmd": "prev_page"}))
-        c.bind("<Button-5>", lambda e: self.mouse_mode and self.handle_command({"cmd": "next_page"}))
+        c.bind("<Button-4>", lambda e: (self.mouse_mode or self.big_open)
+               and self.handle_command({"cmd": "prev_page"}))
+        c.bind("<Button-5>", lambda e: (self.mouse_mode or self.big_open)
+               and self.handle_command({"cmd": "next_page"}))
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
         self.root.bind("<Map>", lambda e: self.root.after(30, self._on_map))
 
@@ -2909,6 +2987,9 @@ class WinOverlay:
         self._update_click_through()
 
     def _on_wheel(self, event):
+        if getattr(self, "big_open", False):
+            self.handle_command({"cmd": "next_page" if event.delta < 0 else "prev_page"})
+            return "break"
         if not self.mouse_mode or self.search_active:
             return
         do = self.handle_command({"cmd": "next_page" if event.delta < 0 else "prev_page"})
@@ -2944,7 +3025,15 @@ class WinOverlay:
         # курсор над интерактивным элементом — см. _poll_cursor), поэтому
         # отдельная проверка mouse_mode здесь не нужна.
         if getattr(self, "big_open", False):
-            # Крупный кадр: клик в любом месте панели возвращает карточки.
+            # Крупный кадр: стрелки/крестик листают и закрывают, клик мимо —
+            # возвращает карточки.
+            rec = self._hit_at(event.x / self.dpi, event.y / self.dpi)
+            if rec and rec.get("cmd") in ("next_page", "prev_page"):
+                self.handle_command({"cmd": rec["cmd"]})
+                return
+            if rec and rec.get("cmd") == "close_big" and rec.get("key") == "big_close":
+                self.handle_command({"cmd": "close_big"})
+                return
             self._close_big()
             return
         rec = self._hit_at(event.x / self.dpi, event.y / self.dpi)

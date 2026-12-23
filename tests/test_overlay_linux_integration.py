@@ -151,7 +151,7 @@ try:
         check("toggle_big открывает крупный кадр",
               st.get("bigOpen") is True and st.get("bigId") == off["id"], str(st)[:300])
         time.sleep(0.4)
-        st = req({"cmd": "next_page"})
+        st = req({"cmd": "next_type"})
         check("другое действие закрывает крупный кадр", st.get("bigOpen") is False, str(st)[:200])
         req({"cmd": "toggle_big"})
         st = req({"cmd": "toggle_big"})
@@ -161,6 +161,21 @@ try:
         st = req({"cmd": "close_big"})
         check("close_big закрывает", st.get("bigOpen") is False, str(st)[:200])
         req({"cmd": "set_fav_only", "arg": "off"})
+        # ---- листание раскидок внутри крупного кадра
+        req({"cmd": "set_map", "arg": off["map"]})
+        st = req({"cmd": "toggle_big"})
+        first = st.get("bigId")
+        count = st.get("bigCount") or 0
+        check("крупный кадр знает всю выборку", st.get("bigOpen") is True and count > 1,
+              str(st)[:300])
+        st = req({"cmd": "next_page"})
+        check("next_page листает внутри крупного кадра, не закрывая его",
+              st.get("bigOpen") is True and st.get("bigId") not in (None, first)
+              and st.get("bigIndex") == 1, str(st)[:300])
+        st = req({"cmd": "prev_page"})
+        check("prev_page возвращает прежнюю раскидку",
+              st.get("bigOpen") is True and st.get("bigId") == first, str(st)[:300])
+        req({"cmd": "close_big"})
     st = req({"cmd": "status"})
     check("status still ok", st.get("ok") is True and st.get("panelSide") in ("left", "right")
           and "gsi" not in st, str(st)[:300])
