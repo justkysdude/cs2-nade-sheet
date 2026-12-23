@@ -681,7 +681,12 @@ class WinOverlay:
         ox, oy, sw, sh = self._monitor_rect()
         # Не даём панели стать шире/выше логического экрана (маленькие экраны с
         # масштабом 150–200 %): иначе футер и карточки уезжают за край.
-        self.panel_w = min(int(lay["panel_width"]), max(420, int((sw - 2 * margin) / d)))
+        # Крупная карточка: панель не уже фото, иначе ползунок «Ширина фото»
+        # упирается в ширину панели и ничего не меняет.
+        want_w = int(lay["panel_width"])
+        if int(lay["thumb_width"]) > 460:
+            want_w = max(want_w, int(lay["thumb_width"]) + 76)
+        self.panel_w = min(want_w, max(420, int((sw - 2 * margin) / d)))
         self.panel_h = max(360, int((sh - 2 * margin) / d))
         pw, ph = int(round(self.panel_w * d)), int(round(self.panel_h * d))
         x = (ox + margin) if side == "left" else (ox + sw - pw - margin)
@@ -2071,9 +2076,13 @@ class WinOverlay:
 
     def _card_metrics(self, r):
         cache = getattr(self, "_card_cache", None)
+        # Свободная высота под карточки: крупная карточка подгоняется под неё.
+        avail = max(0.0, float(getattr(self, "_cards_bottom", 0.0))
+                    - float(getattr(self, "_cards_top", 0.0)))
         ckey = (r.get("id"), bool(self.images), bool(getattr(self, "minimap", True)),
-                self.panel_w, self.dpi, round(float(getattr(self, "scale", 1.0)), 3),
-                float(self.cfg["layout"].get("thumb_width") or 0))
+                self.panel_w, self.panel_h, self.dpi,
+                round(float(getattr(self, "scale", 1.0)), 3),
+                float(self.cfg["layout"].get("thumb_width") or 0), int(avail))
         if cache is not None:
             hit = cache.get(ckey)
             if hit is not None:
@@ -2089,7 +2098,9 @@ class WinOverlay:
         # Ползунок «Ширина фото» дальше обычных 460 px — это режим крупной
         # карточки: фото во всю ширину карточки, текст под ним, одна на экран.
         stack = bool(use_img and want_thumb > max(460.0, cw - 212.0) + 0.5)
-        thumb_w = (min(want_thumb, cw) if stack
+        # Крупная карточка: фото во всю ширину карточки (ползунок в этом режиме
+        # задаёт ширину панели), иначе — обычная колонка слева.
+        thumb_w = (cw if stack
                    else min(want_thumb, max(180.0, cw - 212.0)))
         thumb_h = thumb_w * 9.0 / 16.0
         frames = []
@@ -2152,6 +2163,18 @@ class WinOverlay:
         else:
             body_h = max(thumb_h if use_img else 0.0, text_h)
         h = 11 + 21 + 6 + title_h + 7 + body_h + 11
+        if stack and avail > 60.0 and h + 4 > avail:
+            # Фото выше свободного места — уменьшаем его, чтобы карточка
+            # целиком помещалась на странице (одна крупная на панель).
+            fixed = h + 4 - thumb_h
+            new_h = max(90.0, avail - fixed)
+            if new_h < thumb_h:
+                scale = new_h / thumb_h
+                thumb_w *= scale
+                thumb_h = new_h
+                for fr in frames:
+                    fr["w"] *= scale
+                h = fixed + thumb_h - 4
         m = {"height": h + 4, "use_img": use_img, "thumb_w": thumb_w, "thumb_h": thumb_h,
              "stack": stack,
              "title": title, "title_h": title_h, "guide": guide_text,
@@ -2188,6 +2211,13 @@ class WinOverlay:
             sub_y = title_y + lh_title + 3.0
             search_rect = (PAD, sub_y + lh_sub + 4.0, inner, search_h)
             row_y = max(76.0, search_rect[1] + search_h + 8.0)
+        # Подзаголовок не должен заезжать под поле поиска: на узкой панели
+        # обрезаем его по «…» (версия стоит первой и остаётся видимой).
+        if sub_y == 43.0:
+            sub_max = search_rect[0] - (PAD + 14.0) - 10.0
+        else:
+            sub_max = inner - 28.0
+        self._sub_max_w = max(80.0, sub_max)
         self._title_y = title_y
         self._sub_y = sub_y
         y = row_y
@@ -2408,6 +2438,14 @@ class WinOverlay:
     def _paginate(self, filtered):
         return self._layout_for_width(filtered)
 
+    def _subtitle_text(self) -> str:
+        """Подзаголовок шапки: база, свои раскидки и версия сборки."""
+        own = sum(1 for r in self.lineups if r.get("custom"))
+        # Версия — первой: подзаголовок обрезается на узкой панели, а версия
+        # сборки должна оставаться видимой.
+        return (f"v{ncfg.APP_VERSION} · {self.total} раскидок · {len(self.maps)} карт"
+                + f" · csnades.gg" + (f" · своих: {own}" if own else ""))
+
     def render(self):
         if not self.visible:
             return
@@ -2432,10 +2470,11 @@ class WinOverlay:
         title = self._elide(self.cfg["texts"]["title"], self.f_title,
                             (PAD + inner - 65 - pg_w - 12) - (PAD + 14))
         self._text(PAD + 14, title_y, title, self.f_title, th["text"])
-        sub = (f"{self.total} раскидок · {len(self.maps)} карт · csnades.gg"
-               + (f" · своих: {sum(1 for r in self.lineups if r.get('custom'))}" if any(r.get('custom') for r in self.lineups) else ""))
+        sub = self._subtitle_text()
         self._text(PAD + 14, getattr(self, "_sub_y", 43.0),
-                   self._elide(sub, self.f_sub, inner - 28), self.f_sub, th["muted"])
+                   self._elide(sub, self.f_sub,
+                               getattr(self, "_sub_max_w", inner - 28.0)),
+                   self.f_sub, th["muted"])
         self._text(PAD + inner - 65, title_y + self._lh(self.f_title) / 2.0, pg,
                    self.f_chip, th["accent"], anchor="e")
         self._draw_move_button(th)
@@ -2670,11 +2709,15 @@ class WinOverlay:
             body_x = cx
             if m["use_img"]:
                 tw, th_h = int(m["thumb_w"]), int(m["thumb_h"])
+                # Крупная карточка: фото по центру карточки (по бокам остаются
+                # поля, если высота экрана не дала развернуть его на всю ширину).
+                thumb_x = (cx + max(0.0, (m["cw"] - tw) / 2.0)
+                           if m.get("stack") else cx)
                 frames = m.get("frames") or []
                 drawn = False
                 if frames:
                     # Два отдельных кадра: «куда прилетает» и «откуда кидаешь».
-                    fx = body_x
+                    fx = thumb_x
                     for fr in frames:
                         fw = int(round(fr["w"]))
                         photo = self._get_photo(fr["path"], int(round(fw * self.dpi)),
@@ -2694,18 +2737,18 @@ class WinOverlay:
                     photo = self._get_photo(self._img_path(r["id"]),
                                             int(round(tw * self.dpi)), int(round(th_h * self.dpi)))
                     if photo is not None:
-                        c.create_image(body_x, cyy, image=photo, anchor="nw")
-                        c.create_rectangle(body_x, cyy, body_x + tw, cyy + th_h, outline=th["panel_border"])
+                        c.create_image(thumb_x, cyy, image=photo, anchor="nw")
+                        c.create_rectangle(thumb_x, cyy, thumb_x + tw, cyy + th_h, outline=th["panel_border"])
                     else:
-                        c.create_rectangle(body_x, cyy, body_x + tw, cyy + th_h,
+                        c.create_rectangle(thumb_x, cyy, thumb_x + tw, cyy + th_h,
                                            fill=th["console_bg"], outline=th["panel_border"])
-                        self._text(body_x + tw / 2, cyy + th_h / 2, "ФОТО-ПОДСКАЗКА",
+                        self._text(thumb_x + tw / 2, cyy + th_h / 2, "ФОТО-ПОДСКАЗКА",
                                    self.f_small, th["dim"], anchor="center")
-                        self._text(body_x + tw / 2, cyy + th_h / 2 + 15, "не удалось загрузить фото",
+                        self._text(thumb_x + tw / 2, cyy + th_h / 2 + 15, "не удалось загрузить фото",
                                    self.f_small, th["dim"], anchor="center")
                 if m.get("stack"):
                     # Фото во всю ширину, инструкция и setpos — под ним.
-                    col_x, col_w = body_x, m["cw"]
+                    col_x, col_w = cx, m["cw"]
                     ty = cyy + th_h + 8
                 else:
                     col_x = body_x + tw + 12

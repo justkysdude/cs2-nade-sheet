@@ -142,6 +142,66 @@ o = pos_ov(5000, 5000)
 check("dragged panel position is clamped to the monitor",
       o._current_panel_pos() == (1920 - 720, 1080 - 900), str(o._current_panel_pos()))
 
+# Кнопки «в избранное» и «крупно» должны быть на карточках любой страницы,
+# а не только той, что была открыта при сборке.
+o = ol.NadeOverlay.__new__(ol.NadeOverlay)
+o.chrome = {"cards_top": 200.0, "cards_bottom": 1000.0}
+o.inner_w = 676.0
+o.pages = [[{"height": 500.0}], [{"height": 500.0}],
+           [{"height": 500.0, "stack": True}]]
+o.page = 0
+o._hit_rects = []
+o._rebuild_hit_rects = lambda: None
+first = o._place_page_cards()
+check("first layout of a page asks for hit rects", first is True)
+check("same page again doesn't rebuild", o._place_page_cards() is False)
+p0 = o.pages[0][0]
+check("page 0: card placed", abs(p0["card_y"] - 200.0) < 0.01, str(p0.get("card_y")))
+check("page 0: star placed on the card",
+      abs(p0["fav_rect"][1] - (p0["card_y"] + ol.CARD_TOP_PAD)) < 0.01,
+      str(p0.get("fav_rect")))
+o.page = 1
+check("page change asks for hit rects", o._place_page_cards() is True)
+p1 = o.pages[1][0]
+check("page 1: card gets star and big buttons",
+      p1.get("fav_rect") is not None and p1.get("big_rect") is not None, str(p1.get("fav_rect")))
+check("page 1: buttons sit on the card",
+      abs(p1["fav_rect"][1] - (p1["card_y"] + ol.CARD_TOP_PAD)) < 0.01,
+      str((p1.get("card_y"), p1.get("fav_rect"))))
+o.page = 2
+o._place_page_cards()
+p2 = o.pages[2][0]
+check("stack card is centered",
+      abs(p2["card_y"] - 350.0) < 0.01, str(p2.get("card_y")))
+check("stack card buttons follow the centering",
+      abs(p2["fav_rect"][1] - (350.0 + ol.CARD_TOP_PAD)) < 0.01, str(p2.get("fav_rect")))
+
+# Шапка: версия видна и на узкой панели, длинный заголовок/подзаголовок
+# обрезается по «…», а не наезжает на счётчик страниц и поиск.
+o = ol.NadeOverlay.__new__(ol.NadeOverlay)
+o.total, o.with_setpos, o.maps = 1267, 786, ["mirage", "inferno", "nuke"]
+sub = o._subtitle_text()
+check("subtitle starts with the build version",
+      sub.startswith("v" + ncfg.APP_VERSION), sub)
+check("subtitle keeps the base counters",
+      "1267 раскидок" in sub and "csnades.gg" in sub, sub)
+
+
+class _Lay:
+    def __init__(self, text):
+        self.text = text
+
+
+o._layout = lambda txt, font, **kw: _Lay(txt)
+o._pixel_size = lambda lay: (len(lay.text) * 10, 14)
+_font = object()
+el = o._elide_text("CS2 · ШПАРГАЛКА ПО РАСКИДКАМ", _font, 155.0)
+check("long title is elided", el.endswith("…") and len(el) * 10 <= 155, el)
+check("elided title is cached", o._elide_text("CS2 · ШПАРГАЛКА ПО РАСКИДКАМ",
+                                              _font, 155.0) is el)
+short = o._elide_text("v2.12.0 · 3 карты", _font, 500.0)
+check("short line is kept as is", short == "v2.12.0 · 3 карты", short)
+
 # ImageStore LRU default
 st = ol.ImageStore("/nonexistent")
 check("ImageStore cache capped at 64", st.max_items == 64, str(st.max_items))

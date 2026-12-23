@@ -79,6 +79,8 @@ class JobState:
         self.data: dict = {"running": False, "kind": "", "progress": 0,
                            "total": 0, "message": "", "log": [], "result": None}
         self.restart_requested = False
+        # Оверлей выгружен из Студии — закрываемся сразу, не ждём сторожа.
+        self.stop_requested = False
 
     def snapshot(self) -> dict:
         with self.lock:
@@ -559,6 +561,10 @@ def api_overlay(payload: dict) -> tuple[int, dict]:
                 resp = ncfg.overlay_request({"cmd": "show"}, timeout=1.5)
             if not resp.get("ok"):
                 resp = ncfg.overlay_request({"cmd": cmd}, timeout=1.5)
+    if resp.get("ok") and cmd == "quit":
+        # «Выгрузить оверлей» — закрываем и Студию, чтобы сайт не остался
+        # висеть и оверлей нельзя было запустить заново к уже мёртвой панели.
+        JOB.stop_requested = True
     if resp.get("ok"):
         resp = api_state()
     return (200 if resp.get("ok") else 500), resp
@@ -1124,11 +1130,53 @@ class StudioHTTPServer(ThreadingHTTPServer):
         log_error("studio-error.log", traceback.format_exc())
 
 
+class OverlayWatch:
+    """Studio выходит вместе с оверлеем, даже если запущена не лаунчером.
+
+    Лаунчер передаёт свой `watch` (жив ли дочерний процесс), но после
+    перезапуска обновлением или при `run.sh studio` Studio поднимается сама и
+    про оверлей ничего не знает. Тогда она оставалась висеть после «Выгрузить
+    оверлей», и оверлей можно было запустить заново. Здесь следим по IPC:
+    как только оверлей, который был жив, пропал — закрываем Studio.
+
+    Пока оверлея не было ни разу (Studio отдельно), не выходим. Даём несколько
+    секунд на перезапуск оверлея, чтобы обновление не закрывало Studio зря.
+    """
+
+    def __init__(self, alive=None, clock=None, interval: float = 1.0,
+                 grace: float = 8.0):
+        self._alive = alive or (
+            lambda: bool(ncfg.overlay_request({"cmd": "status"}, timeout=0.8).get("ok")))
+        self._clock = clock or time.monotonic
+        self.interval = float(interval)
+        self.grace = float(grace)
+        self.armed = False
+        self.last = 0.0
+        self.missing_since = 0.0
+
+    def __call__(self) -> bool:
+        now = self._clock()
+        if now - self.last < self.interval:
+            return True
+        self.last = now
+        if self._alive():
+            self.armed = True
+            self.missing_since = 0.0
+            return True
+        if not self.armed:
+            return True
+        if not self.missing_since:
+            self.missing_since = now
+            return True
+        return (now - self.missing_since) < self.grace
+
+
 def main(argv: list[str] | None = None, watch=None) -> int:
     """Запустить Studio. `watch` — функция, возвращающая False, когда пора выйти.
 
     Так запускается единый режим «Studio + оверлей»: когда оверлей выгружен,
-    Studio тоже завершается и не остаётся в памяти.
+    Studio тоже завершается и не остаётся в памяти. Если `watch` не передан,
+    следим за оверлеем сами (см. `OverlayWatch`).
     """
     ap = argparse.ArgumentParser(description="CS2 Nade Sheet Studio — конструктор оверлея")
     ap.add_argument("--port", type=int, default=int(os.environ.get("NADE_SHEET_STUDIO_PORT") or 8765),
@@ -1257,17 +1305,17 @@ def main(argv: list[str] | None = None, watch=None) -> int:
             pass
     if not restart:
         threading.Thread(target=_cleanup, daemon=True, name="nade-update-cleanup").start()
+    overlay_watch = watch if watch is not None else OverlayWatch()
     try:
         while server_thread.is_alive():
             if getattr(httpd, "_nade_stop", False):
                 break
-            if watch is not None:
-                try:
-                    if not watch():
-                        break
-                except Exception:  # noqa: BLE001
-                    pass
-            if JOB.restart_requested:
+            try:
+                if not overlay_watch():
+                    break
+            except Exception:  # noqa: BLE001
+                pass
+            if JOB.restart_requested or JOB.stop_requested:
                 time.sleep(0.9)  # дать ответу polling дойти до браузера
                 break
             time.sleep(0.2)

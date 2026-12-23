@@ -79,6 +79,7 @@ jobs:
                            "tests/test_overlay_win_layout.py", "tests/test_overlay_win_logic.py",
                            "tests/test_binds_matrix.py", "tests/test_mouse_binds.py",
                            "tests/test_overlay_ipc_tcp.py", "tests/test_update_helper.py",
+                           "tests/test_studio_overlay_watch.py",
                            "tests/test_release_manifest.py")) {
             Write-Host "::group::$t"
             python $t

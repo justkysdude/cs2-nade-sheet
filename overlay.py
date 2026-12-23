@@ -410,7 +410,12 @@ class NadeOverlay:
         self.monitor = monitor
         geom = monitor.get_geometry()
         self._monitor_geom = geom
-        self.panel_w = min(PANEL_WIDTH, max(520, geom.width - 2 * MARGIN))
+        # В режиме крупной карточки панель расширяется под ширину фото:
+        # иначе ползунок «Ширина фото» упирался бы в ширину панели.
+        want_w = PANEL_WIDTH
+        if THUMB_W > 460.0:
+            want_w = max(want_w, int(THUMB_W) + 76)
+        self.panel_w = min(want_w, max(520, geom.width - 2 * MARGIN))
         self.panel_h = max(480, geom.height - 2 * MARGIN)
         self.inner_w = self.panel_w - 2 * PAD_X
         log(f"monitor={monitor.get_model() or '?'} geom={geom.width}x{geom.height} "
@@ -478,7 +483,12 @@ class NadeOverlay:
         geom = getattr(self, "_monitor_geom", None)
         if geom is None:
             return
-        self.panel_w = min(PANEL_WIDTH, max(520, geom.width - 2 * MARGIN))
+        # В режиме крупной карточки панель расширяется под ширину фото:
+        # иначе ползунок «Ширина фото» упирался бы в ширину панели.
+        want_w = PANEL_WIDTH
+        if THUMB_W > 460.0:
+            want_w = max(want_w, int(THUMB_W) + 76)
+        self.panel_w = min(want_w, max(520, geom.width - 2 * MARGIN))
         self.panel_h = max(480, geom.height - 2 * MARGIN)
         self.inner_w = self.panel_w - 2 * PAD_X
         self._place_panel(self._current_panel_pos())
@@ -1252,6 +1262,49 @@ class NadeOverlay:
             lay.set_wrap(Pango.WrapMode.WORD_CHAR if wrap else Pango.WrapMode.NO_WRAP)
         return lay
 
+    def _subtitle_text(self) -> str:
+        """Подзаголовок шапки: версия сборки, база, карты, источник.
+
+        Версия стоит первой: на узкой панели строка обрезается по «…», и
+        версия сборки должна оставаться видимой.
+        """
+        return (f"v{ncfg.APP_VERSION} · {self.total} раскидок · "
+                f"{self.with_setpos} с setpos · {len(self.maps)} карт · csnades.gg")
+
+    def _elide_text(self, txt: str, font, max_w: float) -> str:
+        """Обрезать строку по «…», чтобы она влезла в max_w (шапка панели).
+
+        Заголовок и подзаголовок на узкой панели с крупным шрифтом иначе
+        наезжают на счётчик страниц и поле поиска.
+        """
+        cache = getattr(self, "_elide_cache", None)
+        if cache is None:
+            cache = self._elide_cache = {}
+
+        def tw(cand: str) -> float:
+            return self._pixel_size(self._layout(cand, font))[0]
+
+        key = (id(font), txt, int(max_w))
+        hit = cache.get(key)
+        if hit is not None:
+            return hit
+        if tw(txt) <= max_w:
+            cache[key] = txt
+            return txt
+        lo, hi, best = 0, len(txt) - 1, "…"
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            cand = txt[:mid].rstrip() + "…"
+            if tw(cand) <= max_w:
+                best = cand
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        if len(cache) > 64:
+            cache.clear()
+        cache[key] = best
+        return best
+
     @staticmethod
     def _pixel_size(lay) -> tuple[int, int]:
         w, h = lay.get_pixel_size()
@@ -1812,8 +1865,10 @@ class NadeOverlay:
             fx += fbw + fbtn_gap
 
         # --- поле поиска в шапке (справа от подзаголовка)
-        sub_txt = (f"{self.total} раскидок · {self.with_setpos} с setpos · "
-                   f"{len(self.maps)} карт · csnades.gg")
+        sub_txt = self._subtitle_text()
+        # Подзаголовок не должен заезжать под поле поиска: справа всегда
+        # оставляем минимум 200 px, лишнее обрезаем по «…».
+        sub_txt = self._elide_text(sub_txt, FONT_SUB, max(120.0, inner - 226.0))
         sub_lay = self._layout(sub_txt, FONT_SUB)
         sub_w, _sub_h = self._pixel_size(sub_lay)
         search_w = max(200.0, min(SEARCH_W_MAX, inner - sub_w - 26.0))
@@ -2101,7 +2156,9 @@ class NadeOverlay:
         # Ползунок «Ширина фото» дальше обычных 460 px — крупная карточка:
         # фото во всю ширину, текст под ним, одна на экран.
         stack = bool(use_img and THUMB_W > max(460.0, content_w - 212.0) + 0.5)
-        thumb_w = (min(THUMB_W, content_w) if stack
+        # Крупная карточка: фото занимает всю ширину карточки (ползунок в этом
+        # режиме задаёт ширину панели), иначе — обычная колонка слева.
+        thumb_w = (content_w if stack
                    else min(THUMB_W, max(160.0, content_w - 212.0)))
         frames: list[tuple[str, float]] = []
         thumb_h = thumb_w * 9.0 / 16.0
@@ -2207,6 +2264,25 @@ class NadeOverlay:
                 h += 6.0 + dh
 
         h += CARD_BOTTOM_PAD
+        if stack and parts.get("thumb") is not None:
+            # Не даём крупной карточке вылезти за панель: если фото во всю
+            # ширину выше свободного места, уменьшаем его (и текст едет за
+            # ним), чтобы на странице осталась ровно одна целая карточка.
+            avail = 0.0
+            if self.chrome is not None:
+                avail = self.chrome["cards_bottom"] - self.chrome["cards_top"]
+            fixed = h - thumb_h
+            if avail > 60.0 and h > avail:
+                new_h = max(90.0, avail - fixed)
+                if new_h < thumb_h:
+                    dy = new_h - thumb_h
+                    thumb_w = thumb_w * (new_h / thumb_h)
+                    thumb_h = new_h
+                    parts["thumb"]["w"] = thumb_w
+                    parts["thumb"]["h"] = thumb_h
+                    for item in (parts["col"] or {}).get("items", []):
+                        item["y"] += dy
+                    h = fixed + thumb_h
         parts["height"] = h
         return parts
 
@@ -2245,16 +2321,11 @@ class NadeOverlay:
         self.pages = pages
         if self.page >= len(self.pages):
             self.page = max(0, len(self.pages) - 1)
-        # Координаты звёздочек избранного на карточках текущей страницы.
-        cur_page = self.pages[self.page] if self.pages else []
-        y_card = self.chrome["cards_top"]
-        if len(cur_page) == 1 and cur_page[0].get("stack") and cur_page[0]["height"] < avail:
-            y_card += (avail - cur_page[0]["height"]) / 2.0
-        star_x = (PAD_X + CARD_PAD_X + (self.inner_w - 2 * CARD_PAD_X) - 26.0)
-        for part in cur_page:
-            part["fav_rect"] = (float(star_x), y_card + CARD_TOP_PAD, 26.0, 21.0)
-            part["big_rect"] = (float(star_x) - 32.0, y_card + CARD_TOP_PAD, 26.0, 21.0)
-            y_card += part["height"] + CARD_GAP
+        # Координаты карточек текущей страницы: по ним рисуются карточка,
+        # звёздочка и кнопка «крупно». Их надо пересчитывать при каждой смене
+        # страницы, иначе кнопки остаются на местах прошлой страницы (или их
+        # вовсе нет — у карточки не было fav_rect).
+        self._place_page_cards()
         self._rebuild_hit_rects()
         self.dirty = False
         # В фоне подгружаем картинки текущей и следующей страницы.
@@ -2266,6 +2337,32 @@ class NadeOverlay:
                 parts.extend(p for p in self.pages[pi] if p.get("thumb"))
         if parts and self.images:
             GLib.idle_add(self._prefetch_images, token, parts)
+
+    def _place_page_cards(self) -> bool:
+        """Разложить карточки текущей страницы: y карточки, звезда и «крупно».
+
+        Вызывается и при сборке, и перед каждой отрисовкой: страница могла
+        смениться клавишей, колесом или из Студии, а координаты кнопок должны
+        совпадать с нарисованными карточками. Возвращает True, если страница
+        сменилась с прошлой раскладки (тогда надо пересобрать области нажатий).
+        """
+        if self.chrome is None or not self.pages:
+            return False
+        prev_page = getattr(self, "_placed_page", None)
+        self._placed_page = self.page
+        cur_page = self.pages[self.page] if 0 <= self.page < len(self.pages) else []
+        avail = self.chrome["cards_bottom"] - self.chrome["cards_top"]
+        y_card = self.chrome["cards_top"]
+        if len(cur_page) == 1 and cur_page[0].get("stack") and cur_page[0]["height"] < avail:
+            # Крупная карточка одна — по центру свободного места.
+            y_card += (avail - cur_page[0]["height"]) / 2.0
+        star_x = (PAD_X + CARD_PAD_X + (self.inner_w - 2 * CARD_PAD_X) - 26.0)
+        for part in cur_page:
+            part["card_y"] = y_card
+            part["fav_rect"] = (float(star_x), y_card + CARD_TOP_PAD, 26.0, 21.0)
+            part["big_rect"] = (float(star_x) - 32.0, y_card + CARD_TOP_PAD, 26.0, 21.0)
+            y_card += part["height"] + CARD_GAP
+        return prev_page != self.page
 
     def _prefetch_images(self, token: int, parts: list[dict]) -> bool:
         # Грузим по 2 картинки за проход, чтобы первая отрисовка страницы не
@@ -2334,14 +2431,17 @@ class NadeOverlay:
         rounded_rect(cr, x0, 18.0, 4.0, 42.0, 2.0)
         set_color(cr, ACCENT, 1.0)
         cr.fill()
-        title = self._layout(self._title_text, FONT_TITLE)
-        self._draw_layout(cr, title, x0 + 14.0, 17.0, TEXT)
-        self._draw_layout(cr, chrome["sub_layout"], x0 + 14.0, 45.0, MUTED)
-
         npages = len(self.pages)
         pg_txt = f"{self.page + 1} / {npages}" if npages else "0 / 0"
         pg_lay = self._layout(pg_txt, FONT_PAGE)
         pw, _ph = self._pixel_size(pg_lay)
+        # Заголовок обрезаем до счётчика страниц, иначе на узкой панели он
+        # наезжает на «1 / 100» и кнопки шапки.
+        title_txt = self._elide_text(self._title_text, FONT_TITLE,
+                                     max(60.0, inner - pw - 65.0 - 14.0 - 8.0))
+        title = self._layout(title_txt, FONT_TITLE)
+        self._draw_layout(cr, title, x0 + 14.0, 17.0, TEXT)
+        self._draw_layout(cr, chrome["sub_layout"], x0 + 14.0, 45.0, MUTED)
         self._draw_layout(cr, pg_lay, x0 + inner - pw - 65.0, 18.0, ACCENT)
         self._draw_move_button(cr)
         self._draw_help_button(cr)
@@ -2382,8 +2482,15 @@ class NadeOverlay:
         flay = self._layout(found, FONT_SUB)
         fw, fh = self._pixel_size(flay)
         side_row_y = chrome["side_chips"][0]["rect"][1] if chrome["side_chips"] else 0
-        self._draw_layout(cr, flay, x0 + inner - fw,
-                          side_row_y + (24.0 - fh) / 2.0, MUTED)
+        # Справа от чипа «Избранное» на узкой панели места нет — тогда счётчик
+        # найденного не рисуем, чтобы он не наезжал на чип.
+        fav_right = x0
+        if fav_chip is not None:
+            fr = fav_chip["rect"]
+            fav_right = float(fr[0]) + float(fr[2])
+        if x0 + inner - fw >= fav_right + 8.0:
+            self._draw_layout(cr, flay, x0 + inner - fw,
+                              side_row_y + (24.0 - fh) / 2.0, MUTED)
 
         # разделитель 2
         self._hline(cr, x0, x0 + inner, chrome["divider2"], PANEL_BORDER, 0.55)
@@ -2394,8 +2501,14 @@ class NadeOverlay:
             page_parts = []
         else:
             page_parts = self.pages[self.page] if npages and self.page < npages else []
+        if self._place_page_cards():
+            # Страница сменилась — обновляем области нажатий (звёздочка, «крупно»).
+            self._rebuild_hit_rects()
         y = chrome["cards_top"]
         for part in page_parts:
+            # y из раскладки страницы, а не накопленный: крупная карточка
+            # центрируется, и кнопки должны стоять на ней же.
+            y = part.get("card_y", y)
             self._draw_card(cr, part, x0, y, inner)
             y += part["height"] + CARD_GAP
         if not page_parts and not self.help_open:
@@ -3102,7 +3215,12 @@ class NadeOverlay:
             cy += th
         if part.get("thumb") is not None:
             cy += 7.0
-            self._draw_thumb(cr, part["thumb"], cx, cy)
+            # Крупная карточка: фото по центру (если по высоте оно не смогло
+            # занять всю ширину, поля остаются с двух сторон, а не справа).
+            thumb_x = cx
+            if part.get("stack") and part.get("col") is not None:
+                thumb_x = cx + max(0.0, (part["col"]["w"] - part["thumb"]["w"]) / 2.0)
+            self._draw_thumb(cr, part["thumb"], thumb_x, cy)
             col = part["col"]
             col_x = cx + col["x"]
             for item in col["items"]:

@@ -125,6 +125,15 @@ for width in (720, 520, 420):
     check(f"w={width}: rows stack in order maps<types<sides<cards",
           map_bottom <= type_top and type_bottom <= side_top and side_bottom < ov._cards_top,
           f"{map_bottom} {type_top} {type_bottom} {side_top} {side_bottom} {ov._cards_top}")
+    # Подзаголовок с версией не заезжает под поле поиска и виден на любом шрифте.
+    sub = ov._subtitle_text()
+    sub_w = ov._ms(ov.f_sub, ov._elide(sub, ov.f_sub, ov._sub_max_w))
+    sx = ov._search_rect[0]
+    check(f"w={width}: subtitle doesn't run under search",
+          ov._sub_y != 43.0 or 22.0 + 14.0 + sub_w <= sx + 0.01,
+          f"sub_w={sub_w} search_x={sx} sub_y={ov._sub_y}")
+    check(f"w={width}: subtitle shows the build version",
+          ("v" + ncfg.APP_VERSION) in sub, sub)
     # "Найдено" area is reserved: side chips do not reach the found text
     found_w = ov._ms(ov.f_sub, ov._found_pos[2])
     check(f"w={width}: side chips reserve room for 'Найдено'",
@@ -243,6 +252,11 @@ try:
               str({k: m.get(k) for k in ("stack", "thumb_w", "thumb_h", "height")}))
         check(f"thumb {tw}: photo fits the card", m["thumb_w"] <= m["cw"] + 0.01, str(m["thumb_w"]))
         if stack:
+            check(f"thumb {tw}: photo fills the card width",
+                  abs(m["thumb_w"] - m["cw"]) < 0.01, str((m["thumb_w"], m["cw"])))
+            avail_h = ov5._cards_bottom - ov5._cards_top
+            check(f"thumb {tw}: one card fits the page height",
+                  m["height"] <= avail_h + 0.6, str((m["height"], avail_h)))
             check(f"thumb {tw}: one card per page",
                   all(len(p) == 1 for p in pages), str([len(p) for p in pages][:5]))
             check(f"thumb {tw}: text column is full width",
@@ -297,6 +311,21 @@ check("dragged position is applied", ov6.root.geo == "720x1048+100+32", ov6.root
 ov6.cfg["layout"]["pos_x"], ov6.cfg["layout"]["pos_y"] = 5000, 5000
 ov6._apply_geometry()
 check("dragged position is clamped to the screen", ov6.root.geo == "720x1048+1200+32", ov6.root.geo)
+# Крупная карточка: панель сама расширяется под ширину фото, иначе ползунок
+# «Ширина фото» упирался бы в ширину панели.
+ov6.cfg["layout"]["panel_width"] = 720
+ov6.cfg["layout"]["thumb_width"] = 700
+ov6.cfg["layout"]["pos_x"], ov6.cfg["layout"]["pos_y"] = -1, -1
+ov6._apply_geometry()
+check("large photo widens the panel", ov6.root.geo == "776x1048+1128+16", ov6.root.geo)
+ov6.cfg["layout"]["thumb_width"] = 432
+ov6.cfg["layout"]["panel_width"] = 720
+ov6._apply_geometry()
+check("normal photo keeps the panel width", ov6.root.geo == "720x1048+1184+16", ov6.root.geo)
+
+# Версия сборки видна в шапке оверлея.
+check("subtitle shows the build version",
+      ("v" + ncfg.APP_VERSION) in ov6._subtitle_text(), ov6._subtitle_text())
 
 # --- ручки перемещения в шапке
 for width in (720, 520):
