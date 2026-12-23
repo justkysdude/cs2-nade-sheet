@@ -25,8 +25,13 @@ with zipfile.ZipFile(linux_zip, "w") as zf:
 with zipfile.ZipFile(exe_zip, "w") as zf:
     zf.writestr("CS2NadeSheet/CS2NadeSheet.exe", b"MZ")
 
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.hazmat.primitives import serialization
+try:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives import serialization
+except ImportError:  # без cryptography проверить подписи нечем — не роняем сборку
+    print("SKIP: нет модуля cryptography")
+    print("RESULT: SKIPPED")
+    raise SystemExit(0)
 
 key = Ed25519PrivateKey.generate()
 key_file = tmp / "key.pem"

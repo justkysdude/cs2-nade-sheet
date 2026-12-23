@@ -238,7 +238,15 @@ def _selftest() -> int:
     if os.name == "nt":
         import overlay_win  # noqa: F401
     else:
-        import overlay  # noqa: F401
+        # GTK-оверлею нужны GTK3 + GtkLayerShell; на сервере без Sway их может
+        # не быть — это не ошибка установки, поэтому только предупреждение.
+        try:
+            import overlay  # noqa: F401
+        except Exception as e:  # noqa: BLE001
+            if not (_app_dir() / "overlay.py").is_file():
+                print("selftest failed: нет overlay.py")
+                return 1
+            print(f"selftest warning: GTK-оверлей недоступен: {str(e)[:120]}")
     print(f"selftest ok version={ncfg.APP_VERSION} radars={radars}")
     return 0
 
