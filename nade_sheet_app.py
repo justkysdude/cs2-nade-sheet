@@ -159,22 +159,18 @@ def _maps_for_studio() -> list[dict]:
     return out
 
 
-def _backups() -> list[dict]:
-    out = []
+def _backup_dir_cfg() -> str:
     try:
-        target = Path(BASE_DIR)
-        for p in sorted(target.parent.glob(target.name + ".backup-*"), reverse=True)[:10]:
-            if p.is_dir():
-                try:
-                    v = (p / "VERSION").read_text(encoding="utf-8").strip()
-                except OSError:
-                    v = ""
-                out.append({"path": str(p), "name": p.name, "version": v,
-                            "mtime": time.strftime("%Y-%m-%d %H:%M:%S",
-                                                   time.localtime(p.stat().st_mtime))})
+        return str(ncfg.load_config()["studio"].get("backup_dir") or "").strip()
     except Exception:  # noqa: BLE001
-        pass
-    return out
+        return ""
+
+
+def _backups() -> list[dict]:
+    try:
+        return updater.list_backups(ncfg.BASE_DIR, extra=_backup_dir_cfg(), limit=12)
+    except Exception:  # noqa: BLE001
+        return []
 
 
 def api_state() -> dict:
@@ -218,6 +214,7 @@ def api_state() -> dict:
         "dev": ncfg.is_dev_machine(),
         "updateState": updater.read_update_state(),
         "backups": _backups(),
+        "backupDir": _backup_dir_cfg(),
         "job": JOB.snapshot(),
     }
 
@@ -564,6 +561,90 @@ def api_save_studio(payload: dict) -> tuple[int, dict]:
     return 200, {"ok": True, "notes": ["Настройки Studio сохранены"], "state": api_state()}
 
 
+def _pick_folder(start: str) -> str:
+    """Системный выбор папки: PowerShell на Windows, zenity/kdialog на Linux."""
+    start = str(start or "").strip()
+    if os.environ.get("NADE_SHEET_NO_DIALOG"):
+        return ""  # тесты и скрипты: без всплывающих окон
+    if os.name == "nt":
+        esc = start.replace("'", "''")
+        ps = ("Add-Type -AssemblyName System.Windows.Forms;"
+              "$d = New-Object System.Windows.Forms.FolderBrowserDialog;"
+              f"if ('{esc}') {{ $d.SelectedPath = '{esc}' }};"
+              "$d.Description = 'Куда сохранять резервные копии';"
+              "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK)"
+              " { Write-Output $d.SelectedPath }")
+        try:
+            r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps],
+                               capture_output=True, text=True, timeout=120,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            return (r.stdout or "").strip().splitlines()[0].strip() if r.stdout else ""
+        except Exception:  # noqa: BLE001
+            return ""
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return ""  # без графической сессии диалог не покажется
+    candidates = [["zenity", "--file-selection", "--directory", f"--filename={start or ''}/"],
+                  ["kdialog", "--getexistingdirectory", start or str(Path.home())],
+                  ["yad", "--file", "--directory", f"--filename={start or ''}/"]]
+    for cmd in candidates:
+        if not shutil.which(cmd[0]):
+            continue
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        except Exception:  # noqa: BLE001
+            continue
+        return (r.stdout or "").strip() if r.returncode == 0 else ""
+    return ""
+
+
+def api_backup_dir(payload: dict) -> tuple[int, dict]:
+    """Куда класть резервные копии. Пустая строка — рядом с приложением."""
+    raw = str(payload.get("dir") or "").strip()
+    if raw:
+        p = Path(raw).expanduser()
+        try:
+            p.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            return 400, {"ok": False, "error": f"папка недоступна: {e}"}
+        if not os.access(p, os.W_OK):
+            return 400, {"ok": False, "error": f"нет прав на запись: {p}"}
+        raw = str(p.resolve())
+    cfg = ncfg.load_config()
+    cfg["studio"]["backup_dir"] = raw
+    ncfg.save_config(cfg)
+    note = f"Резервные копии: {raw}" if raw else "Резервные копии рядом с приложением"
+    return 200, {"ok": True, "notes": [note], "state": api_state()}
+
+
+def api_backup_pick(payload: dict) -> tuple[int, dict]:
+    path = _pick_folder(str(payload.get("start") or _backup_dir_cfg()
+                             or ncfg.BASE_DIR.parent))
+    if not path:
+        return 200, {"ok": False, "cancelled": True, "path": "", "error": "папка не выбрана"}
+    return 200, {"ok": True, "path": path}
+
+
+def api_backup_now(payload: dict) -> tuple[int, dict]:
+    root = str(payload.get("dir") or _backup_dir_cfg() or "").strip()
+    try:
+        path = updater.make_backup(ncfg.BASE_DIR, root, label=str(payload.get("label") or ""))
+    except Exception as e:  # noqa: BLE001
+        return 500, {"ok": False, "error": f"не удалось сделать копию: {e}"}
+    return 200, {"ok": True, "path": path, "notes": [f"Резервная копия: {path}"],
+                 "state": api_state()}
+
+
+def api_backup_delete(payload: dict) -> tuple[int, dict]:
+    path = str(payload.get("path") or "").strip()
+    if not path:
+        return 400, {"ok": False, "error": "не указана резервная копия"}
+    try:
+        updater.remove_backup(path, extra=_backup_dir_cfg(), target_dir=ncfg.BASE_DIR)
+    except Exception as e:  # noqa: BLE001
+        return 400, {"ok": False, "error": str(e)}
+    return 200, {"ok": True, "notes": ["Резервная копия удалена"], "state": api_state()}
+
+
 def api_updater_save(payload: dict) -> tuple[int, dict]:
     cfg = ncfg.load_config()
     up = cfg["updater"]
@@ -617,12 +698,17 @@ def update_snapshot() -> dict:
         return dict(UPDATE_CACHE)
 
 
-def refresh_update_cache() -> dict:
+AUTO_CHECK_EVERY = 6 * 3600  # автопроверка не чаще раза в 6 часов
+
+
+def refresh_update_cache(max_age: float | None = None) -> dict:
+    """Проверка манифеста. max_age — брать локальный кэш, если он свежее."""
     cfg = ncfg.load_config()
     up = cfg["updater"]
     try:
         chk = updater.check_for_update(up["manifest_url"], channel=up.get("channel") or "stable",
-                                       public_key=up.get("public_key") or "")
+                                       public_key=up.get("public_key") or "",
+                                       max_age=max_age)
     except Exception as e:  # noqa: BLE001
         chk = {"ok": False, "available": False, "latest": "", "error": str(e),
                "current": ncfg.APP_VERSION}
@@ -635,7 +721,7 @@ def _update_watch_loop() -> None:
         try:
             cfg = ncfg.load_config()
             if cfg["updater"].get("auto_check", True):
-                refresh_update_cache()
+                refresh_update_cache(max_age=AUTO_CHECK_EVERY)
         except Exception:  # noqa: BLE001
             pass
         time.sleep(3 * 3600)
@@ -686,6 +772,7 @@ def start_install_job(port: int, payload: dict) -> tuple[int, dict]:
                 exe_name=Path(sys.executable).name,
                 wait_pid=os.getpid(),
                 progress=progress,
+                backup_root=_backup_dir_cfg(),
             )
         else:
             res = updater.perform_update(
@@ -695,6 +782,7 @@ def start_install_job(port: int, payload: dict) -> tuple[int, dict]:
                 restart_cmd=(None if no_restart else _restart_studio_cmd(port)),
                 wait_pid=None if no_restart else os.getpid(),
                 progress=progress,
+                backup_root=_backup_dir_cfg(),
             )
         JOB.set(progress=(res.get("check", {}).get("size") or 0),
                 total=(res.get("check", {}).get("size") or 0))
@@ -909,6 +997,14 @@ class Handler(BaseHTTPRequestHandler):
                 code, obj = api_save_studio(payload)
             elif path == "/api/updater/save":
                 code, obj = api_updater_save(payload)
+            elif path == "/api/updater/backup":
+                code, obj = api_backup_now(payload)
+            elif path == "/api/updater/backup/delete":
+                code, obj = api_backup_delete(payload)
+            elif path == "/api/updater/backup_dir":
+                code, obj = api_backup_dir(payload)
+            elif path == "/api/updater/pick_dir":
+                code, obj = api_backup_pick(payload)
             elif path == "/api/updater/check":
                 code, obj = api_updater_check()
             elif path == "/api/updater/install":

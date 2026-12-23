@@ -26,6 +26,7 @@ data/studio-url.txt
 data/favorites.json
 data/custom_lineups.json
 data/update_state.json
+data/update-cache.json
 data/updater/
 data/img/custom_*
 

@@ -139,7 +139,8 @@ def build_stage(stage: Path, platform: str, no_images: bool, version: str = "") 
     if src_rad.is_dir():
         shutil.copytree(src_rad, root / "data" / "radars", copy_function=shutil.copy2)
     # исполняемые биты скриптов
-    for rel in ("run.sh", "cs2-nade-sheet", "nade_sheet_ctl", "overlay.py", "nade_sheet_app.py"):
+    for rel in ("run.sh", "cs2-nade-sheet", "nade_sheet_ctl", "overlay.py", "nade_sheet_app.py",
+                "packaging/linux/install-desktop.sh"):
         p = root / rel
         if p.is_file():
             try:

@@ -16,6 +16,7 @@ env.update({
     "NADE_SHEET_SKIP_SWAY": "1",
     "NADE_SHEET_DEV": "0",
     "NADE_SHEET_NO_AUTOCHECK": "1",
+    "NADE_SHEET_NO_DIALOG": "1",
     "TEMP": str(tmp), "TMP": str(tmp),
 })
 env.pop("XDG_RUNTIME_DIR", None)
@@ -96,6 +97,31 @@ try:
     stc = json.loads(body).get("state", {}).get("config", {}).get("studio", {}) if code == 200 else {}
     check("studio settings normalized", code == 200 and stc.get("lang") == "ru" and stc.get("theme") == "dark"
           and stc.get("start_tab") == "binds", (code, body[:300]))
+
+    # --- v2.8: резервные копии в Studio: сделать, выбрать папку, удалить ---
+    bkdir = tmp / "my-backups"
+    code, body = req("/api/updater/backup_dir", "POST", {"dir": str(bkdir)})
+    st = json.loads(body).get("state", {}) if code == 200 else {}
+    check("backup folder saved", code == 200 and st.get("backupDir") == str(bkdir.resolve())
+          and bkdir.is_dir(), (code, body[:300]))
+    code, body = req("/api/updater/backup", "POST", {})
+    obj = json.loads(body) if code == 200 else {}
+    made = obj.get("path", "")
+    check("backup made on demand", code == 200 and Path(made).is_dir()
+          and Path(made).parent == bkdir.resolve(), (code, body[:300]))
+    check("state lists the new backup", any(b.get("path") == made for b in obj.get("state", {}).get("backups", [])),
+          obj.get("state", {}).get("backups"))
+    code, body = req("/api/updater/backup/delete", "POST", {"path": made})
+    check("backup deleted", code == 200 and not Path(made).exists(), (code, body[:300]))
+    code, body = req("/api/updater/backup/delete", "POST", {"path": str(REPO / "data")})
+    check("deleting a normal folder is refused", code == 400 and (REPO / "data").is_dir(), (code, body[:200]))
+    code, body = req("/api/updater/pick_dir", "POST", {"start": str(bkdir)})
+    check("folder picker answers without hanging", code == 200 and "ok" in json.loads(body), (code, body[:200]))
+    src = (REPO / "studio.html").read_text(encoding="utf-8")
+    check("backup list has roll back and delete buttons",
+          'data-rollback=' in src and 'data-delete=' in src and 'id="btnBackupNow"' in src
+          and 'id="btnBackupDir"' in src, "")
+    check("no hardcoded backup folder in page", 'backupDir' in src and "DEFAULT" not in src, "")
 
     # --- v2.7.1: язык интерфейса действительно переключается ---
     def page_lang() -> str:

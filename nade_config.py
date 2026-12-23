@@ -142,6 +142,8 @@ DEFAULT_STUDIO = {
     "theme": "dark",
     "start_tab": "binds",
     "open_browser": True,
+    # Пусто — копии кладутся рядом с приложением; можно указать свою папку.
+    "backup_dir": "",
 }
 
 DEFAULT_CONFIG = {
@@ -323,6 +325,7 @@ def normalize_config(cfg: dict) -> dict:
         "start_tab": start_tab if start_tab in (
             "binds", "look", "custom", "profile", "updates", "settings", "help") else "binds",
         "open_browser": bool(st.get("open_browser", True)),
+        "backup_dir": str(st.get("backup_dir") or "").strip()[:400],
     }
     # Старые конфиги (<=2.1.x) содержали блок авторежима GSI — убираем его,
     # чтобы в файле не оставалось мёртвых настроек и токена.

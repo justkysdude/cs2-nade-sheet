@@ -498,8 +498,14 @@ html[data-theme="light"] .seg button.active{color:#fff}
           <div class="small muted">Платформа</div><div class="pre" id="upPlatform" style="margin-bottom:10px"></div>
           <div class="small muted">Последнее обновление</div><div class="pre" id="upState" style="margin-bottom:10px"></div>
           <h3>Резервные копии</h3>
-          <p class="sub">Создаются перед установкой обновлений. Откат вернёт файлы приложения, а избранное и свои раскидки останутся текущими.</p>
+          <p class="sub">Копия кода и настроек создаётся перед каждым обновлением. Откат вернёт файлы приложения, а избранное и свои раскидки останутся текущими.</p>
+          <div class="row" style="margin-bottom:8px">
+            <button class="small" id="btnBackupNow">Сделать копию сейчас</button>
+            <button class="small" id="btnBackupDir">Папка для копий…</button>
+          </div>
+          <div class="small dim" id="backupDirPath" style="margin-bottom:10px"></div>
           <div id="backupsList"></div>
+          <div id="backupNotice" class="notice" style="display:none"></div>
         </div>
         <div class="card" id="publishCard" style="{{DEV_DISPLAY}}">
           <h2>Как публиковать обновления</h2>
@@ -1276,12 +1282,29 @@ function renderUpdates(){
   $("upState").textContent = Object.keys(us).length ? JSON.stringify(us, null, 2)
     : t("ещё не обновлялось через приложение");
   const backups = STATE.backups || [];
+  const bdir = STATE.backupDir || "";
+  $("backupDirPath").textContent = bdir
+    ? t("Папка для копий:") + " " + bdir
+    : t("Копии сохраняются рядом с приложением.");
   $("backupsList").innerHTML = backups.length ? backups.map(b =>
     `<div class="custom-card"><div class="row between">
-      <div><div class="ttl">${esc(b.version || "?")}</div><div class="meta">${esc(b.name)} · ${esc(b.mtime)}</div></div>
-      <button class="small danger" data-rollback="${esc(b.path)}">Откатить</button>
+      <div><div class="ttl">v${esc(b.version || "?")}</div>
+        <div class="meta">${esc(b.mtime)} · ${esc(fmtSize(b.size))} · ${esc(b.name)}</div>
+        <div class="meta">${esc(b.root || "")}</div></div>
+      <div class="row" style="gap:6px;flex-wrap:nowrap">
+        <button class="small" data-rollback="${esc(b.path)}">${esc(t("Откатить"))}</button>
+        <button class="small danger" data-delete="${esc(b.path)}">${esc(t("Удалить"))}</button>
+      </div>
     </div></div>`).join("") : `<div class="notice">${esc(t("Резервных копий пока нет — они появятся перед первым обновлением."))}</div>`;
   $("backupsList").querySelectorAll("[data-rollback]").forEach(b => b.addEventListener("click", () => rollback(b.dataset.rollback)));
+  $("backupsList").querySelectorAll("[data-delete]").forEach(b => b.addEventListener("click", async () => {
+    if (!confirm(t("Удалить эту резервную копию? Восстановиться из неё будет нельзя."))) return;
+    try {
+      const res = await api("/api/updater/backup/delete", "POST", {path: b.dataset.delete});
+      STATE = res.state; renderAll();
+      showNotice("backupNotice", [t("Резервная копия удалена.")], "ok");
+    } catch(e){ showNotice("backupNotice", [e.message], "err"); }
+  }));
   if (STATE.job && STATE.job.running) startJobPolling();
 }
 $("btnSaveUpdater").addEventListener("click", async () => {
@@ -1344,6 +1367,41 @@ $("btnInstallUpdate").addEventListener("click", async () => {
     showNotice("jobNotice", [], "");
     startJobPolling();
   } catch(e){ showNotice("updateNotice", [e.message], "err"); }
+});
+function fmtSize(n){
+  n = Number(n || 0);
+  if (n >= 1024 * 1024 * 1024) return (n / 1024 / 1024 / 1024).toFixed(1) + " " + t("ГБ");
+  if (n >= 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + " " + t("МБ");
+  if (n >= 1024) return Math.round(n / 1024) + " " + t("КБ");
+  return n + " " + t("Б");
+}
+$("btnBackupNow").addEventListener("click", async () => {
+  const btn = $("btnBackupNow");
+  btn.disabled = true; btn.textContent = t("Делаю копию…");
+  try {
+    const res = await api("/api/updater/backup", "POST", {});
+    STATE = res.state; renderAll();
+    showNotice("backupNotice", [t("Готово:") + " " + (res.path || "")], "ok");
+  } catch(e){ showNotice("backupNotice", [e.message], "err"); }
+  finally { btn.disabled = false; btn.textContent = t("Сделать копию сейчас"); }
+});
+$("btnBackupDir").addEventListener("click", async () => {
+  let dir = "";
+  try {
+    const pick = await api("/api/updater/pick_dir", "POST", {start: STATE.backupDir || ""});
+    dir = pick.ok ? (pick.path || "") : "";
+  } catch(e){ dir = ""; }
+  if (!dir){
+    // Нет системного диалога (например, Linux без zenity) — спросим путь текстом.
+    const typed = prompt(t("Куда сохранять резервные копии? (пусто — рядом с приложением)"), STATE.backupDir || "");
+    if (typed === null) return;
+    dir = typed.trim();
+  }
+  try {
+    const res = await api("/api/updater/backup_dir", "POST", {dir});
+    STATE = res.state; renderAll();
+    showNotice("backupNotice", [t("Папка для копий сохранена.")], "ok");
+  } catch(e){ showNotice("backupNotice", [e.message], "err"); }
 });
 async function rollback(path){
   if (!confirm("Откатить приложение на эту резервную копию? Пользовательские данные останутся текущими.")) return;
@@ -1432,7 +1490,20 @@ const EN = {"(ЛКМ),": "(LMB),", "(ПКМ),": "(RMB),", "(СКМ),": "(MMB),",
  "CS2 · ШПАРГАЛКА ПО РАСКИДКАМ": "CS2 · LINEUP CHEAT SHEET",
  "Пока нет своих раскидок. Заполни форму слева — и она появится здесь и в оверлее.": "No lineups of your own yet. Fill in the form on the left and it shows up here and in the overlay.",
  "Резервных копий пока нет — они появятся перед первым обновлением.": "No backups yet; they appear before the first update.",
- "ещё не обновлялось через приложение": "not updated through the app yet"};
+ "ещё не обновлялось через приложение": "not updated through the app yet",
+ "Папка для копий:": "Backup folder:",
+ "Копии сохраняются рядом с приложением.": "Backups are kept next to the app.",
+ "Удалить": "Delete",
+ "Откатить": "Roll back",
+ "Удалить эту резервную копию? Восстановиться из неё будет нельзя.": "Delete this backup? You will not be able to restore from it.",
+ "Резервная копия удалена.": "Backup deleted.",
+ "Делаю копию…": "Making a backup…",
+ "Готово:": "Done:",
+ "Сделать копию сейчас": "Make a backup now",
+ "Папка для копий…": "Backup folder…",
+ "Куда сохранять резервные копии? (пусто — рядом с приложением)": "Where to keep backups? (empty: next to the app)",
+ "Папка для копий сохранена.": "Backup folder saved.",
+ "МБ": "MB", "КБ": "KB", "ГБ": "GB", "Б": "B"};
 let LANG = "{{STUDIO_LANG}}" === "en" ? "en" : "ru";
 let startTabDone = false;
 const RU_TEXT = new WeakMap();

@@ -46,7 +46,7 @@ check("empty updater values fall back to defaults",
 norm = ncfg.normalize_config({"studio": {"lang": "en", "theme": "light", "start_tab": "settings",
                                         "open_browser": False}})["studio"]
 check("studio values keep when valid", norm == {"lang": "en", "theme": "light", "start_tab": "settings",
-                                                "open_browser": False}, norm)
+                                                "open_browser": False, "backup_dir": ""}, norm)
 norm = ncfg.normalize_config({"studio": {"lang": "de", "theme": "neon", "start_tab": "zzz"}})["studio"]
 check("studio values normalized", norm["lang"] == "ru" and norm["theme"] == "dark"
       and norm["start_tab"] == "binds", norm)

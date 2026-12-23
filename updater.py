@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import base64
+import filecmp
 import hashlib
 import json
 import os
@@ -28,7 +29,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -47,6 +50,19 @@ USER_FILES = {
     "data/custom_lineups.json",
     "data/update_state.json",
 }
+# Что не трогаем при обновлении и не тащим в резервную копию.
+USER_PREFIXES = ("data/img/custom_", "data/backups/")
+DOWNLOAD_CHUNK = 1024 * 1024
+DOWNLOAD_THREADS = 4
+
+
+def is_user_file(rel: str) -> bool:
+    rel = str(rel).replace("\\", "/").lstrip("./")
+    return rel in USER_FILES or rel.startswith(USER_PREFIXES)
+
+
+def data_dir() -> Path:
+    return Path(os.environ.get("NADE_SHEET_DATA_DIR") or (BASE_DIR / "data"))
 REQUIRED_FILES = ("nade_sheet_app.py", "overlay.py", "nade_config.py", "minimap.py", "VERSION")
 
 
@@ -96,11 +112,19 @@ def is_newer(remote: str, local: str | None = None) -> bool:
     return _version_tuple(remote) > _version_tuple(local)
 
 
-def _urlopen(url: str, timeout: float = 15.0):
-    req = urllib.request.Request(url, headers={
-        "User-Agent": f"CS2-Nade-Sheet-Updater/{current_version()}",
+def _ua() -> str:
+    return f"CS2-Nade-Sheet-Updater/{current_version()}"
+
+
+def _urlopen(url: str, timeout: float = 15.0, headers: dict | None = None):
+    hdrs = {
+        "User-Agent": _ua(),
         "Cache-Control": "no-cache",
-    })
+        "Accept-Encoding": "identity",
+    }
+    if headers:
+        hdrs.update(headers)
+    req = urllib.request.Request(url, headers=hdrs)
     return urllib.request.urlopen(req, timeout=timeout)
 
 
@@ -116,17 +140,80 @@ def normalize_manifest_url(url: str) -> str:
     return u
 
 
-def fetch_manifest(url: str, timeout: float = 15.0) -> dict:
+def _cache_path() -> Path:
+    return data_dir() / "update-cache.json"
+
+
+def _read_cache() -> dict:
+    try:
+        raw = json.loads(_cache_path().read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _write_cache(cache: dict) -> None:
+    try:
+        p = _cache_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, p)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def cached_check_age(url: str) -> float:
+    """Сколько секунд назад проверяли этот манифест (или -1)."""
+    entry = _read_cache().get(normalize_manifest_url(url)) or {}
+    try:
+        return max(0.0, time.time() - float(entry.get("checkedAt") or 0))
+    except Exception:  # noqa: BLE001
+        return -1.0
+
+
+def fetch_manifest(url: str, timeout: float = 15.0, use_cache: bool = True,
+                   max_age: float | None = None) -> dict:
+    """Манифест обновлений. С кэшем: повторная проверка не качает его заново."""
     url = normalize_manifest_url(url)
     if not url:
         raise ValueError("не задан URL манифеста обновлений")
-    with _urlopen(url, timeout=timeout) as r:
-        data = r.read(4 * 1024 * 1024)
+    cache = _read_cache() if use_cache else {}
+    entry = cache.get(url) or {}
+    if use_cache and max_age is not None and entry.get("manifest"):
+        try:
+            if time.time() - float(entry.get("checkedAt") or 0) <= max_age:
+                return dict(entry["manifest"])
+        except Exception:  # noqa: BLE001
+            pass
+    headers = {}
+    if use_cache and entry.get("etag"):
+        headers["If-None-Match"] = str(entry["etag"])
+    if use_cache and entry.get("lastModified"):
+        headers["If-Modified-Since"] = str(entry["lastModified"])
+    try:
+        with _urlopen(url, timeout=timeout, headers=headers) as r:
+            etag = r.headers.get("ETag") if hasattr(r, "headers") else None
+            last_mod = r.headers.get("Last-Modified") if hasattr(r, "headers") else None
+            data = r.read(4 * 1024 * 1024)
+    except urllib.error.HTTPError as e:
+        # Не изменился с прошлой проверки — берём кэш, это мгновенно.
+        if e.code == 304 and entry.get("manifest"):
+            entry["checkedAt"] = time.time()
+            if use_cache:
+                cache[url] = entry
+                _write_cache(cache)
+            return dict(entry["manifest"])
+        raise
     m = json.loads(data.decode("utf-8"))
     if not isinstance(m, dict):
         raise ValueError("манифест должен быть JSON-объектом")
     if not m.get("version"):
         raise ValueError("в манифесте нет поля version")
+    if use_cache:
+        cache[url] = {"manifest": m, "checkedAt": time.time(),
+                      "etag": etag or "", "lastModified": last_mod or ""}
+        _write_cache(cache)
     return m
 
 
@@ -195,7 +282,8 @@ def resolve_url(base_url: str, rel: str) -> str:
 
 def check_for_update(manifest_url: str, current: str | None = None,
                      channel: str = "stable", plat: str | None = None,
-                     public_key: str = "", timeout: float = 15.0) -> dict:
+                     public_key: str = "", timeout: float = 15.0,
+                     use_cache: bool = True, max_age: float | None = None) -> dict:
     cur = current or current_version()
     plat = plat or platform_key()
     url = normalize_manifest_url(manifest_url)
@@ -206,10 +294,13 @@ def check_for_update(manifest_url: str, current: str | None = None,
         out["error"] = "не задан URL манифеста обновлений"
         return out
     try:
-        manifest = fetch_manifest(url, timeout=timeout)
+        manifest = fetch_manifest(url, timeout=timeout, use_cache=use_cache, max_age=max_age)
     except Exception as e:  # noqa: BLE001
         out["error"] = f"не удалось получить манифест: {e}"
         return out
+    if use_cache:
+        out["checkedAt"] = time.time()
+        out["cached"] = bool(max_age is not None)
     latest = str(manifest.get("version") or "").strip()
     out["latest"] = latest
     out["notes"] = str(manifest.get("notes") or "")
@@ -244,6 +335,71 @@ def check_for_update(manifest_url: str, current: str | None = None,
     return out
 
 
+class _NoRange(Exception):
+    """Сервер не умеет отдавать куски — качаем одним потоком."""
+
+
+def _probe_ranges(url: str, timeout: float) -> int:
+    with _urlopen(url, timeout=timeout, headers={"Range": "bytes=0-0"}) as r:
+        if int(getattr(r, "status", 200) or 200) != 206:
+            raise _NoRange("нет поддержки Range")
+        cr = r.headers.get("Content-Range") or ""
+        m = re.match(r"bytes\s+\d+-\d+/(\d+)", str(cr))
+        if not m:
+            raise _NoRange("некорректный Content-Range")
+        return int(m.group(1))
+
+
+def _download_ranged(url: str, dest: Path, total: int, progress, timeout: float) -> None:
+    """Качает архив в 4 соединения — на медленном канале в разы быстрее."""
+    total = int(total)
+    if total <= 0 or total > MAX_ARCHIVE_SIZE:
+        raise _NoRange("неподходящий размер")
+    n = max(1, min(DOWNLOAD_THREADS, total // DOWNLOAD_CHUNK or 1))
+    step = total // n
+    parts = []
+    for i in range(n):
+        start = i * step
+        end = total - 1 if i == n - 1 else (start + step - 1)
+        parts.append((start, end))
+    with open(dest, "wb") as f:
+        f.truncate(total)
+    done = [0]
+    lock = threading.Lock()
+    errors: list[BaseException] = []
+
+    def worker(start: int, end: int) -> None:
+        try:
+            with _urlopen(url, timeout=timeout,
+                          headers={"Range": f"bytes={start}-{end}"}) as r:
+                if int(getattr(r, "status", 200) or 200) != 206:
+                    raise _NoRange("сервер отдал не кусок")
+                pos = start
+                with open(dest, "r+b") as fh:
+                    while pos <= end:
+                        chunk = r.read(min(DOWNLOAD_CHUNK, end - pos + 1))
+                        if not chunk:
+                            raise IOError("соединение прервалось на середине файла")
+                        fh.seek(pos)
+                        fh.write(chunk)
+                        pos += len(chunk)
+                        with lock:
+                            done[0] += len(chunk)
+                            if progress:
+                                progress(done[0], total)
+        except BaseException as e:  # noqa: BLE001
+            with lock:
+                errors.append(e)
+
+    threads = [threading.Thread(target=worker, args=p, daemon=True) for p in parts]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    if errors:
+        raise errors[0]
+
+
 def download_update(url: str, dest_dir: str | Path, expected_sha256: str,
                     expected_size: int = 0, progress=None, timeout: float = 30.0) -> Path:
     dest_dir = Path(dest_dir)
@@ -254,22 +410,37 @@ def download_update(url: str, dest_dir: str | Path, expected_sha256: str,
         name += ".zip"
     name = re.sub(r"[^A-Za-z0-9_.\-]+", "_", name)
     dest = dest_dir / name
-    h = hashlib.sha256()
     total = 0
-    with _urlopen(url, timeout=timeout) as r, open(dest, "wb") as f:
-        clen = r.headers.get("Content-Length") if hasattr(r, "headers") else None
-        expected_total = int(clen) if clen and str(clen).isdigit() else expected_size
-        while True:
-            chunk = r.read(256 * 1024)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > MAX_ARCHIVE_SIZE:
-                raise ValueError("архив обновления слишком большой (>512 МБ)")
+    ranged = False
+    try:
+        parts_total = _probe_ranges(url, timeout)
+        if not expected_size or parts_total == int(expected_size):
+            _download_ranged(url, dest, parts_total, progress, timeout)
+            ranged = True
+            total = parts_total
+    except Exception:  # noqa: BLE001
+        ranged = False
+    if not ranged:
+        total = 0
+        with _urlopen(url, timeout=timeout) as r, open(dest, "wb") as f:
+            clen = r.headers.get("Content-Length") if hasattr(r, "headers") else None
+            expected_total = int(clen) if clen and str(clen).isdigit() else expected_size
+            while True:
+                chunk = r.read(DOWNLOAD_CHUNK)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_ARCHIVE_SIZE:
+                    raise ValueError("архив обновления слишком большой (>512 МБ)")
+                f.write(chunk)
+                if progress:
+                    progress(total, expected_total)
+    if total > MAX_ARCHIVE_SIZE:
+        raise ValueError("архив обновления слишком большой (>512 МБ)")
+    h = hashlib.sha256()
+    with open(dest, "rb") as f:
+        for chunk in iter(lambda: f.read(DOWNLOAD_CHUNK), b""):
             h.update(chunk)
-            f.write(chunk)
-            if progress:
-                progress(total, expected_total)
     digest = h.hexdigest().lower()
     if digest != str(expected_sha256).strip().lower():
         try:
@@ -284,6 +455,114 @@ def download_update(url: str, dest_dir: str | Path, expected_sha256: str,
             pass
         raise ValueError(f"размер архива не совпал: {total} != {expected_size}")
     return dest
+
+
+BACKUP_NAME_RE = re.compile(r"^[A-Za-z0-9_.\-]+[.-]backup-[A-Za-z0-9_.\-]+$")
+
+
+PREVIEW_IMG_RE = re.compile(r"^(?:community|nade)_[0-9a-f]+\.(?:jpe?g|png|webp)$", re.I)
+BACKUP_SKIP_DIRS = {
+    "__pycache__", ".git", ".venv", "venv", ".pytest_cache", "node_modules",
+    "dist", "build", "_internal", "keys", "backups", "updater",
+}
+
+
+def _backup_ignore(dirpath: str, names: list[str]) -> set[str]:
+    """Копия — это код и данные пользователя, а не сборки и 70 МБ картинок базы."""
+    skip = set()
+    for n in names:
+        if n in BACKUP_SKIP_DIRS:
+            skip.add(n)
+        elif n.endswith((".pyc", ".log", ".tmp", ".upd-tmp", ".bak-0")) or ".bak-" in n:
+            skip.add(n)
+        elif PREVIEW_IMG_RE.match(n):
+            # Превью базовых раскидок: приходят с обновлением и качаются заново.
+            skip.add(n)
+    return skip
+
+
+def make_backup(target_dir: str | Path, dest_root: str | Path | None = None,
+                label: str = "") -> str:
+    """Копия установки (код + настройки + свои раскидки) в выбранную папку."""
+    target = Path(target_dir or BASE_DIR).resolve()
+    if not target.is_dir():
+        raise FileNotFoundError(f"каталог приложения не найден: {target}")
+    root = Path(dest_root).expanduser() if str(dest_root or "").strip() else target.parent
+    root = root.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    ver = _read_version_dir(target) or "old"
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    tail = ("-" + re.sub(r"[^A-Za-z0-9_.\-]+", "_", label)) if label else ""
+    dest = root / f"{target.name}.backup-{ver}-{stamp}{tail}"
+    n = 1
+    while dest.exists():
+        n += 1
+        dest = root / f"{target.name}.backup-{ver}-{stamp}{tail}-{n}"
+    shutil.copytree(target, dest, symlinks=True, ignore=_backup_ignore)
+    return str(dest)
+
+
+def backup_roots(target_dir: str | Path | None = None, extra: str | Path | None = None) -> list[Path]:
+    """Где искать резервные копии: рядом с приложением и в выбранной папке."""
+    target = Path(target_dir or BASE_DIR).resolve()
+    roots = [target.parent]
+    if str(extra or "").strip():
+        try:
+            p = Path(str(extra)).expanduser().resolve()
+            if p not in roots:
+                roots.append(p)
+        except Exception:  # noqa: BLE001
+            pass
+    return roots
+
+
+def list_backups(target_dir: str | Path | None = None, extra: str | Path | None = None,
+                 limit: int = 50) -> list[dict]:
+    out: list[dict] = []
+    target = Path(target_dir or BASE_DIR).resolve()
+    prefix = target.name + ".backup-"
+    for root in backup_roots(target, extra):
+        try:
+            items = [p for p in root.iterdir()
+                     if p.is_dir() and p.name.startswith(prefix)]
+        except OSError:
+            continue
+        for p in items:
+            try:
+                st = p.stat()
+                ver = (p / "VERSION").read_text(encoding="utf-8").strip()
+            except OSError:
+                continue
+            size = 0
+            for dirpath, _dirs, files in os.walk(p):
+                for fn in files:
+                    try:
+                        size += (Path(dirpath) / fn).stat().st_size
+                    except OSError:
+                        pass
+            out.append({"path": str(p), "name": p.name, "version": ver,
+                        "mtime": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime)),
+                        "mtimeRaw": st.st_mtime, "size": size,
+                        "root": str(root)})
+    out.sort(key=lambda b: b.get("mtimeRaw") or 0, reverse=True)
+    return out[:limit]
+
+
+def remove_backup(path: str | Path, extra: str | Path | None = None,
+                  target_dir: str | Path | None = None) -> dict:
+    """Удаляет резервную копию. Только папки-копии внутри известных каталогов."""
+    p = Path(str(path)).resolve()
+    if not p.is_dir():
+        raise FileNotFoundError(f"резервная копия не найдена: {p}")
+    if not BACKUP_NAME_RE.match(p.name):
+        raise ValueError("это не резервная копия")
+    allowed = [r.resolve() for r in backup_roots(target_dir, extra)]
+    if p.parent not in allowed:
+        raise ValueError("резервная копия лежит вне известных папок")
+    if not (p / "VERSION").is_file() and not (p / "nade_sheet_app.py").is_file():
+        raise ValueError("в папке нет файлов приложения — не удаляю")
+    shutil.rmtree(p)
+    return {"ok": True, "removed": str(p)}
 
 
 def _safe_extract(zip_path: Path, dest: Path) -> None:
@@ -349,10 +628,16 @@ def _copy_tree_over(src: Path, dst: Path) -> list[str]:
         (dst / rel_dir).mkdir(parents=True, exist_ok=True)
         for fn in files:
             rel = (rel_dir / fn).as_posix()
-            if rel in USER_FILES:
+            if is_user_file(rel) or rel.startswith(("data/studio-url.txt", "data/update-cache.json")):
                 continue  # пользовательские данные никогда не перезаписываем
             s = Path(root) / fn
             d = dst / rel
+            try:
+                # Картинки базы (десятки МБ) чаще всего не изменились — не пишем их заново.
+                if d.is_file() and d.stat().st_size == s.stat().st_size and filecmp.cmp(s, d, shallow=False):
+                    continue
+            except OSError:
+                pass
             d.parent.mkdir(parents=True, exist_ok=True)
             tmp = d.with_name(d.name + ".upd-tmp")
             shutil.copy2(s, tmp)
@@ -460,7 +745,8 @@ def apply_staged_update(stage_dir: str | Path, target_dir: str | Path | None = N
                         version: str = "", notes: str = "",
                         restart_cmd: list[str] | None = None,
                         wait_pid: int | None = None,
-                        backup: bool = True) -> dict:
+                        backup: bool = True,
+                        backup_root: str | Path | None = None) -> dict:
     """Копирует распакованное обновление поверх установки, сохраняя данные пользователя."""
     stage = Path(stage_dir).resolve()
     target = Path(target_dir or BASE_DIR).resolve()
@@ -475,10 +761,7 @@ def apply_staged_update(stage_dir: str | Path, target_dir: str | Path | None = N
         pass
     backup_dir = ""
     if backup:
-        bdir = target.parent / f"{target.name}.backup-{old_version or 'old'}-{time.strftime('%Y%m%d-%H%M%S')}"
-        shutil.copytree(target, bdir, symlinks=True,
-                        ignore=shutil.ignore_patterns("__pycache__", ".git", "*.pyc"))
-        backup_dir = str(bdir)
+        backup_dir = make_backup(target, backup_root, label="before-update")
     changed = _copy_tree_over(stage, target)
     helper = _write_restart_helper(target, restart_cmd, wait_pid)
     info = {
@@ -561,6 +844,7 @@ def _write_apply_helper(target: Path, stage: Path, exe_name: str,
         ":copy",
         'robocopy "%STAGE%" "%TARGET%" /E /IS /IT /NFL /NDL /NJH /NJS /NP /R:3 /W:1'
         ' /XF config.json favorites.json custom_lineups.json update_state.json'
+        ' studio-url.txt update-cache.json custom_*'
         ' >> "%LOG%" 2>&1',
         "echo [%DATE% %TIME%] robocopy=%ERRORLEVEL%>> \"%LOG%\"",
         'del /q "%TARGET%\\CS2NadeSheetStudio.exe" 2>nul',
@@ -581,7 +865,8 @@ def perform_update_deferred(manifest_url: str, target_dir: str | Path,
                             current: str | None = None, plat: str | None = None,
                             exe_name: str = "CS2NadeSheet.exe",
                             wait_pid: int | None = None,
-                            progress=None) -> dict:
+                            progress=None,
+                            backup_root: str | Path | None = None) -> dict:
     """Скачать обновление и применить его после выхода .exe (Windows-сборка)."""
     target = Path(target_dir).resolve()
     plat = plat or platform_key()
@@ -593,6 +878,14 @@ def perform_update_deferred(manifest_url: str, target_dir: str | Path,
     if not chk.get("available"):
         return {"ok": True, "updated": False, "stage": "check", "check": chk,
                 "error": "", "message": "установлена актуальная версия"}
+    backup_dir = ""
+    try:
+        # Копию делаем до подмены файлов: в .exe-сборке файлы меняет помощник,
+        # у которого доступа к настройкам уже нет.
+        backup_dir = make_backup(target, backup_root, label="before-update")
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "updated": False, "stage": "backup", "check": chk,
+                "error": f"не удалось сделать резервную копию: {e}"}
     tmp = Path(tempfile.mkdtemp(prefix="nade-sheet-dl-"))
     try:
         archive = download_update(chk["url"], tmp, chk["sha256"],
@@ -612,6 +905,7 @@ def perform_update_deferred(manifest_url: str, target_dir: str | Path,
         _spawn_detached(["cmd.exe", "/c", str(helper)])
         return {"ok": True, "updated": True, "pending": True,
                 "toVersion": chk["latest"], "helper": str(helper),
+                "backup": backup_dir,
                 "fromVersion": chk.get("current") or "", "check": chk}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "updated": False, "stage": "apply",
@@ -653,7 +947,8 @@ def perform_update(manifest_url: str, channel: str = "stable",
                    public_key: str = "", target_dir: str | Path | None = None,
                    current: str | None = None, plat: str | None = None,
                    restart_cmd: list[str] | None = None,
-                   wait_pid: int | None = None, progress=None) -> dict:
+                   wait_pid: int | None = None, progress=None,
+                   backup_root: str | Path | None = None) -> dict:
     """Проверяет, скачивает, проверяет sha256/подпись и устанавливает обновление."""
     target = Path(target_dir or BASE_DIR).resolve()
     chk = check_for_update(manifest_url, current=current, channel=channel,
@@ -672,7 +967,8 @@ def perform_update(manifest_url: str, channel: str = "stable",
         stage = stage_archive(archive, tmp / "unpacked")
         res = apply_staged_update(stage, target, version=chk["latest"],
                                   notes=chk.get("notes") or "",
-                                  restart_cmd=restart_cmd, wait_pid=wait_pid)
+                                  restart_cmd=restart_cmd, wait_pid=wait_pid,
+                                  backup_root=backup_root)
         res["check"] = chk
         return res
     except Exception as e:  # noqa: BLE001

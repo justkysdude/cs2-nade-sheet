@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Управление оверлеем CS2 Nade Sheet: запуск, остановка, команды.
-# Пример: ./run.sh toggle | ./run.sh next-map | ./run.sh status | ./run.sh stop
+# Всё приложение и управление оверлеем CS2 Nade Sheet.
+#   ./run.sh                 Studio + оверлей одной командой
+#   ./run.sh app [--hidden]  то же самое, явно
+#   ./run.sh start           только оверлей (видимый), --hidden — скрытый
+#   ./run.sh toggle | next-map | status | stop | restart
 set -u
 
 BASE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
@@ -92,7 +95,13 @@ except Exception:
     return "$rc"
 }
 
-case "${1:-status}" in
+case "${1:-app}" in
+    app|"")
+        shift 2>/dev/null || true
+        # Единая точка входа: Studio поднимает сервер и запускает оверлей,
+        # выгрузка оверлея закрывает и Studio.
+        exec "$PY" "$BASE/nade_launcher.py" "$@"
+        ;;
     start)
         shift
         start_overlay "$@"
@@ -142,6 +151,10 @@ case "${1:-status}" in
             echo "Оверлей не запущен."
             exit 1
         fi
+        ;;
+    -*)
+        # Флаги самого приложения: --version, --selftest, --hidden, --no-browser…
+        exec "$PY" "$BASE/nade_launcher.py" "$@"
         ;;
     *)
         # Навигационные команды: при необходимости сначала поднимаем оверлей.
