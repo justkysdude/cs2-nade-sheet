@@ -131,6 +131,9 @@ cfg = ncfg.normalize_config({})
 check("focus_mode по умолчанию выключен", cfg["layout"]["focus_mode"] is False)
 check("panel_height по умолчанию авто", cfg["layout"]["panel_height"] == 0)
 check("hide_video_cards по умолчанию выключен", cfg["layout"]["hide_video_cards"] is False)
+check("hide_setpos по умолчанию выключен", cfg["layout"]["hide_setpos"] is False)
+check("hide_setpos читается из конфига",
+      ncfg.normalize_config({"layout": {"hide_setpos": True}})["layout"]["hide_setpos"] is True)
 cfg = ncfg.normalize_config({"layout": {"panel_width": 300, "panel_height": 5000,
                                         "focus_mode": 1}})
 check("panel_width держит минимум 420", cfg["layout"]["panel_width"] == 420,
@@ -142,6 +145,25 @@ check("focus_mode читается из конфига", cfg["layout"]["focus_mo
 binds = ncfg.DEFAULT_BINDS
 check("toggle_focus есть и по умолчанию Super+Shift+F10",
       binds.get("toggle_focus") == "Super+Shift+F10", binds.get("toggle_focus"))
+check("toggle_setpos есть и по умолчанию Super+Shift+F8",
+      binds.get("toggle_setpos") == "Super+Shift+F8", binds.get("toggle_setpos"))
+check("copy_setpos есть и по умолчанию Super+Shift+C",
+      binds.get("copy_setpos") == "Super+Shift+C", binds.get("copy_setpos"))
+# Строка setpos видна на карточках с фото и у своих раскидок; без фото и без
+# своей заметки при «setpos: выкл» карточка не показывается.
+check("lineup_console отдаёт setpos",
+      ncfg.lineup_console({"console": " setpos 1 2 3;setang 4 5 6 "})
+      == "setpos 1 2 3;setang 4 5 6")
+check("lineup_console пуст без setpos",
+      ncfg.lineup_console({"console": " nothing "}) == ""
+      and ncfg.lineup_console(None) == "")
+_plain = {"console": "setpos 1 2 3;setang 4 5 6"}
+check("setpos-только: без фото — скрываем",
+      ncfg.lineup_is_setpos_only(_plain, False) is True)
+check("setpos-только: с фото — оставляем",
+      ncfg.lineup_is_setpos_only(_plain, True) is False)
+check("setpos-только: свою раскидку оставляем",
+      ncfg.lineup_is_setpos_only(dict(_plain, custom=True), False) is False)
 check("все бинды по умолчанию уникальны",
       len(set(binds.values())) == len(binds),
       [b for b in binds.values() if list(binds.values()).count(b) > 1])

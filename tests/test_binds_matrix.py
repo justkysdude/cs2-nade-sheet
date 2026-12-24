@@ -104,6 +104,7 @@ EXPECTED_CMD = {
     "next_side": "next_side", "toggle_search": "toggle_search",
     "toggle_fav_only": "toggle_fav_only", "toggle_images": "toggle_images",
     "toggle_video": "toggle_video",
+    "toggle_setpos": "toggle_setpos", "copy_setpos": "copy_setpos",
     "toggle_focus": "toggle_focus",
     "toggle_mouse": "toggle_mouse", "reload": "reload",
 }
@@ -113,7 +114,9 @@ check("every action has a command mapping", set(EXPECTED_CMD) == {a["id"] for a 
 # Каждому действию — своя клавиша цифрового блока: сразу проверяем и нумпад.
 KP_KEYS = [f"KP_{i}" for i in range(10)] + ["KP_Add", "KP_Subtract", "KP_Multiply",
                                             "KP_Divide", "KP_Decimal", "KP_Enter",
-                                            "KP_Begin", "KP_Home"]
+                                            "KP_Begin", "KP_Home", "KP_End",
+                                            "KP_Prior", "KP_Next", "KP_Insert",
+                                            "KP_Delete"]
 binds = {a["id"]: "Ctrl+" + KP_KEYS[i] for i, a in enumerate(ncfg.ACTIONS)}
 ov = make_overlay(**binds)
 press_mods("Ctrl")

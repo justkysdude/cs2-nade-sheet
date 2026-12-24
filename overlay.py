@@ -12,6 +12,7 @@ import json
 import math
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -119,6 +120,10 @@ FONT_STAR = "Noto Sans Bold 13"
 FONT_STAR_SMALL = "Noto Sans Bold 11"
 FONT_BIG_CAPTION = "Noto Sans Bold 10.5"
 SEARCH_W_MAX = 300.0
+# Полоса кнопок шапки (уголок размера, «только карточки», «двигать», «?»):
+# 4 кнопки по 25 px с зазором 6 px. Счётчик страниц и заголовок обрезаются
+# по её левому краю.
+HEADER_BTN_CLUSTER = 4 * 25.0 + 3 * 6.0
 
 # Подписи кадров как на сайтах-справочниках (см. примеры в Download): тёмная
 # полоса во всю ширину кадра с акцентной линией сверху. Первый вариант — полный,
@@ -259,6 +264,46 @@ def jpeg_size(path: str) -> tuple[int, int] | None:
         return None
 
 
+def _clipboard_set(text: str) -> bool:
+    """Положить текст в буфер обмена.
+
+    На Wayland панель живёт без клавиатурного фокуса, и композитор не даёт
+    ей владеть буфером (gtk_clipboard_store молча ничего не делает) — поэтому
+    сначала пробуем wl-copy, а Gtk.Clipboard оставляем запасным путём
+    (X11, XWayland, поиск с клавиатурой).
+    """
+    if not text:
+        return False
+    exe = None
+    if os.environ.get("WAYLAND_DISPLAY") or os.environ.get("SWAYSOCK"):
+        exe = shutil.which("wl-copy")
+    if exe:
+        try:
+            proc = subprocess.run([exe], input=text.encode("utf-8"),
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  timeout=4, check=False)
+            if proc.returncode == 0:
+                return True
+        except Exception as e:  # noqa: BLE001
+            log(f"wl-copy error: {e!r}")
+    try:
+        cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        cb.set_text(text, -1)
+        cb.store()
+        return True
+    except Exception as e:  # noqa: BLE001
+        log(f"clipboard error: {e!r}")
+        return False
+
+
+IMG_STEP = 32.0
+
+
+def _bucket(v: float) -> int:
+    """Размер поверхности с шагом IMG_STEP px (вверх), минимум один шаг."""
+    return max(int(IMG_STEP), int(math.ceil(float(v) / IMG_STEP) * IMG_STEP))
+
+
 class ImageStore:
     """LRU-кэш превью-подсказок (data/img/<id>.jpg или пара <id>_land/_stand) → surface."""
 
@@ -344,16 +389,41 @@ class ImageStore:
         return self.get_file(files[0], w, h)
 
     def get_file(self, path: str, w: float | None = None, h: float | None = None):
-        """Surface конкретного файла (кадр раскидки) с LRU-кэшем."""
-        key = path if w is None or h is None else f"{path}:{int(round(w))}x{int(round(h))}"
+        """Surface конкретного файла (кадр раскидки) с LRU-кэшем.
+
+        Размеры округляются вверх до шага STEP px: при перетаскивании размера
+        панели ширина фото меняется каждый пиксель, и декодировать JPEG заново
+        на каждый кадр — это и было «лагает, пока тянешь». При попадании в
+        соседнюю ступеньку поверхность переиспользуется, cairo сам
+        растягивает её до рамки.
+        """
+        if w is not None and h is not None:
+            tw, th = _bucket(w), _bucket(h)
+        if w is None or h is None:
+            key = path
+        else:
+            key = f"{path}:{tw}x{th}"
         if key in self._surf:
             self._surf.move_to_end(key)
             return self._surf[key]
         if path in self._missing:
             return None
+        if w is not None and h is not None:
+            # Соседняя ступенька того же файла (в 0.75–1.6 раза крупнее):
+            # на перетаскивании этого достаточно, а декодировать не нужно.
+            for k in reversed(self._surf):
+                if not k.startswith(path + ":"):
+                    continue
+                try:
+                    kw, kh = k.rsplit(":", 1)[1].split("x")
+                    kw, kh = int(kw), int(kh)
+                except (ValueError, IndexError):
+                    continue
+                if 0.75 * tw <= kw <= 1.6 * tw and 0.75 * th <= kh <= 1.6 * th:
+                    self._surf.move_to_end(k)
+                    return self._surf[k]
         try:
             if w is not None and h is not None:
-                tw, th = max(1, int(round(w))), max(1, int(round(h)))
                 # new_from_file_at_scale декодирует сразу в нужный размер:
                 # без полноразмерного буфера и ручного scale_simple.
                 # Декодируем в размер, который накрывает рамку целиком, сохраняя
@@ -411,11 +481,21 @@ class NadeOverlay:
         # «Видео: выкл» — скрыть community-карточки, где есть только кадр из
         # видео (без «откуда / целиться / куда прилетит»).
         self.hide_video = False
+        # «setpos: выкл» — не показывать строку setpos; карточки без фото,
+        # где кроме setpos ничего нет, из выдачи убираются.
+        self.hide_setpos = False
+        # Всплывающее сообщение в подвале («setpos скопирован»).
+        self._toast = ""
+        self._toast_token = 0
+        # Прямоугольник строки setpos в крупном кадре (ЛКМ — копия).
+        self._big_console_rect = None
         # «Только карточки»: без шапки (карта/тип/сторона/поиск) и подвала —
         # на экране остаются сами подсказки. Сохраняется в config.json.
         self.focus_mode = False
         # Угол «тянуть размер»: None — не тянем.
         self._resize: dict | None = None
+        # Пересборка раскладки на перетаскивании уже запланирована.
+        self._resize_pending = False
         self._resize_click_ts = 0.0
         self.mouse_mode = False
         self.fav_only = False
@@ -527,6 +607,7 @@ class NadeOverlay:
         self.opacity = float(lay["opacity"])
         self.minimap = bool(lay.get("show_minimap", True))
         self.hide_video = bool(lay.get("hide_video_cards", False))
+        self.hide_setpos = bool(lay.get("hide_setpos", False))
         self.focus_mode = bool(lay.get("focus_mode", False))
         self.panel_side = "left" if lay.get("side") == "left" else "right"
         self._title_text = cfg["texts"]["title"]
@@ -850,15 +931,82 @@ class NadeOverlay:
             self.minimap = bool(st["minimap"])
         if "hide_video" in st:
             self.hide_video = bool(st["hide_video"])
+        if "hide_setpos" in st:
+            self.hide_setpos = bool(st["hide_setpos"])
 
     def _save_state(self) -> None:
         try:
             with open(STATE_PATH, "w", encoding="utf-8") as f:
                 json.dump({"map": self.map_slug, "type": self.gtype, "side": self.side,
                            "images": self.images, "minimap": self.minimap,
-                           "hide_video": self.hide_video}, f)
+                           "hide_video": self.hide_video,
+                           "hide_setpos": self.hide_setpos}, f)
         except Exception:  # noqa: BLE001
             pass
+
+    # --------------------------------------------------------- copy / toast
+    def _copy_target(self) -> dict | None:
+        """Раскидка для копирования setpos: открытая крупно или первая на странице."""
+        if self.big_open and self.big_id:
+            r = self._by_id.get(self.big_id)
+            if r is not None and ncfg.lineup_console(r):
+                return r
+        page = (self.pages[self.page] if self.pages and 0 <= self.page < len(self.pages)
+                else [])
+        for part in page:
+            r = part["entry"]
+            if ncfg.lineup_console(r):
+                return r
+        return None
+
+    def _copy_setpos(self, rid: str | None = None) -> str | None:
+        """Положить setpos раскидки в буфер обмена и показать подсказку."""
+        r = self._by_id.get(str(rid)) if rid not in (None, "") else self._copy_target()
+        txt = ncfg.lineup_console(r)
+        if not txt:
+            return None
+        if not _clipboard_set(txt):
+            return None
+        self._show_toast("setpos скопирован в буфер обмена")
+        return txt
+
+    def _draw_toast(self, cr, x0: float, inner: float, top: float) -> None:
+        """Плашка подтверждения (например, «setpos скопирован») справа под шапкой."""
+        if not self._toast:
+            return
+        lay = self._layout(self._toast, FONT_FOOTER)
+        tw, th = self._pixel_size(lay)
+        bw = min(inner, tw + 20.0)
+        bx = x0 + inner - bw
+        by = top + 4.0
+        rounded_rect(cr, bx, by, bw, 22.0, 11.0)
+        set_color(cr, CARD_BG, 0.97)
+        cr.fill_preserve()
+        set_color(cr, ACCENT, 0.85)
+        cr.set_line_width(1.0)
+        cr.stroke()
+        cr.save()
+        rounded_rect(cr, bx + 1.0, by + 1.0, max(1.0, bw - 2.0), 20.0, 10.0)
+        cr.clip()
+        self._draw_layout(cr, lay, bx + 10.0, by + (22.0 - th) / 2.0, ACCENT)
+        cr.restore()
+
+    def _show_toast(self, text: str, seconds: float = 1.8) -> None:
+        """Короткое сообщение в подвале панели («setpos скопирован»)."""
+        self._toast = str(text or "")
+        self._toast_token += 1
+        token = self._toast_token
+
+        def clear() -> bool:
+            if token == self._toast_token:
+                self._toast = ""
+                if self.visible:
+                    self.win.queue_draw()
+            return False
+
+        GLib.timeout_add(int(max(0.4, seconds) * 1000), clear)
+        if self.visible:
+            self.win.queue_draw()
 
     def _validate_state(self) -> None:
         self._validate_favorites()
@@ -901,6 +1049,10 @@ class NadeOverlay:
             if self.fav_only and r["id"] not in favs:
                 continue
             if self.hide_video and ncfg.lineup_is_video_preview(r):
+                continue
+            if self.hide_setpos and ncfg.lineup_is_setpos_only(
+                    r, self.imgstore.has(r["id"])):
+                # Без setpos от такой карточки ничего не остаётся.
                 continue
             if tokens:
                 blob = self._search_cache.get(r["id"], "")
@@ -1146,6 +1298,15 @@ class NadeOverlay:
         if self._drag is not None:
             return self._drag_motion(event)
         if self.visible:
+            if self.big_open:
+                # В крупном кадре подсвечиваем только строку setpos (клик = копия).
+                crect = getattr(self, "_big_console_rect", None)
+                key = None
+                if crect and crect[0] <= event.x <= crect[0] + crect[2] \
+                        and crect[1] <= event.y <= crect[1] + crect[3]:
+                    key = "big_setpos"
+                self._set_hover(key)
+                return False
             it = self._hit_test(self._hit_rects, event.x, event.y)
             self._set_hover(it["key"] if it else None)
         return False
@@ -1314,11 +1475,27 @@ class NadeOverlay:
         self.inner_w = self.panel_w - 2 * PAD_X
         self._place_panel(self._current_panel_pos())
         self.win.set_size_request(self.panel_w, self.panel_h)
+        # Пересобираем раскладку не на каждое движение мыши, а один раз за
+        # цикл отрисовки: иначе на каждый пиксель заново считались карточки,
+        # тексты и картинки — отсюда лаги при перетаскивании угла.
+        self._schedule_resize_rebuild()
+        return True
+
+    def _schedule_resize_rebuild(self) -> None:
+        if getattr(self, "_resize_pending", False):
+            return
+        self._resize_pending = True
+        GLib.idle_add(self._resize_rebuild)
+
+    def _resize_rebuild(self) -> bool:
+        self._resize_pending = False
+        if self._resize is None or not self.visible:
+            return False
         self.chrome = None
         self.invalidate()
         self.ensure_rebuilt()
         self.win.queue_draw()
-        return True
+        return False
 
     def _resize_end(self) -> bool:
         if self._resize is None:
@@ -1330,7 +1507,14 @@ class NadeOverlay:
         self.cfg.setdefault("layout", {})["panel_width"] = int(self.panel_w)
         self.cfg["layout"]["panel_height"] = int(self.panel_h)
         PANEL_WIDTH, PANEL_H_CFG = int(self.panel_w), int(self.panel_h)
+        # Финальная раскладка под итоговый размер (пока тянули, пересборка
+        # шла не чаще раза за кадр и могла не случиться после последнего движения).
+        self.chrome = None
+        self.invalidate()
+        self.ensure_rebuilt()
         self._set_input_region(self._input_rects(), commit=True)
+        if self.visible:
+            self.win.queue_draw()
         log(f"panel resized to {self.panel_w}x{self.panel_h}")
         return True
 
@@ -1472,6 +1656,12 @@ class NadeOverlay:
                         and rect[1] <= event.y <= rect[1] + rect[3]:
                     self.handle_command({"cmd": "prev_page" if key == "big_prev" else "next_page"})
                     return True
+            crect = getattr(self, "_big_console_rect", None)
+            if crect and crect[0] <= event.x <= crect[0] + crect[2] \
+                    and crect[1] <= event.y <= crect[1] + crect[3]:
+                # Клик по строке setpos в крупном кадре — копия команды.
+                self.handle_command({"cmd": "copy_setpos", "arg": self.big_id})
+                return True
             self.handle_command({"cmd": "close_big"})
             return True
         it = self._hit_test(self._hit_rects, event.x, event.y)
@@ -1646,6 +1836,7 @@ class NadeOverlay:
             "images": self.images,
             "minimap": self.minimap,
             "hideVideo": self.hide_video,
+            "hideSetpos": self.hide_setpos,
             "focusMode": self.focus_mode,
             "panelWidth": self.panel_w,
             "panelHeight": self.panel_h,
@@ -1685,7 +1876,7 @@ class NadeOverlay:
         if self.big_open and cmd not in (
                 "status", "ping", "toggle_big", "open_big", "close_big",
                 "hide", "toggle", "quit", "reload", "open_studio",
-                "next_page", "prev_page"):
+                "next_page", "prev_page", "copy_setpos"):
             # Любое другое действие закрывает крупный кадр и работает как обычно.
             self.big_open = False
             self.big_id = None
@@ -1705,6 +1896,7 @@ class NadeOverlay:
             old_show = self.cfg["layout"].get("show_images")
             old_mm = self.cfg["layout"].get("show_minimap")
             old_vid = self.cfg["layout"].get("hide_video_cards")
+            old_sp = self.cfg["layout"].get("hide_setpos")
             mmap.reset_cache()
             self._radar_cache.clear()
             self._reload_config()
@@ -1714,6 +1906,8 @@ class NadeOverlay:
                 self.minimap = bool(self.cfg["layout"].get("show_minimap", True))
             if self.cfg["layout"].get("hide_video_cards") != old_vid:
                 self.hide_video = bool(self.cfg["layout"].get("hide_video_cards", False))
+            if self.cfg["layout"].get("hide_setpos") != old_sp:
+                self.hide_setpos = bool(self.cfg["layout"].get("hide_setpos", False))
             self._apply_panel_geometry()
             if self.visible:
                 self.invalidate()
@@ -1926,6 +2120,21 @@ class NadeOverlay:
             if w is None:
                 return {"ok": False, "error": "resize_panel expects WxH"}
             self._set_panel_size(w, h)
+        elif cmd == "toggle_setpos":
+            self.hide_setpos = not self.hide_setpos
+        elif cmd == "set_setpos":
+            # on — показывать setpos, off — скрыть строку (и карточки без фото).
+            val = str(arg or "").strip().lower()
+            if val in ("on", "1", "true", "yes", "вкл"):
+                self.hide_setpos = False
+            elif val in ("off", "0", "false", "no", "выкл"):
+                self.hide_setpos = True
+            else:
+                return {"ok": False, "error": "set_setpos expects on|off"}
+        elif cmd == "copy_setpos":
+            txt = self._copy_setpos(arg)
+            if txt is None:
+                return {"ok": False, "error": "у раскидки нет setpos"}
         elif cmd == "toggle_video":
             self.hide_video = not self.hide_video
         elif cmd == "set_video":
@@ -2051,13 +2260,15 @@ class NadeOverlay:
                                 f"{self._kb_short('prev_map')}", "Noto Sans 8.0")
         hint_w, _ = self._pixel_size(map_hint)
 
-        # --- строка типов: подпись слева, чипы после неё
+        # --- строка типов: подпись слева, чипы после неё; на узкой панели
+        # чипы переносятся на следующую строку, а не уезжают за край.
         type_label = self._layout("ТИП", FONT_CAPS)
         tl_w, tl_h = self._pixel_size(type_label)
         type_chip_h = 25.0
         type_row_y = y
         row_inner_h = chip_h
         x = x0 + tl_w + 10.0
+        row_right = x0 + inner
         type_chips = []
         for key in ["all"] + TYPE_ORDER:
             cnt = self._count(self.map_slug, self.side, key)
@@ -2068,6 +2279,9 @@ class NadeOverlay:
             lay = self._layout(markup, FONT_CHIP, markup=True)
             tw, _th = self._pixel_size(lay)
             cw = tw + 20.0
+            if x + cw > row_right + 0.5 and x > x0 + tl_w + 10.5:
+                x = x0 + tl_w + 10.0
+                type_row_y += type_chip_h + row_gap
             type_chips.append({
                 "key": f"type:{key}", "type_key": key, "label": label,
                 "rect": (x, type_row_y, cw, type_chip_h), "layout": lay,
@@ -2076,12 +2290,13 @@ class NadeOverlay:
             x += cw + gap
         y = type_row_y + type_chip_h + 8.0
 
-        # --- строка стороны
+        # --- строка стороны (на узкой панели — с переносом)
         side_label = self._layout("СТОРОНА", FONT_CAPS)
         sl_w, sl_h = self._pixel_size(side_label)
         side_chip_h = 24.0
         side_row_y = y
-        x = x0 + sl_w + 10.0
+        side_left = x0 + sl_w + 10.0
+        x = side_left
         side_chips = []
         sides = [("all", "Все", self._count(self.map_slug, "all", "all")),
                  ("t", "T", self._count(self.map_slug, "t", "all")),
@@ -2093,27 +2308,35 @@ class NadeOverlay:
             lay = self._layout(markup, FONT_CHIP, markup=True)
             tw, _th = self._pixel_size(lay)
             cw = tw + 20.0
+            if x + cw > row_right + 0.5 and x > side_left + 0.5:
+                x = side_left
+                side_row_y += side_chip_h + row_gap
             side_chips.append({
                 "key": f"side:{key}", "side_key": key, "label": label,
                 "rect": (x, side_row_y, cw, side_chip_h), "layout": lay,
                 "active": active, "count": cnt,
             })
             x += cw + gap
-        # --- фильтр «только избранное» (в той же строке, что и сторона)
+        # --- фильтр «только избранное»: в той же строке, что и сторона,
+        # а если не влезает — отдельной строкой под ней.
         fav_cnt = len(self._favs_for_map())
         fav_label = f"★ Избранное {fav_cnt}"
         fav_lay = self._layout(fav_label, FONT_CHIP)
         fav_tw, _fav_th = self._pixel_size(fav_lay)
+        fav_x = x + 4.0
+        fav_y = side_row_y
+        if fav_x + fav_tw + 20.0 > row_right + 0.5:
+            fav_x = side_left
+            fav_y = side_row_y + side_chip_h + row_gap
         fav_chip = {
             "key": "fav_filter",
-            "rect": (x + 4.0, side_row_y, fav_tw + 20.0, side_chip_h),
+            "rect": (fav_x, fav_y, fav_tw + 20.0, side_chip_h),
             "layout": fav_lay, "active": self.fav_only, "count": fav_cnt,
         }
-        y = side_row_y + side_chip_h + 9.0
+        y = fav_y + side_chip_h + 9.0
 
         divider2 = y
         cards_top = divider2 + 10.0
-        cards_bottom = self.panel_h - 38.0
 
         # --- кнопки управления мышью в подвале
         fbtn_h = 24.0
@@ -2170,22 +2393,59 @@ class NadeOverlay:
                 out.append((fcmd, farg, flabel, flay, ftw + 18.0))
             return out
 
-        fbtn_lays = []
+        row_w = inner - 8.0
+
+        def _fits(lays) -> bool:
+            return sum(it[4] for it in lays) + fbtn_gap * (len(lays) - 1) <= row_w
+
+        def _rows(lays, limit: float = row_w):
+            """Разложить кнопки подвала по строкам: на узкой панели — в два ряда."""
+            rows, cur, cur_w = [], [], 0.0
+            for it in lays:
+                add = it[4] if not cur else it[4] + fbtn_gap
+                if cur and cur_w + add > limit:
+                    rows.append(cur)
+                    cur, cur_w, add = [], 0.0, it[4]
+                cur.append(it)
+                cur_w += add
+            if cur:
+                rows.append(cur)
+            return rows
+
+        def _balanced(lays, n_rows: int):
+            """Два ряда примерно одной ширины (а не 6 кнопок и одна)."""
+            total = sum(it[4] for it in lays) + fbtn_gap * (len(lays) - 1)
+            limit = total / n_rows + fbtn_gap * 2.0
+            return _rows(lays, min(row_w, max(limit, max(it[4] for it in lays))))
+
+        fbtn_rows = []
         for specs in (fbtn_specs, compact_specs, tiny_specs):
-            fbtn_lays = _lays(specs)
-            total_btn_w = sum(x[4] for x in fbtn_lays) + fbtn_gap * (len(fbtn_lays) - 1)
-            if total_btn_w <= inner - 8.0:
+            lays = _lays(specs)
+            if _fits(lays):
+                fbtn_rows = [lays]
                 break
-        fx = x0 + max(0.0, inner - total_btn_w)
+        if not fbtn_rows:
+            # Совсем узко: короткие подписи в два ровных ряда.
+            fbtn_rows = _balanced(_lays(compact_specs), 2)
+            if len(fbtn_rows) > 2:
+                fbtn_rows = _balanced(_lays(tiny_specs), 2)
+        n_rows = max(1, len(fbtn_rows))
+        fbtn_y = self.panel_h - 10.0 - fbtn_h - (n_rows - 1) * (fbtn_h + 5.0)
         footer_buttons = []
-        for fcmd, farg, flabel, flay, fbw in fbtn_lays:
-            ftitle, fhint = fbtn_tips.get(fcmd, (flabel, ""))
-            footer_buttons.append({
-                "key": f"btn:{fcmd}", "rect": (fx, fbtn_y, fbw, fbtn_h),
-                "layout": flay, "cmd": fcmd, "arg": farg, "label": flabel,
-                "tip_title": ftitle, "tip_hint": fhint,
-            })
-            fx += fbw + fbtn_gap
+        for ri, row in enumerate(fbtn_rows):
+            row_w = sum(it[4] for it in row) + fbtn_gap * (len(row) - 1)
+            fx = x0 + max(0.0, inner - row_w)
+            ry = fbtn_y + ri * (fbtn_h + 5.0)
+            for fcmd, farg, flabel, flay, fbw in row:
+                ftitle, fhint = fbtn_tips.get(fcmd, (flabel, ""))
+                footer_buttons.append({
+                    "key": f"btn:{fcmd}", "rect": (fx, ry, fbw, fbtn_h),
+                    "layout": flay, "cmd": fcmd, "arg": farg, "label": flabel,
+                    "tip_title": ftitle, "tip_hint": fhint,
+                })
+                fx += fbw + fbtn_gap
+        # Карточки не заезжают под подвал (он может быть в два ряда).
+        cards_bottom = fbtn_y - 6.0
 
         # --- поле поиска в шапке (справа от подзаголовка)
         sub_txt = self._subtitle_text()
@@ -2297,7 +2557,8 @@ class NadeOverlay:
                            "rect": (x0 + inner - 25.0, 9.0, 25.0, 22.0)}
         ch["resize_btn"] = {"key": "resize_btn", "rect": self._resize_btn_rect()}
         ch["cards_top"] = 40.0
-        ch["cards_bottom"] = self.panel_h - 10.0
+        # Уголок «⤡» живёт внизу справа: карточки не заезжают под него.
+        ch["cards_bottom"] = self.panel_h - 40.0
 
     def _rebuild_hit_rects(self) -> None:
         """Прямоугольники кликабельных элементов + подсказки (tooltips)."""
@@ -2447,6 +2708,15 @@ class NadeOverlay:
                                  "ЛКМ — сохранить в избранное этой карты")
                                 + " · фильтр ★ в строке СТОРОНА",
                 })
+                crect = part.get("console_rect")
+                if crect is not None and ncfg.lineup_console(r):
+                    items.append({
+                        "key": f"setpos:{rid}", "rect": crect,
+                        "cmd": "copy_setpos", "arg": rid,
+                        "tip_title": "Копировать setpos",
+                        "tip_hint": "ЛКМ — скопировать строку «setpos …; setang …» "
+                                    "в буфер обмена · " + self._kb("copy_setpos"),
+                    })
         for b in ch.get("footer_buttons", []):
             items.append({
                 "key": b["key"], "rect": b["rect"],
@@ -2599,6 +2869,9 @@ class NadeOverlay:
         ch = 0.0
         if not (console and console.startswith("setpos")):
             console = ""
+        if console and self.hide_setpos:
+            # «setpos: выкл» — строки нет ни в обычной, ни в крупной карточке.
+            console = ""
         if console:
             c_lay = self._layout(console, FONT_CONSOLE,
                                  width=col_w - (16.0 if use_img else 20.0))
@@ -2632,6 +2905,10 @@ class NadeOverlay:
                 box_h = ch + 12.0
                 col_items.append({"kind": "console", "layout": c_lay, "y": yy,
                                   "h": box_h, "box_h": box_h})
+                # Прямоугольник строки: ЛКМ по нему копирует setpos.
+                parts["console_pos"] = (
+                    CARD_PAD_X + (0.0 if stack else thumb_w + THUMB_GAP),
+                    h + 7.0 + yy, col_w, box_h)
                 yy += box_h + 5.0
             if note:
                 avail = 100.0 if stack else (thumb_h - yy)
@@ -2654,22 +2931,28 @@ class NadeOverlay:
             parts["stack"] = stack
             h += 7.0 + max(thumb_h, yy)
         else:
+            # Без фото: шаги броска, схема и setpos идут друг за другом.
+            # cy повторяет арифметику отрисовки — по нему считается
+            # прямоугольник строки setpos (ЛКМ по ней копирует команду).
+            cy = h
             if guide_lay is not None:
                 parts["guide"] = guide_lay
-                h += 4.0 + gh
+                cy += 4.0 + gh
             if use_mm:
                 parts["minimap"] = {"size": mm_size}
-                h += 6.0 + mm_size
+                cy += 6.0 + mm_size
             if c_lay is not None:
                 parts["console"] = c_lay
                 parts["console_h"] = ch + 14.0
-                h += 7.0 + parts["console_h"]
+                cy += 7.0
+                parts["console_pos"] = (CARD_PAD_X, cy, content_w, parts["console_h"])
+                cy += parts["console_h"]
             if note:
                 d_lay = self._layout("Заметка: " + note, FONT_DESC, width=content_w)
                 parts["desc"] = d_lay
                 _dw, dh = self._pixel_size(d_lay)
-                h += 6.0 + dh
-
+                cy += 6.0 + dh
+            h = cy
         h += CARD_BOTTOM_PAD
         if parts.get("thumb") is not None:
             # Не даём карточке вылезти за панель: если фото выше свободного
@@ -2748,7 +3031,9 @@ class NadeOverlay:
         for pi in (self.page, self.page + 1):
             if 0 <= pi < len(self.pages):
                 parts.extend(p for p in self.pages[pi] if p.get("thumb"))
-        if parts and self.images:
+        if parts and self.images and self._resize is None:
+            # Пока тянут угол размера, превью не подгружаем: декодирование
+            # следующей страницы только тормозило перетаскивание.
             GLib.idle_add(self._prefetch_images, token, parts)
 
     def _place_page_cards(self) -> bool:
@@ -2774,6 +3059,12 @@ class NadeOverlay:
             part["card_y"] = y_card
             part["fav_rect"] = (float(star_x), y_card + CARD_TOP_PAD, 26.0, 21.0)
             part["big_rect"] = (float(star_x) - 32.0, y_card + CARD_TOP_PAD, 26.0, 21.0)
+            cpos = part.get("console_pos")
+            if cpos is not None:
+                part["console_rect"] = (PAD_X + float(cpos[0]), y_card + float(cpos[1]),
+                                        float(cpos[2]), float(cpos[3]))
+            else:
+                part.pop("console_rect", None)
             y_card += part["height"] + CARD_GAP
         return prev_page != self.page
 
@@ -2826,6 +3117,8 @@ class NadeOverlay:
         if self.big_open:
             # Крупный кадр рисуется вместо всей панели (чипы, карточки, подвал).
             self._draw_big(cr)
+            # Подтверждение копирования (ЛКМ по строке setpos) видно и здесь.
+            self._draw_toast(cr, float(PAD_X), float(self.inner_w), 6.0)
             return
 
         w, h = float(self.panel_w), float(self.panel_h)
@@ -2896,10 +3189,13 @@ class NadeOverlay:
 
         # ---- подвал: подсказка слева, кнопки управления мышью справа
         if self.focus_mode:
-            # «Только карточки»: подвала нет — сразу подсказки по кнопкам.
+            # «Только карточки»: подвала нет — только подсказки по кнопкам
+            # и короткое подтверждение действий.
+            self._draw_toast(cr, x0, inner, chrome["cards_top"])
             self._draw_tooltip(cr)
             self._set_input_region(self._input_rects(), commit=False)
             return True
+        hint_col = DIM
         if self.search_active:
             hint = "Enter — ок · Esc — выйти"
         elif self.query:
@@ -2932,12 +3228,13 @@ class NadeOverlay:
                 cr.save()
                 cr.rectangle(x0, fy, avail_hint_w, fbh)
                 cr.clip()
-                self._draw_layout(cr, hlay, x0, fy + (fbh - hh) / 2.0, DIM)
+                self._draw_layout(cr, hlay, x0, fy + (fbh - hh) / 2.0, hint_col)
                 cr.restore()
+                self._draw_toast(cr, x0, inner, chrome["cards_top"])
             for b in fbtns:
                 self._draw_footer_button(cr, b)
         else:
-            self._draw_layout(cr, hlay, x0, h - 27.0, DIM)
+            self._draw_layout(cr, hlay, x0, h - 27.0, hint_col)
         # Всплывающая подсказка по наведённой кнопке/чипу.
         self._draw_tooltip(cr)
         # Input region: только кнопки (или вся панель в режиме мыши);
@@ -2958,9 +3255,9 @@ class NadeOverlay:
         # Кнопки шапки живут в полосе [inner-118 … inner]. Счётчик страниц и
         # заголовок обрезаем по её левому краю, иначе на узкой панели «1 / 14»
         # наезжает на «▣», а название — на счётчик.
-        btn_left = max(0.0, inner - 118.0)
-        pg_x = btn_left - 10.0 - pw
-        title_max = max(40.0, pg_x - 14.0 - 8.0)
+        btn_left = max(0.0, inner - HEADER_BTN_CLUSTER)
+        pg_x = btn_left - 12.0 - pw
+        title_max = max(40.0, pg_x - 14.0 - 10.0)
         title_txt = self._elide_text(self._title_text, FONT_TITLE, title_max)
         title = self._layout(title_txt, FONT_TITLE)
         self._draw_layout(cr, title, x0 + 14.0, 17.0, TEXT)
@@ -3356,6 +3653,9 @@ class NadeOverlay:
             console = (r.get("console") or "").strip()
             if console and not console.startswith("setpos"):
                 console = ""
+            self._big_console_rect = None
+            if console and self.hide_setpos:
+                console = ""
             if console and ty + 30.0 < bottom:
                 c_lay = self._layout_clamped(console, FONT_CONSOLE, inner - 16.0,
                                              max(20.0, bottom - ty - 10.0))
@@ -3368,6 +3668,13 @@ class NadeOverlay:
                     cr.set_line_width(1.0)
                     cr.stroke()
                     self._draw_layout(cr, c_lay, x0 + 8.0, ty + 6.0, "#ffe6f3")
+                    # ЛКМ по строке — скопировать setpos.
+                    self._big_console_rect = (x0, ty, inner, chh + 12.0)
+                    if self._hover_key == "big_setpos":
+                        rounded_rect(cr, x0 + 0.5, ty + 0.5, inner - 1.0, chh + 11.0, 6.0)
+                        set_color(cr, ACCENT, 0.9)
+                        cr.set_line_width(1.2)
+                        cr.stroke()
         else:
             surf = self.imgstore.get(r["id"], inner, inner * 9.0 / 16.0)
             if surf is not None:

@@ -102,6 +102,7 @@ def make_ov(width=720, height=1048, images=True, minimap=False):
     ov.images = images
     ov.minimap = minimap
     ov.hide_video = False
+    ov.hide_setpos = False
     ov.focus_mode = False
     ov._resize = None
     ov.search_active = False
@@ -117,6 +118,7 @@ def make_ov(width=720, height=1048, images=True, minimap=False):
     ov._by_id = {}
     ov.favorites = {}
     ov._card_cache = {}
+    ov.hits = []
     ov._ms_cache = {}
     ov._wrap_cache = {}
     ov._frame_sizes = {}
@@ -191,6 +193,16 @@ check("пара кадров: ширины кадров заполняют бо�
       f"{[round(f['w'], 1) for f in frames]} vs {m['thumb_w']}")
 check("пара кадров: текстовая колонка справа от бокса",
       m["use_img"] and m["col_w"] < m["cw"], f"{m['col_w']} {m['cw']}")
+
+# setpos: строка есть у раскидки с координатами и пропадает при «setpos: выкл».
+m_sp = ov._card_metrics(dict(BASE, id=FRAME_ID))
+check("setpos на карточке есть", m_sp["console"].startswith("setpos"), m_sp["console"])
+ov.hide_setpos = True
+ov._card_cache.clear()
+m_sp_off = ov._card_metrics(dict(BASE, id=FRAME_ID))
+ov.hide_setpos = False
+ov._card_cache.clear()
+check("setpos скрывается переключателем", m_sp_off["console"] == "", m_sp_off["console"])
 
 ms_single = ov._card_metrics(dict(BASE, id=SINGLE_ID))
 check("склейка без пары: кадров нет, обычная 16:9 миниатюра",

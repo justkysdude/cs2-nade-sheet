@@ -88,6 +88,16 @@ ACTIONS = [
      "label": "Карточки с превью видео вкл / выкл",
      "default": "Super+Shift+F9", "cmd": "toggle-video",
      "hint": "Вкл — показывать community-карточки с кадром из видео; выкл — только «откуда → куда»"},
+    {"id": "toggle_setpos", "group": "Оформление и сервис",
+     "label": "setpos на карточках вкл / выкл",
+     "default": "Super+Shift+F8", "cmd": "toggle-setpos",
+     "hint": "Выкл — строка setpos скрыта, а карточки без фото убираются; "
+             "ЛКМ по строке setpos — скопировать команду"},
+    {"id": "copy_setpos", "group": "Поиск и избранное",
+     "label": "Скопировать setpos раскидки",
+     "default": "Super+Shift+C", "cmd": "copy-setpos",
+     "hint": "Копирует setpos открытой крупной раскидки или первой карточки "
+             "страницы (та же команда — ЛКМ по строке setpos)"},
     {"id": "toggle_focus", "group": "Оформление и сервис",
      "label": "Только карточки (скрыть шапку и подвал)",
      "default": "Super+Shift+F10", "cmd": "toggle-focus",
@@ -140,6 +150,9 @@ DEFAULT_LAYOUT = {
     # Скрывать карточки, у которых есть только кадр из видео (community), без
     # пары «откуда кидать / куда целиться / куда прилетит».
     "hide_video_cards": False,
+    # Скрыть строку setpos на карточках (ЛКМ по строке — скопировать). Карточки,
+    # где кроме setpos нет ни фото, ни своей заметки, при этом не показываются.
+    "hide_setpos": False,
     "side": "right",
     "monitor": -1,
     # Куда пользователь перетащил панель кнопкой «✥» (логические px от левого
@@ -279,6 +292,26 @@ def lineup_note(r: dict) -> str:
     return desc
 
 
+def lineup_console(r: dict | None) -> str:
+    """Консольная строка раскидки (setpos …; setang …) или пустая строка."""
+    if not r:
+        return ""
+    txt = " ".join(str(r.get("console") or "").split())
+    return txt if txt.lower().startswith("setpos") else ""
+
+
+def lineup_is_setpos_only(r: dict, has_photo: bool) -> bool:
+    """Карточка без фото, у которой остаётся только setpos.
+
+    У справочников (cs2util и др.) раскидки без картинки — это заголовок,
+    автоподсказка о броске и строка setpos. Если setpos скрыт, такая карточка
+    ничего не показывает, поэтому её не выводим. Свои раскидки не трогаем.
+    """
+    if has_photo or r.get("custom"):
+        return False
+    return bool(lineup_console(r))
+
+
 def _deep_merge(base: dict, over: dict) -> dict:
     out = copy.deepcopy(base)
     for k, v in (over or {}).items():
@@ -349,6 +382,7 @@ def normalize_config(cfg: dict) -> dict:
         "show_images": bool(lay.get("show_images", True)),
         "show_minimap": bool(lay.get("show_minimap", True)),
         "hide_video_cards": bool(lay.get("hide_video_cards", False)),
+        "hide_setpos": bool(lay.get("hide_setpos", False)),
         "side": "left" if str(lay.get("side") or "right").strip().lower() == "left" else "right",
         "monitor": int(clamp(lay.get("monitor"), -1, 7, -1)),
         "pos_x": int(clamp(lay.get("pos_x"), -1, 20000, -1)),

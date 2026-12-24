@@ -364,10 +364,16 @@ class WinOverlay:
         self.minimap = bool(self.cfg["layout"].get("show_minimap", True)) and not self.safe_mode
         # «Видео: выкл» — скрыть community-карточки, где есть только кадр из видео.
         self.hide_video = bool(self.cfg["layout"].get("hide_video_cards", False))
+        # «setpos: выкл» — без строки setpos; карточки без фото убираются.
+        self.hide_setpos = bool(self.cfg["layout"].get("hide_setpos", False))
+        # Сообщение в подвале («setpos скопирован») — на пару секунд.
+        self._toast = ""
+        self._toast_job = None
         # «Только карточки»: без шапки (карта/тип/сторона/поиск) и подвала.
         self.focus_mode = bool(self.cfg["layout"].get("focus_mode", False))
         # Угол «тянуть размер»: None — не тянем.
         self._resize = None
+        self._resize_render_job = None
         self.query = ""
         self.page = 0
         self.hover = None
@@ -665,13 +671,16 @@ class WinOverlay:
             self.minimap = bool(st["minimap"])
         if "hide_video" in st:
             self.hide_video = bool(st["hide_video"])
+        if "hide_setpos" in st:
+            self.hide_setpos = bool(st["hide_setpos"])
 
     def _save_state(self):
         try:
             Path(_state_path()).write_text(json.dumps({
                 "map": self.map_slug, "type": self.gtype, "side": self.side,
                 "images": self.images, "minimap": self.minimap,
-                "hide_video": self.hide_video}, ensure_ascii=False), encoding="utf-8")
+                "hide_video": self.hide_video,
+                "hide_setpos": self.hide_setpos}, ensure_ascii=False), encoding="utf-8")
         except OSError:
             pass
 
@@ -1213,6 +1222,8 @@ class WinOverlay:
                  "KP_MULTIPLY": 0x6A, "KP_ADD": 0x6B, "KP_SEPARATOR": 0x6C,
                  "KP_SUBTRACT": 0x6D, "KP_DECIMAL": 0x6E, "KP_DIVIDE": 0x6F,
                  "KP_BEGIN": 0x0C, "CLEAR": 0x0C,
+                 "KP_HOME": 0x24, "KP_END": 0x23, "KP_PRIOR": 0x21,
+                 "KP_NEXT": 0x22, "KP_INSERT": 0x2D, "KP_DELETE": 0x2E,
                  # «=» на цифровом блоке Windows отдаёт как NEC '=' (0x92).
                  "KP_EQUAL": 0x92, "OEM_NEC_EQUAL": 0x92}
         for _i in range(10):
@@ -1385,6 +1396,10 @@ class WinOverlay:
                 continue
             if self.hide_video and ncfg.lineup_is_video_preview(r):
                 continue
+            if self.hide_setpos and ncfg.lineup_is_setpos_only(
+                    r, bool(self._photo_files(r["id"]))):
+                # Без setpos от такой карточки ничего не остаётся.
+                continue
             if toks and not all(t in self._blob.get(r["id"], "") for t in toks):
                 continue
             out.append(r)
@@ -1429,6 +1444,71 @@ class WinOverlay:
         cache[raw] = b
         return b
 
+    def _draw_toast(self):
+        """Плашка подтверждения (например, «setpos скопирован») справа под шапкой."""
+        if not getattr(self, "_toast", ""):
+            return
+        rect = getattr(self, "_toast_rect", None) or (PAD, self._cards_top + 4.0,
+                                                      self.panel_w - 2 * PAD, 22.0)
+        th = self._theme()
+        tw = self._ms(self.f_small, self._toast) + 20.0
+        bw = min(rect[2], tw)
+        x = rect[0] + rect[2] - bw
+        y = rect[1]
+        self._round_rect(x, y, bw, 22, 11, fill=th["card_bg"], outline=th["accent"], width=1)
+        self._text(x + bw - 10, y + 11, self._toast, self.f_small, th["accent"], anchor="e")
+
+    # ------------------------------------------------------- copy / toast
+    def _copy_target(self):
+        """Раскидка для копирования setpos: открытая крупно или первая на странице."""
+        if self.big_open and self.big_id:
+            r = self._by_id.get(self.big_id)
+            if r is not None and ncfg.lineup_console(r):
+                return r
+        pages = getattr(self, "_pages", None) or []
+        page = pages[self.page] if 0 <= self.page < len(pages) else []
+        for r in page:
+            if ncfg.lineup_console(r):
+                return r
+        return None
+
+    def _copy_setpos(self, rid=None):
+        """Положить setpos раскидки в буфер обмена и показать подсказку."""
+        r = self._by_id.get(str(rid)) if rid not in (None, "") else self._copy_target()
+        txt = ncfg.lineup_console(r)
+        if not txt:
+            return None
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(txt)
+            self.root.update_idletasks()
+        except Exception:  # noqa: BLE001
+            _log_error("overlay-error.log", traceback.format_exc())
+            return None
+        self._show_toast("setpos скопирован в буфер обмена")
+        return txt
+
+    def _show_toast(self, text, ms=1800):
+        """Короткое сообщение в подвале панели («setpos скопирован»)."""
+        self._toast = str(text or "")
+        try:
+            if self._toast_job is not None:
+                self.root.after_cancel(self._toast_job)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self._toast_job = self.root.after(int(ms), self._clear_toast)
+        except Exception:  # noqa: BLE001
+            self._toast_job = None
+
+    def _clear_toast(self):
+        self._toast_job = None
+        if not self._toast:
+            return
+        self._toast = ""
+        if self.visible and not getattr(self, "big_open", False):
+            self.render()
+
     # ----------------------------------------------------------- commands
     def status(self):
         self._validate()
@@ -1440,7 +1520,8 @@ class WinOverlay:
                 "page": (self.page + 1) if pages else 0, "pages": max(1, len(pages)),
                 "total": len(flt), "onPage": len(pages[self.page]) if pages and self.page < len(pages) else 0,
                 "images": self.images, "minimap": self.minimap, "mouseMode": self.mouse_mode,
-                "hideVideo": self.hide_video, "focusMode": self.focus_mode,
+                "hideVideo": self.hide_video, "hideSetpos": self.hide_setpos,
+                "focusMode": self.focus_mode,
                 "panelWidth": self.panel_w, "panelHeight": self.panel_h,
                 "favOnly": self.fav_only, "favCount": len(self._fav_ids()),
                 "favIds": sorted(self._fav_ids()), "query": self.query,
@@ -1472,7 +1553,7 @@ class WinOverlay:
         if getattr(self, "big_open", False) and cmd not in ("status", "ping", "toggle_big", "open_big",
                                           "close_big", "toggle", "hide", "quit",
                                           "reload", "open_studio",
-                                          "next_page", "prev_page"):
+                                          "next_page", "prev_page", "copy_setpos"):
             # Любое другое действие закрывает крупный кадр и применяется как обычно.
             self.big_open = False
             self.big_id = None
@@ -1653,6 +1734,20 @@ class WinOverlay:
             if w is None:
                 return {"ok": False, "error": "resize_panel expects WxH"}
             self._set_panel_size(w, h)
+        elif cmd == "toggle_setpos":
+            self.hide_setpos = not self.hide_setpos
+        elif cmd == "set_setpos":
+            # on — показывать setpos, off — скрыть строку (и карточки без фото).
+            val = str(arg or "").lower()
+            if val in ("on", "1", "true", "yes", "вкл"):
+                self.hide_setpos = False
+            elif val in ("off", "0", "false", "no", "выкл"):
+                self.hide_setpos = True
+            else:
+                return {"ok": False, "error": "set_setpos expects on|off"}
+        elif cmd == "copy_setpos":
+            if self._copy_setpos(arg) is None:
+                return {"ok": False, "error": "у раскидки нет setpos"}
         elif cmd == "toggle_video":
             self.hide_video = not self.hide_video
         elif cmd == "set_video":
@@ -1893,6 +1988,7 @@ class WinOverlay:
             "next_side": "next_side", "toggle_search": "toggle_search",
             "toggle_fav_only": "toggle_fav_only", "toggle_images": "toggle_images",
             "toggle_video": "toggle_video",
+            "toggle_setpos": "toggle_setpos", "copy_setpos": "copy_setpos",
             "toggle_focus": "toggle_focus",
             "toggle_mouse": "toggle_mouse", "reload": "reload",
         }
@@ -1923,6 +2019,7 @@ class WinOverlay:
         old_show = self.cfg["layout"].get("show_images")
         old_mm = self.cfg["layout"].get("show_minimap")
         old_vid = self.cfg["layout"].get("hide_video_cards")
+        old_sp = self.cfg["layout"].get("hide_setpos")
         mmap.reset_cache()
         for key in [k for k in self._img_cache if str(k).startswith("radar:")]:
             self._img_cache.pop(key, None)
@@ -1933,6 +2030,8 @@ class WinOverlay:
             self.minimap = bool(self.cfg["layout"].get("show_minimap", True))
         if self.cfg["layout"].get("hide_video_cards") != old_vid:
             self.hide_video = bool(self.cfg["layout"].get("hide_video_cards", False))
+        if self.cfg["layout"].get("hide_setpos") != old_sp:
+            self.hide_setpos = bool(self.cfg["layout"].get("hide_setpos", False))
         self.focus_mode = bool(self.cfg["layout"].get("focus_mode", False))
         if getattr(self, "root", None) is not None:
             self._apply_geometry()
@@ -2016,13 +2115,18 @@ class WinOverlay:
             # на Windows это в разы быстрее и не занимает лишнюю память.
             im.draft("RGB", (tw, th))
             im = im.convert("RGB")
+            # Пока тянут угол размера, фото меняется каждый кадр — берём
+            # билинейную ресемплизацию (в разы быстрее); после отпускания
+            # карточка перерисовывается уже с LANCZOS.
+            method = (Image.BILINEAR if getattr(self, "_resize", None) is not None
+                      else Image.LANCZOS)
             if ImageOps is not None:
                 # Как object-fit: cover — заполнить рамку и обрезать края:
                 # при заданной вручную высоте фото не растягивается.
-                im = ImageOps.fit(im, (tw, th), method=Image.LANCZOS,
+                im = ImageOps.fit(im, (tw, th), method=method,
                                   centering=(0.5, 0.5))
             else:
-                im = im.resize((tw, th), Image.LANCZOS)
+                im = im.resize((tw, th), method)
             ph = ImageTk.PhotoImage(im)
             cache[key] = ph
             while len(cache) > getattr(self, "_img_cache_max", 96):
@@ -2239,6 +2343,9 @@ class WinOverlay:
         guide = ncfg.lineup_guide_text(r)
         console = (r.get("console") or "").strip()
         if console and not console.startswith("setpos"):
+            console = ""
+        if console and self.hide_setpos:
+            # «setpos: выкл» — строки нет ни в карточке, ни в крупном кадре.
             console = ""
         desc = ncfg.lineup_note(r)
         col_w = cw if (not use_img or stack) else cw - thumb_w - 12
@@ -2518,7 +2625,8 @@ class WinOverlay:
         if self.focus_mode:
             # «Только карточки»: без шапки и подвала — подсказки на всю панель.
             cards_top = 40.0
-            footer_top = self.panel_h - 6.0
+            # Уголок «⤡» живёт внизу справа — оставляем под него полосу.
+            footer_top = self.panel_h - 34.0
             self._footer_buttons = []
             self._labels = []
             self._hline_y = None
@@ -2543,6 +2651,7 @@ class WinOverlay:
                                      "двойной клик — вернуть 720 px и высоту экрана"})
         self._cards_top = cards_top
         self._cards_bottom = footer_top - 4.0
+        self._toast_rect = (PAD, cards_top + 4.0, inner, 22.0)
         # пагинация
         avail = max(80.0, self._cards_bottom - cards_top)
         pages, cur, cur_h = [], [], 0.0
@@ -2693,15 +2802,32 @@ class WinOverlay:
         self.root.geometry(f"{pw}x{ph}+{x}+{oy}")
         self.canvas.configure(width=pw, height=ph)
         self._resize_rect = self._resize_btn_rect()
-        cache = getattr(self, "_card_cache", None)
-        if cache is not None:
-            cache.clear()
+        # Перерисовываем не на каждое движение мыши, а не чаще раза за кадр:
+        # полный render() с декодированием фото на каждый пиксель — это и
+        # было «лагает, когда размер меняешь».
+        if getattr(self, "_resize_render_job", None) is None:
+            try:
+                self._resize_render_job = self.root.after(16, self._resize_render)
+            except Exception:  # noqa: BLE001
+                self._resize_render_job = None
+                self.render()
+
+    def _resize_render(self):
+        self._resize_render_job = None
+        if self._resize is None:
+            return
         self.render()
 
     def _resize_end(self):
         if self._resize is None:
             return
         self._resize = None
+        if getattr(self, "_resize_render_job", None) is not None:
+            try:
+                self.root.after_cancel(self._resize_render_job)
+            except Exception:  # noqa: BLE001
+                pass
+            self._resize_render_job = None
         try:
             self.canvas.configure(cursor="")
         except Exception:  # noqa: BLE001
@@ -2730,6 +2856,12 @@ class WinOverlay:
         self.panel_h = h_cfg or max(280, int((sh - 2 * int(self.cfg["layout"].get("margin", 16))) / d))
         h = h_cfg
         self._resize = None
+        if getattr(self, "_resize_render_job", None) is not None:
+            try:
+                self.root.after_cancel(self._resize_render_job)
+            except Exception:  # noqa: BLE001
+                pass
+            self._resize_render_job = None
         self._persist_layout(panel_width=w, panel_height=h)
         if getattr(self, "root", None) is not None:
             self._apply_geometry()
@@ -2774,7 +2906,10 @@ class WinOverlay:
                 self._draw_cards()
             if getattr(self, "big_open", False):
                 self._draw_big()
+                self._toast_rect = (PAD, 6.0, self.panel_w - 2 * PAD, 22.0)
+                self._draw_toast()
             else:
+                self._draw_toast()
                 self._draw_hover_tip()
             if abs(self.dpi - 1.0) > 1e-6:
                 c.scale("all", 0, 0, self.dpi, self.dpi)
@@ -2789,7 +2924,7 @@ class WinOverlay:
         pg_w = self._ms(self.f_chip, pg)
         # Кнопки шапки занимают полосу [inner-118 … inner]: счётчик и заголовок
         # обрезаем по её левому краю, иначе на 720 px «1 / 36» уходит под «▣».
-        pg_right = PAD + inner - 118.0 - 10.0
+        pg_right = PAD + inner - 118.0 - 12.0
         title = self._elide(self.cfg["texts"]["title"], self.f_title,
                             max(40.0, (pg_right - pg_w) - (PAD + 14)))
         self._text(PAD + 14, title_y, title, self.f_title, th["text"])
@@ -2864,6 +2999,7 @@ class WinOverlay:
         if self._footer_buttons:
             fy = self._footer_buttons[0]["rect"][1]
             fh = self._footer_buttons[0]["rect"][3]
+            hint_col = th["dim"]
             if self.search_active:
                 hint = "Enter — ок · Esc — выйти"
             elif self.query:
@@ -2881,7 +3017,7 @@ class WinOverlay:
             if avail_w > 24.0:
                 while hint and self._ms(self.f_small, hint) > avail_w:
                     hint = hint[:-2].rstrip() + "…"
-                self._text(PAD, fy + fh / 2, hint, self.f_small, th["dim"], anchor="w")
+                self._text(PAD, fy + fh / 2, hint, self.f_small, hint_col, anchor="w")
             for b in self._footer_buttons:
                 x, y, w, h = b["rect"]
                 hov = self.hover == b["key"]
@@ -2966,6 +3102,7 @@ class WinOverlay:
                                     int(round(m["thumb_h"] * self.dpi)))
 
     def _draw_cards(self):
+        setpos_hits: list[dict] = []
         th = self._theme()
         c = self.canvas
         if not self._page_rects:
@@ -3113,9 +3250,18 @@ class WinOverlay:
                 ch = cons_lines * self._lh(self.f_mono) + 14
                 self._round_rect(col_x, ty, col_w, ch, 6, fill=th["console_bg"], outline=th["chip_border"], width=1)
                 self._text(col_x + 8, ty + 7, m["console"], self.f_mono, "#ffe6f3", width=col_w - 16)
+                setpos_hits.append({"key": f"setpos:{r['id']}", "rect": (col_x, ty, col_w, ch),
+                                    "cmd": "copy_setpos", "arg": r["id"],
+                                    "tip_title": "Копировать setpos",
+                                    "tip_hint": "ЛКМ — скопировать строку «setpos …; setang …» "
+                                                "в буфер обмена · " + self._kb_short("copy_setpos")})
                 ty += ch + 5
             if m["desc"]:
                 self._text(col_x, ty, m["desc"], self.f_small, "#c9b1c3", width=col_w)
+        # Строки setpos попадают в привязку кликов этой же отрисовки (и не
+        # дублируются, если карточки перерисовываются повторно).
+        self.hits = [h for h in self.hits
+                     if not str(h.get("key", "")).startswith("setpos:")] + setpos_hits
 
     def _open_big(self, rid: str | None = None) -> bool:
         """Открыть крупный кадр и запомнить всю текущую выборку для листания.
@@ -3215,6 +3361,8 @@ class WinOverlay:
         console = (r.get("console") or "").strip()
         if console and not console.startswith("setpos"):
             console = ""
+        if console and self.hide_setpos:
+            console = ""
         note = ncfg.lineup_note(r)
         text_room = max(0.0, avail_h - 120.0)
         guide_txt = ""
@@ -3283,6 +3431,11 @@ class WinOverlay:
             self._round_rect(PAD, ty, avail_w, cons_h - 8, 6, fill=th["console_bg"],
                              outline=th["chip_border"], width=1)
             self._text(PAD + 8, ty + 7, console, self.f_mono, "#ffe6f3", width=avail_w - 16)
+            hits.append({"key": f"setpos:{r['id']}", "rect": (PAD, ty, avail_w, cons_h - 8),
+                         "cmd": "copy_setpos", "arg": r["id"],
+                         "tip_title": "Копировать setpos",
+                         "tip_hint": "ЛКМ — скопировать строку «setpos …; setang …» · "
+                                     + self._kb_short("copy_setpos")})
             ty += cons_h
         if note_txt:
             self._text(PAD, ty, note_txt, self.f_small, "#c9b1c3", width=avail_w)
@@ -3624,10 +3777,10 @@ class WinOverlay:
                          fill=(th["accent"] if dragging else ("#3a2838" if hov else th["chip_bg"])),
                          outline=(th["accent"] if (hov or dragging) else th["chip_border"]), width=1)
         fg = "#1c111a" if dragging else (th["text"] if hov else th["accent"])
-        for k in (0.0, 4.0, 8.0):
-            self.canvas.create_line(rx + rw - 9.0 + k * 0.55, ry + rh - 7.0 - k,
-                                    rx + rw - 7.0 + k, ry + rh - 7.0 - k * 0.55,
-                                    fill=fg, width=1)
+        ix, iy = rx + rw - 6.5, ry + rh - 6.5
+        for k in (0.0, 3.5, 7.0):
+            self.canvas.create_line(ix - 8.0 + k, iy, ix, iy - 8.0 + k,
+                                    fill=fg, width=1.4)
 
     def _draw_move_button(self, th):
         """Кнопка-«гребёнка»: тянется мышью, панель едет за курсором."""

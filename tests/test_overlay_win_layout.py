@@ -55,6 +55,7 @@ def make_ov(width=720, height=1048, maps=None):
     ov.f_help = Font(7, 14)
     ov.images = False
     ov.hide_video = False
+    ov.hide_setpos = False
     ov.focus_mode = False
     ov._resize = None
     ov.search_active = False
@@ -98,6 +99,19 @@ def inside(r, w, h):
     x, y, rw, rh = r
     return x >= 0 and y >= 0 and x + rw <= w + 0.01 and y + rh <= h + 0.01
 
+
+# «setpos: выкл»: карточки без фото и без своей заметки из выдачи убираются.
+_ov_sp = make_ov(width=720)
+_all = _ov_sp._filtered()
+_ov_sp.hide_setpos = True
+_sp = _ov_sp._filtered()
+_dropped = [r for r in _all if r["id"] not in {x["id"] for x in _sp}]
+check("hide_setpos убирает карточки без фото", 0 < len(_dropped) < len(_all),
+      f"{len(_dropped)} из {len(_all)}")
+check("hide_setpos: убранные — без фото и не свои",
+      all(not r.get("custom") and not ncfg.lineup_frames(r["id"]) for r in _dropped),
+      [r["id"] for r in _dropped if r.get("custom")
+       or ncfg.lineup_frames(r["id"])][:5])
 
 for width in (720, 520, 420):
     ov = make_ov(width=width)
@@ -409,8 +423,8 @@ check("focus: нет чипов, поиска, помощи и подвала",
               for k in keys), sorted(k for k in keys if not k.startswith(("fav:", "big:"))))
 check("focus: остаются «вернуть панель», «двигать» и угол размера",
       {"focus_btn", "move_btn", "resize_btn"} <= keys, sorted(keys))
-check("focus: карточки на всю панель",
-      ov._cards_top == 40.0 and ov._cards_bottom > ov.panel_h - 10.0 - 5.0,
+check("focus: карточки на всю панель (кроме полосы под уголком ⤡)",
+      ov._cards_top == 40.0 and ov._cards_bottom == ov.panel_h - 38.0,
       (ov._cards_top, ov._cards_bottom, ov.panel_h))
 rb = next(h for h in ov.hits if h["key"] == "resize_btn")["rect"]
 check("focus: угол размера внутри панели", inside(rb, ov.panel_w, ov.panel_h), rb)

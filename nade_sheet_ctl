@@ -24,6 +24,8 @@ USAGE = """Использование: nade_sheet_ctl [--json] <команда> 
   next-side | set-side <all|t|ct>
   next-page | prev-page | set-page <N>
   toggle-images | set-images <on|off>
+  toggle-setpos | set-setpos <on|off>   (скрыть строку setpos; на лету)
+  copy-setpos [id]                     (setpos в буфер обмена)
   open-big [id] | close-big            (крупный кадр: куда / откуда)
   toggle-minimap | set-minimap <on|off>
   toggle-mouse | set-mouse <on|off>
@@ -66,6 +68,7 @@ def human_status(st: dict) -> str:
         f"сторона: {SIDE_RU.get(st.get('side'), st.get('side'))} | "
         f"стр. {page}/{pages} | найдено: {st.get('total', 0)} | "
         f"фото: {'вкл' if st.get('images', True) else 'выкл'} | "
+        f"setpos: {'выкл' if st.get('hideSetpos') else 'вкл'} | "
         f"2D: {'вкл' if st.get('minimap', True) else 'выкл'} | "
         f"мышь: {'вкл' if st.get('mouseMode') else 'выкл'} | "
         f"избр.: {st.get('favCount', 0)}"
@@ -133,6 +136,8 @@ def main(argv: list[str]) -> int:
         print(f"Ошибка: {resp.get('error', 'неизвестная')}", file=sys.stderr)
     elif cmd in ("status", "ping"):
         print(human_status(resp))
+    elif cmd == "copy_setpos":
+        print("setpos скопирован в буфер обмена.")
     else:
         print(human_status(resp))
     return 0 if resp.get("ok") else 1

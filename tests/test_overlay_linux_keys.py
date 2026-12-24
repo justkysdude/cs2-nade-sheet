@@ -321,8 +321,8 @@ check("focus chrome: нет строк карт/типов/сторон",
       and ch["fav_filter_chip"] is None)
 check("focus chrome: нет поиска, помощи и подвала",
       ch["search_rect"] is None and ch["help_btn"] is None and not ch["footer_buttons"])
-check("focus chrome: карточки на всю панель",
-      ch["cards_top"] == 40.0 and ch["cards_bottom"] == ov.panel_h - 10.0,
+check("focus chrome: карточки на всю панель (кроме полосы под уголком ⤡)",
+      ch["cards_top"] == 40.0 and ch["cards_bottom"] == ov.panel_h - 40.0,
       (ch["cards_top"], ch["cards_bottom"]))
 mb, fb, rb = ch["move_btn"]["rect"], ch["focus_btn"]["rect"], ch["resize_btn"]["rect"]
 check("focus chrome: «вернуть панель» и «двигать» внутри панели",

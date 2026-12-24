@@ -987,9 +987,11 @@ function renderLook(){
     `<label class="check" style="margin-top:8px"><input type="checkbox" id="layShowImages" ${lay.show_images ? "checked" : ""}> ${esc(t("Фото-подсказки (превью «куда падает / откуда кидать»)"))}</label>
     <label class="check" style="margin-top:6px"><input type="checkbox" id="layShowMinimap" ${lay.show_minimap !== false ? "checked" : ""}> ${esc(t("2D-схема карты (точка старта и цель на радаре)"))}</label>
     <label class="check" style="margin-top:6px"><input type="checkbox" id="layHideVideo" ${lay.hide_video_cards ? "checked" : ""}> ${esc(t("Скрывать карточки с превью видео (оставить только «откуда → целиться → куда прилетит»)"))}</label>
+    <label class="check" style="margin-top:6px"><input type="checkbox" id="layHideSetpos" ${lay.hide_setpos ? "checked" : ""}> ${esc(t("Скрывать строку setpos (карточки, где кроме setpos и автоподсказки ничего нет, не показываются)"))}</label>
     <label class="check" style="margin-top:6px"><input type="checkbox" id="layFocusMode" ${lay.focus_mode ? "checked" : ""}> ${esc(t("Только карточки: без строк КАРТА / ТИП / СТОРОНА, поиска и подвала"))}</label>
     <div class="small dim" style="margin-top:4px">${esc(t("Размер панели можно менять и прямо в оверлее: кнопка-угол «⤡» рядом с «?» — тяни наискосок (больше/меньше, уже/шире), двойной клик вернёт 720 px и высоту экрана."))}</div>
     <div class="small dim" style="margin-top:4px">${esc(t("2D-схема показывается только у раскидок с координатами броска; у community-видео её нет. Переключатель «Видео: вкл/выкл» в подвале оверлея делает то же самое на лету."))}</div>
+    <div class="small dim" style="margin-top:4px">${esc(t("Setpos копируется кликом по строке «setpos …» на карточке или в крупном кадре — команда сразу в буфере обмена. Переключатель «setpos: вкл/выкл» и бинд «setpos на карточках вкл / выкл» делают то же из оверлея."))}</div>
     <div class="frow" style="margin-top:12px">
       <div class="field"><label class="f">${esc(t("Сторона экрана"))}</label><select id="laySide">
         <option value="right" ${lay.side === "left" ? "" : "selected"}>${esc(t("справа"))}</option>
@@ -1015,6 +1017,7 @@ function collectLook(){
   const layout = {show_images: $("layShowImages").checked,
                   show_minimap: $("layShowMinimap").checked,
                   hide_video_cards: $("layHideVideo").checked,
+                  hide_setpos: $("layHideSetpos").checked,
                   focus_mode: $("layFocusMode").checked,
                   // Ширину панели в Студии задают руками — значит, оверлей
                   // не должен расширять её сам под крупное фото.
@@ -1643,6 +1646,12 @@ const EN = {
  "Скрывать карточки с превью видео (оставить только «откуда → целиться → куда прилетит»)": "Hide video-preview cards (keep only \"throw from → aim → where it lands\")",
  "2D-схема показывается только у раскидок с координатами броска; у community-видео её нет. Переключатель «Видео: вкл/выкл» в подвале оверлея делает то же самое на лету.": "The 2D map is shown only for lineups with throw coordinates; community videos have none. The \"Video: on/off\" switch in the overlay footer does the same live.",
  "Карточки с превью видео вкл / выкл": "Video-preview cards on / off",
+ "Скрывать строку setpos (карточки, где кроме setpos и автоподсказки ничего нет, не показываются)": "Hide the setpos line (cards holding nothing but setpos and the auto hint are skipped)",
+ "Setpos копируется кликом по строке «setpos …» на карточке или в крупном кадре — команда сразу в буфере обмена. Переключатель «setpos: вкл/выкл» и бинд «setpos на карточках вкл / выкл» делают то же из оверлея.": "Click the \"setpos …\" line on a card or in the big view to copy it — the command goes straight to the clipboard. The \"setpos: on/off\" switch and the \"setpos on cards on / off\" bind do the same from the overlay.",
+ "setpos на карточках вкл / выкл": "setpos on cards on / off",
+ "Скопировать setpos раскидки": "Copy lineup setpos",
+ "Выкл — строка setpos скрыта, а карточки без фото убираются; ЛКМ по строке setpos — скопировать команду": "Off hides the setpos line and drops cards without photos; LMB on the setpos line copies the command",
+ "Копирует setpos открытой крупной раскидки или первой карточки страницы (та же команда — ЛКМ по строке setpos)": "Copies the setpos of the open big lineup or the first card on the page (same as LMB on the setpos line)",
  "Вкл — показывать community-карточки с кадром из видео; выкл — только «откуда → куда»": "On keeps community cards with a video still; off keeps only \"from → to\""};
 let LANG = "{{STUDIO_LANG}}" === "en" ? "en" : "ru";
 let startTabDone = false;
