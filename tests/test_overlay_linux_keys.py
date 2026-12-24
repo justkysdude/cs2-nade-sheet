@@ -524,6 +524,252 @@ check("resize preview: кадр рисуется масштабированны�
       _ok is True and _r > 200 and _g < 30 and _b < 30, (_r, _g, _b, _a))
 
 
+# --------------------------------------------------- Pango-кэш раскладок
+class _Lay:
+    made = 0
+
+    def __init__(self):
+        _Lay.made += 1
+        self.text = ""
+        self.px = 0
+
+    def set_font_description(self, fd):
+        pass
+
+    def set_text(self, t, n=-1):
+        self.text = str(t)
+
+    def set_markup(self, t, n=-1):
+        self.text = str(t)
+
+    def set_width(self, w):
+        pass
+
+    def set_wrap(self, m):
+        pass
+
+    def get_pixel_size(self):
+        self.px += 1
+        return (len(self.text) * 7, 14)
+
+
+import collections as _collections
+ovl = make_ov()
+ovl.font_scale = 1.0
+ovl._lay_cache = _collections.OrderedDict()
+ovl.win = type("W", (), {
+    "create_pango_layout": staticmethod(lambda _s: _Lay()),
+})()
+la1 = ovl._layout("С места: нажми ЛКМ.", "Noto Sans 9.5", width=200)
+la2 = ovl._layout("С места: нажми ЛКМ.", "Noto Sans 9.5", width=200)
+check("layout cache: одинаковая строка — та же раскладка",
+      la1 is la2 and _Lay.made == 1, (_Lay.made, la1 is la2))
+check("_pixel_size: размер считается один раз на раскладку",
+      ovl._pixel_size(la1) == ovl._pixel_size(la2) and la1.px == 1, la1.px)
+check("layout cache: другая ширина — новая раскладка",
+      ovl._layout("С места: нажми ЛКМ.", "Noto Sans 9.5", width=300) is not la1)
+check("layout cache: ограничен по размеру", ol.LAYOUT_CACHE_MAX >= 1000)
+
+# --------------------------------------- крупный кадр: подписи в координатах панели
+import nade_config as _ncfg
+ovb = ol.NadeOverlay.__new__(ol.NadeOverlay)
+ovb.panel_w, ovb.panel_h, ovb.inner_w, ovb.opacity = 720, 600, 676, 1.0
+ovb._layout = lambda text, font, width=None, markup=False, wrap=True: _Lay()
+ovb._pixel_size = staticmethod(lambda lay: (max(1, len(lay.text)) * 7, 14))
+ovb._layout_clamped = lambda *a, **k: None
+ovb._draw_layout = lambda *a, **k: None
+ovb._kb = lambda a: "F5"
+ovb._hover_key = None
+ovb.big_id, ovb.big_ids, ovb.big_index = "x1", ["x1"], 0
+ovb._by_id = {"x1": {"id": "x1", "titleFrom": "A", "titleTo": "B",
+                     "type": "smoke", "side": "t", "map": "mirage",
+                     "source": "raskidki-granat"}}
+ovb.maps = []
+
+
+class _PairStore:
+    def files(self, rid):
+        return ["/x/land.jpg", "/x/stand.jpg"]
+
+    def sizes(self, rid):
+        return [(409, 460), (409, 460)]
+
+    def get_file(self, path, w, h):
+        return _cairo.ImageSurface(_cairo.FORMAT_ARGB32, 409, 460)
+
+    def get_full(self, path):
+        return None
+
+
+ovb.imgstore = _PairStore()
+caps, zooms = [], []
+ovb._draw_frame_caption = (
+    lambda cr, variants, x, y, w, font=None:
+    caps.append((variants, x, y, w, cr.get_matrix().xx, cr.get_matrix().yy)))
+def _zoom_stub(cr, path, fx, fy, fw, fh, point=None, blocking=False):
+    zooms.append((path, point, blocking))
+
+
+ovb._draw_aim_zoom = _zoom_stub
+_big_img = _cairo.ImageSurface(_cairo.FORMAT_ARGB32, 720, 600)
+ovb._draw_big(_cairo.Context(_big_img))
+check("крупный кадр: подписи обоих кадров нарисованы", len(caps) == 2, caps)
+check("крупный кадр: подписи не в масштабе картинки",
+      all(abs(c[4] - 1.0) < 1e-6 and abs(c[5] - 1.0) < 1e-6 for c in caps), caps)
+check("крупный кадр: слева «откуда», справа «куда»",
+      caps and caps[0][0] is ol.FRAME_CAPTION_FROM
+      and caps[1][0] is ol.FRAME_CAPTION_TO, [c[0] for c in caps])
+check("крупный кадр: подписи стоят на своих кадрах",
+      len(caps) == 2 and abs(caps[0][1] + caps[0][3] - caps[1][1]) < 0.01,
+      caps)
+check("крупный кадр: лупа целится в точку источника (центр кадра)",
+      zooms and zooms[0][1] == _ncfg.AIM_POINT_CENTER, zooms)
+check("крупный кадр: лупа может декодировать кадр сразу (блокирующе)",
+      zooms and zooms[0][2] is True, zooms)
+
+# В карточке лупа не декодирует полный кадр в момент отрисовки: пока фона нет,
+# врезка просто не рисуется (иначе первый кадр страницы подвисает на ~30 мс).
+_az = ol.NadeOverlay.__new__(ol.NadeOverlay)
+_az.imgstore = type("S", (), {
+    "peek_full": lambda self, p: None,
+    "get_full": lambda self, p: (_ for _ in ()).throw(AssertionError("get_full в карточке")),
+    "natural_size": lambda self, p: (1920, 1080),
+})()
+_az._draw_frame_caption = lambda *a, **k: None
+_az_surf = _cairo.ImageSurface(_cairo.FORMAT_ARGB32, 400, 300)
+_az._draw_aim_zoom(_cairo.Context(_az_surf), "x.jpg", 10.0, 10.0, 200.0, 150.0,
+                   _ncfg.AIM_POINT_CENTER, blocking=False)
+check("карточка: без готового полного кадра лупа не тормозит отрисовку", True)
+
+# --------------------------------- постраничная сборка прогрессивна
+ovg = make_ov()
+ovg.pages = []
+
+
+def _gen3():
+    yield [1]
+    yield [2]
+    yield [3]
+
+
+ovg._pag_gen = _gen3()
+ovg._pag_done = False
+ovg._pag_scheduled = False
+ovg.big_open = False
+ovg.chrome = {"cards_top": 0.0, "cards_bottom": 500.0}
+ovg.win = type("W", (), {"queue_draw": lambda self: None})()
+check("страницы: сначала не все", ovg.pagination_done() is False)
+check("страницы: первый шаг даёт одну", ovg._pag_step_once() is True and len(ovg.pages) == 1, ovg.pages)
+ovg._ensure_pages_upto(1)
+check("страницы: досчёт «до индекса»", len(ovg.pages) == 2, ovg.pages)
+ovg._ensure_pages_all()
+check("страницы: досчёт до конца", len(ovg.pages) == 3 and ovg.pagination_done() is True, ovg.pages)
+check("страницы: лишний шаг безопасен", ovg._pag_step_once() is False and len(ovg.pages) == 3)
+
+# --------------------------------- отрисовка не ждёт диск во время подгрузки
+ovp3 = make_ov()
+ovp3._prefetch_pending = True
+ovp3.imgstore = type("S", (), {
+    "peek_file": lambda self, p, w, h: "peek",
+    "get_file": lambda self, p, w, h: "block",
+    "peek": lambda self, rid, w, h: "peek",
+    "get": lambda self, rid, w, h: "block",
+})()
+check("карточка: пока грузится фон, кадр берётся из кэша",
+      ovp3._thumb_surface("a.jpg", 10, 20) == "peek", ovp3._thumb_surface("a.jpg", 10, 20))
+check("карточка: одиночный кадр тоже из кэша", ovp3._single_surface("r", 10, 20) == "peek")
+ovp3._prefetch_pending = False
+check("карточка: после подгрузки кадр берётся с диска",
+      ovp3._thumb_surface("a.jpg", 10, 20) == "block")
+
+# --------------------------------- звёздочка «избранное»: путь не остаётся в контексте
+# На карточках без фото звезда выглядела тёмной: путь кнопки (без заливки)
+# оставался в cairo-контексте, и следующий fill() (рамка консоли) закрашивал
+# область звезды.
+ovs2 = make_ov()
+ovs2._favs_for_map = lambda: set()
+ovs2._hover_key = None
+ovs2.font_scale = 1.0
+ovs2._tag_cache = {}
+ovs2._pixel_size = staticmethod(lambda lay: (10, 14))
+ovs2._layout = lambda text, font, width=None, markup=False, wrap=True: _Lay()
+ovs2._draw_layout = lambda *a, **k: None
+_cr2 = _cairo.Context(_cairo.ImageSurface(_cairo.FORMAT_ARGB32, 100, 100))
+ovs2._draw_fav_button(_cr2, "any", (70.0, 10.0, 24.0, 20.0))
+check("звезда: после кнопки в контексте не остаётся лишнего пути",
+      list(_cr2.copy_path()) == [], list(_cr2.copy_path())[:6])
+
+# --------------------------------------- предзагрузка кадров на пару страниц вперёд
+class _FakeStore:
+    def __init__(self):
+        self.seen = []
+
+    def has(self, rid):
+        return True
+
+    def get(self, rid, w=None, h=None):
+        self.seen.append(("single", rid, w, h))
+
+    def get_file(self, path, w=None, h=None):
+        self.seen.append(("file", path, w, h))
+
+    def get_full(self, path):
+        self.seen.append(("full", path))
+
+
+ovp2 = make_ov()
+ovp2.images = True
+ovp2._resize = None
+ovp2._prefetch_token = 0
+ovp2.page = 0
+ovp2.visible = False
+ovp2.imgstore = _FakeStore()
+ovp2.pages = [[{"thumb": {"n": i, "rid": f"r{i}"}}] for i in range(6)]
+_orig_idle = ol.GLib.idle_add
+scheduled = []
+ol.GLib.idle_add = lambda fn, *a: scheduled.append((fn, a))
+try:
+    ovp2._schedule_prefetch()
+    ovp2._resize = {"lw": 1}
+    ovp2._schedule_prefetch()
+finally:
+    ol.GLib.idle_add = _orig_idle
+queue = scheduled[0][1][1] if scheduled else []
+check("prefetch: текущая и две следующие страницы",
+      [q[2] for q in queue] == ["r0", "r1", "r2"], queue)
+check("prefetch: текущая страница помечена для показа",
+      [q[5] for q in queue] == [True, False, False], queue)
+check("prefetch: пока тянут размер, кадры не грузятся", len(scheduled) == 1, scheduled)
+q = [("file", "a.jpg", "r", 100.0, 60.0, False)] * 3
+ol.GLib.idle_add = lambda fn, *a: scheduled.append((fn, a))
+try:
+    ovp2._prefetch_images(ovp2._prefetch_token, q)
+finally:
+    ol.GLib.idle_add = _orig_idle
+check("prefetch: один кадр за проход, остальные — дальше",
+      len(ovp2.imgstore.seen) == 1 and len(q) == 2,
+      (ovp2.imgstore.seen, len(q)))
+# Пара «откуда/куда» + полный кадр для лупы «куда целиться».
+ovp2._resize = None
+ovp2.pages = [[{"thumb": {"n": 0, "rid": "p0", "w": 432.0, "h": 100.0,
+                          "frames": [("a.jpg", 1.0), ("b.jpg", 1.0)], "aim": True}}]]
+scheduled.clear()
+ol.GLib.idle_add = lambda fn, *a: scheduled.append((fn, a))
+try:
+    ovp2._schedule_prefetch()
+    queue2 = scheduled[0][1][1] if scheduled else []
+    ovp2.imgstore.seen.clear()
+    work = list(queue2)
+    while work:
+        ovp2._prefetch_images(ovp2._prefetch_token, work)
+finally:
+    ol.GLib.idle_add = _orig_idle
+check("prefetch: пара кадров + полный кадр для лупы",
+      [q[0] for q in queue2] == ["file", "file", "full"] and queue2[-1][1] == "a.jpg",
+      queue2)
+check("prefetch: полный кадр идёт через get_full",
+      ("full", "a.jpg") in ovp2.imgstore.seen, ovp2.imgstore.seen)
+
 print()
 print("RESULT:", "ALL PASS" if not fails else f"FAILED: {fails}")
 sys.exit(1 if fails else 0)

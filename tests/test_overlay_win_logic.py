@@ -408,6 +408,23 @@ check("hook does not call Tk directly", "root.after" not in _hook_src)
 check("hook queues the action with a timestamp (для lastActionMs)",
       "_hotkeys_q.put((aid, time.perf_counter()))" in _hook_src)
 
+# ---------- 8c. topmost: без окон выше Z-порядок не трогаем ----------
+ow.IS_WIN = True
+_tp_calls = []
+ow._SetWindowPos = lambda *a: _tp_calls.append(a) or 1
+_ov_tp = ow.WinOverlay.__new__(ow.WinOverlay)
+_ov_tp.visible = True
+_ov_tp._hwnd = lambda: 4242
+_ov_tp._last_ex = True
+_ov_tp.search_active = False
+ow._GetWindow = lambda hwnd, cmd: 0
+_ov_tp._raise_topmost()
+check("topmost: панель уже сверху — SetWindowPos не вызывается", _tp_calls == [], str(_tp_calls))
+ow._GetWindow = lambda hwnd, cmd: 777
+_ov_tp._raise_topmost()
+check("topmost: над панелью есть окно — поднимаем",
+      bool(_tp_calls) and _tp_calls[-1][1] == ow.HWND_TOPMOST, str(_tp_calls))
+
 # ---------- 9. безопасный режим: fallback запускается как <exe> --overlay --safe ----------
 _launched = []
 _RealPopen = ow.subprocess.Popen

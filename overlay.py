@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 from collections import OrderedDict
 
 import gi
@@ -135,6 +136,14 @@ FRAME_CAPTION_VIDEO = ("КАДР ИЗ ВИДЕО", "ВИДЕО")
 FRAME_CAPTION_BOTH = ("ОТКУДА КИДАТЬ → КУДА ПАДАЕТ", "ОТКУДА → КУДА")
 # Одиночный кадр-прицел из справочников (cs2util без обложки).
 FRAME_CAPTION_AIM_VIEW = ("2 · ЦЕЛИМСЯ", "ЦЕЛИМСЯ", "ПРИЦЕЛ")
+
+# Кэш Pango-раскладок: строки повторяются между карточками и фильтрами.
+# Ограничен, чтобы ресайз ширины не копил в памяти тысячи вариантов. В 6000
+# помещаются раскладки всех карт сразу (~5.5 тыс.): повторный заход на карту
+# не перемеряет текст заново (13 карт: 0.2 с вместо 0.7 с, +9 МБ памяти).
+LAYOUT_CACHE_MAX = 6000
+# Размер раскладки считается один раз (ключ — сам объект раскладки).
+_PIXEL_SIZE_CACHE: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 
 def log(msg: str) -> None:
@@ -397,31 +406,14 @@ class ImageStore:
         соседнюю ступеньку поверхность переиспользуется, cairo сам
         растягивает её до рамки.
         """
+        hit = self._cached(path, w, h)
+        if hit is not None or path in self._missing:
+            return hit
         if w is not None and h is not None:
             tw, th = _bucket(w), _bucket(h)
-        if w is None or h is None:
-            key = path
-        else:
             key = f"{path}:{tw}x{th}"
-        if key in self._surf:
-            self._surf.move_to_end(key)
-            return self._surf[key]
-        if path in self._missing:
-            return None
-        if w is not None and h is not None:
-            # Соседняя ступенька того же файла (в 0.75–1.6 раза крупнее):
-            # на перетаскивании этого достаточно, а декодировать не нужно.
-            for k in reversed(self._surf):
-                if not k.startswith(path + ":"):
-                    continue
-                try:
-                    kw, kh = k.rsplit(":", 1)[1].split("x")
-                    kw, kh = int(kw), int(kh)
-                except (ValueError, IndexError):
-                    continue
-                if 0.75 * tw <= kw <= 1.6 * tw and 0.75 * th <= kh <= 1.6 * th:
-                    self._surf.move_to_end(k)
-                    return self._surf[k]
+        else:
+            key = path
         try:
             if w is not None and h is not None:
                 # new_from_file_at_scale декодирует сразу в нужный размер:
@@ -446,6 +438,49 @@ class ImageStore:
             self._surf.popitem(last=False)
         return surf
 
+    def _cached(self, path: str, w: float | None = None, h: float | None = None):
+        """Уже декодированная поверхность из кэша (без диска) или None."""
+        if w is not None and h is not None:
+            tw, th = _bucket(w), _bucket(h)
+            key = f"{path}:{tw}x{th}"
+        else:
+            tw = th = 0
+            key = path
+        if key in self._surf:
+            self._surf.move_to_end(key)
+            return self._surf[key]
+        if w is not None and h is not None:
+            # Соседняя ступенька того же файла (в 0.75–1.6 раза крупнее):
+            # на перетаскивании этого достаточно, а декодировать не нужно.
+            for k in reversed(self._surf):
+                if not k.startswith(path + ":"):
+                    continue
+                try:
+                    kw, kh = k.rsplit(":", 1)[1].split("x")
+                    kw, kh = int(kw), int(kh)
+                except (ValueError, IndexError):
+                    continue
+                if 0.75 * tw <= kw <= 1.6 * tw and 0.75 * th <= kh <= 1.6 * th:
+                    self._surf.move_to_end(k)
+                    return self._surf[k]
+        return None
+
+    def peek_file(self, path: str, w: float | None = None, h: float | None = None):
+        """Кадр без декодирования: пока фон грузит превью, честно ждём его."""
+        return self._cached(path, w, h)
+
+    def peek(self, rid: str, w: float | None = None, h: float | None = None):
+        files = self.files(rid)
+        if not files:
+            return None
+        return self._cached(files[0], w, h)
+
+    def peek_full(self, path: str):
+        surf = self._full.get(path)
+        if surf is not None:
+            self._full.move_to_end(path)
+        return surf
+
     def get_full(self, path: str):
         """Полный кадр для лупы «куда целиться»: маленький отдельный кэш.
 
@@ -465,7 +500,7 @@ class ImageStore:
             self._missing.add(path)
             return None
         self._full[path] = surf
-        while len(self._full) > 8:
+        while len(self._full) > 12:
             self._full.popitem(last=False)
         return surf
 
@@ -510,9 +545,17 @@ class NadeOverlay:
         self.pages = []
         self.filtered = []
         self.partials = {}
+        # Постраничная сборка: генератор страниц и признак «все посчитаны».
+        self._pag_gen = None
+        self._pag_token = 0
+        self._pag_done = True
+        self._pag_scheduled = False
         self.srv = None
         self.watch_id = None
         self._prefetch_token = 0
+        # True, пока фон декодирует превью: отрисовка не ждёт диск и не
+        # замораживает окно, а фото проявляются по мере готовности.
+        self._prefetch_pending = False
         self._tag_cache: dict[str, object] = {}
         self._radar_cache: OrderedDict[str, object] = OrderedDict()
         self._hit_rects: list[dict] = []
@@ -1762,11 +1805,27 @@ class NadeOverlay:
     # ------------------------------------------------------------- helpers
     def _layout(self, text: str, font: str, width: float | None = None,
                 markup: bool = False, wrap: bool = True):
+        """Pango-раскладка с кэшем.
+
+        Одна и та же строка (шаги броска, чипы «ДЫМ»/«T», заголовки) встречается
+        в сотнях карточек, и каждый раз Pango заново переносит и замеряет текст —
+        именно это давало сотни миллисекунд на смену фильтра. Раскладка
+        неизменяема после создания, поэтому её можно переиспользовать: повторная
+        сборка списка (поиск, тип, сторона, возврат на карту) идёт в разы быстрее.
+        """
         text = str(text)
         if abs(self.font_scale - 1.0) > 0.001:
             m = re.match(r"^(.*?)(\d+(?:\.\d+)?)\s*$", font)
             if m:
                 font = f"{m.group(1)}{max(6.5, float(m.group(2)) * self.font_scale):.2f}"
+        cache = getattr(self, "_lay_cache", None)
+        if cache is None:
+            cache = self._lay_cache = OrderedDict()
+        key = (text, font, width, bool(markup), bool(wrap))
+        hit = cache.get(key)
+        if hit is not None:
+            cache.move_to_end(key)
+            return hit
         lay = self.win.create_pango_layout("")
         lay.set_font_description(Pango.FontDescription.from_string(font))
         if markup:
@@ -1776,6 +1835,12 @@ class NadeOverlay:
         if width is not None:
             lay.set_width(int(width * Pango.SCALE))
             lay.set_wrap(Pango.WrapMode.WORD_CHAR if wrap else Pango.WrapMode.NO_WRAP)
+        cache[key] = lay
+        if len(cache) > LAYOUT_CACHE_MAX:
+            # Кэш ограничен: при ресайзе ширины появляются десятки тысяч новых
+            # ключей, держать их все в памяти незачем.
+            for _ in range(len(cache) - LAYOUT_CACHE_MAX):
+                cache.popitem(last=False)
         return lay
 
     def _subtitle_text(self) -> str:
@@ -1824,8 +1889,25 @@ class NadeOverlay:
 
     @staticmethod
     def _pixel_size(lay) -> tuple[int, int]:
+        """Размер раскладки в пикселях (с кэшем).
+
+        get_pixel_size() заново разбивает текст на строки и считает extents;
+        из-за этого при сборке сотен карточек набегали сотни миллисекунд.
+        Раскладки из _layout живут в кэше, поэтому слабый словарь не растёт.
+        """
+        try:
+            hit = _PIXEL_SIZE_CACHE.get(lay)
+        except TypeError:
+            hit = None
+        if hit is not None:
+            return hit
         w, h = lay.get_pixel_size()
-        return int(w), int(h)
+        size = (int(w), int(h))
+        try:
+            _PIXEL_SIZE_CACHE[lay] = size
+        except TypeError:
+            pass
+        return size
 
     def _draw_layout(self, cr, lay, x: float, y: float, color: str,
                      alpha: float = 1.0) -> None:
@@ -2083,7 +2165,9 @@ class NadeOverlay:
             except Exception:  # noqa: BLE001
                 return {"ok": False, "error": "set_page expects int"}
             self.ensure_rebuilt()
+            self._ensure_pages_upto(p - 1)
             self.page = max(0, min(len(self.pages) - 1, p - 1))
+            self._schedule_prefetch()
         elif cmd in ("open_search", "toggle_search"):
             self.help_open = False
             if cmd == "toggle_search" and self.search_active:
@@ -2241,6 +2325,13 @@ class NadeOverlay:
             return {"ok": False, "error": f"unknown command: {cmd}"}
 
         self._validate_state()
+        if cmd in ("next_page", "prev_page", "set_page"):
+            # Листание страниц не меняет ни фильтр, ни карточки: пересобирать
+            # всю карту (до 500 карточек) на каждый шаг колеса незачем.
+            # Координаты карточек и областей нажатий обновит отрисовка —
+            # она замечает смену страницы сама.
+            self.win.queue_draw()
+            return self.status()
         self.invalidate()
         self._save_state()
         st = self.status()
@@ -2289,7 +2380,14 @@ class NadeOverlay:
         if not self.pages:
             self.page = 0
             return
+        if step < 0:
+            # Назад с первой страницы — нужен хвост списка целиком.
+            self._ensure_pages_all()
+        else:
+            self._ensure_pages_upto(self.page + 1)
         self.page = (self.page + step) % len(self.pages)
+        # Следующие страницы декодируются фоном, пока видна эта.
+        self._schedule_prefetch()
 
     # ------------------------------------------------------------ pagination
     def _build_chrome(self) -> None:
@@ -3060,32 +3158,16 @@ class NadeOverlay:
         if self.chrome is None:
             self._build_chrome()
         self.filtered = self._apply_filter()
-        self.partials = {r["id"]: self._build_card(r, i)
-                         for i, r in enumerate(self.filtered, 1)}
-        avail = self.chrome["cards_bottom"] - self.chrome["cards_top"]
-        pages = []
-        cur = []
-        cur_h = 0.0
-        for r in self.filtered:
-            part = self.partials[r["id"]]
-            if part.get("stack") and part.get("thumb"):
-                # Крупная карточка занимает экран одна.
-                if cur:
-                    pages.append(cur)
-                    cur, cur_h = [], 0.0
-                pages.append([part])
-                continue
-            need = part["height"] if not cur else part["height"] + CARD_GAP
-            if cur and cur_h + need > avail:
-                pages.append(cur)
-                cur = []
-                cur_h = 0.0
-                need = part["height"]
-            cur.append(part)
-            cur_h += need
-        if cur or not pages:
-            pages.append(cur)
-        self.pages = pages
+        self.partials = {}
+        self.pages = []
+        self._pag_token = getattr(self, "_pag_token", 0) + 1
+        self._pag_gen = self._paginate_gen()
+        self._pag_done = False
+        # Первую страницу (её и видно) собираем сразу, остальные карточки
+        # досчитываются в простое: смена карты открывается за считанные
+        # миллисекунды, а не подвешивает окно на четверть секунды.
+        while not self._pag_done and len(self.pages) <= self.page:
+            self._pag_step_once()
         if self.page >= len(self.pages):
             self.page = max(0, len(self.pages) - 1)
         # Координаты карточек текущей страницы: по ним рисуются карточка,
@@ -3095,17 +3177,169 @@ class NadeOverlay:
         self._place_page_cards()
         self._rebuild_hit_rects()
         self.dirty = False
-        # В фоне подгружаем картинки текущей и следующей страницы.
+        # В фоне подгружаем картинки текущей и пары следующих страниц: листание
+        # колесом тогда не упирается в декодирование JPEG на каждом шаге.
+        self._schedule_prefetch()
+        self._schedule_pagination()
+
+    def _paginate_gen(self):
+        """Страницы по одной: карточка строится только когда до неё дошло."""
+        avail = self.chrome["cards_bottom"] - self.chrome["cards_top"]
+        cur: list = []
+        cur_h = 0.0
+        yielded = 0
+        for i, r in enumerate(self.filtered, 1):
+            part = self.partials.get(r["id"])
+            if part is None:
+                part = self.partials[r["id"]] = self._build_card(r, i)
+            if part.get("stack") and part.get("thumb"):
+                # Крупная карточка занимает экран одна.
+                if cur:
+                    yielded += 1
+                    yield cur
+                    cur, cur_h = [], 0.0
+                yielded += 1
+                yield [part]
+                continue
+            need = part["height"] if not cur else part["height"] + CARD_GAP
+            if cur and cur_h + need > avail:
+                yielded += 1
+                yield cur
+                cur = []
+                cur_h = 0.0
+                need = part["height"]
+            cur.append(part)
+            cur_h += need
+        if cur or not yielded:
+            yield cur
+
+    def _pag_step_once(self) -> bool:
+        """Досчитать одну страницу. False — страницы кончились."""
+        gen = getattr(self, "_pag_gen", None)
+        if gen is None or self._pag_done:
+            return False
+        try:
+            self.pages.append(next(gen))
+        except StopIteration:
+            self._pag_done = True
+            self._pag_gen = None
+            if not self.pages:
+                self.pages.append([])
+            return False
+        return True
+
+    def pagination_done(self) -> bool:
+        """Все страницы посчитаны (пока нет — в шапке «…» вместо числа)."""
+        return bool(getattr(self, "_pag_done", True)) or self.chrome is None
+
+    def _ensure_pages_upto(self, idx: int) -> None:
+        n = 0
+        while not self._pag_done and len(self.pages) <= idx and n < 200000:
+            self._pag_step_once()
+            n += 1
+
+    def _ensure_pages_all(self) -> None:
+        n = 0
+        while not self._pag_done and n < 200000:
+            self._pag_step_once()
+            n += 1
+
+    def _schedule_pagination(self) -> None:
+        if getattr(self, "_pag_done", True) or getattr(self, "_pag_scheduled", False):
+            return
+        self._pag_scheduled = True
+        GLib.idle_add(self._paginate_step, getattr(self, "_pag_token", 0))
+
+    def _paginate_step(self, token: int) -> bool:
+        # Короткие куски в простое: окно остаётся отзывчивым, а страницы
+        # доcчитываются, пока игрок смотрит первую.
+        if token != getattr(self, "_pag_token", -1) or getattr(self, "_pag_done", True):
+            self._pag_scheduled = False
+            # Пересборка пошла дальше — расписание своё, текущее снимаем.
+            if not getattr(self, "_pag_done", True):
+                self._schedule_pagination()
+            return False
+        t0 = time.perf_counter()
+        while not self._pag_done and (time.perf_counter() - t0) < 0.006:
+            self._pag_step_once()
+        if self._pag_done:
+            self._pag_scheduled = False
+            # Вся выборка известна — крупный кадр снова может держать свою
+            # страницу в поле зрения.
+            if self.big_open:
+                self._sync_page_for_big()
+            if self.visible:
+                self.win.queue_draw()
+            return False
+        GLib.idle_add(self._paginate_step, token)
+        return False
+
+    def _schedule_prefetch(self, ahead: int = 3) -> None:
+        """Поставить в очередь декодирование кадров текущей и следующих страниц."""
         self._prefetch_token += 1
         token = self._prefetch_token
-        parts = []
-        for pi in (self.page, self.page + 1):
-            if 0 <= pi < len(self.pages):
-                parts.extend(p for p in self.pages[pi] if p.get("thumb"))
-        if parts and self.images and self._resize is None:
-            # Пока тянут угол размера, превью не подгружаем: декодирование
-            # следующей страницы только тормозило перетаскивание.
-            GLib.idle_add(self._prefetch_images, token, parts)
+        # Пока тянут угол размера, превью не подгружаем: декодирование
+        # следующей страницы только тормозило перетаскивание.
+        if not self.images or self._resize is not None or not self.pages:
+            return
+        queue = []
+        for pi in range(self.page, min(len(self.pages), self.page + ahead)):
+            current = pi == self.page
+            for part in self.pages[pi]:
+                thumb = part.get("thumb") or {}
+                if not thumb:
+                    continue
+                rid = thumb.get("rid") or part["entry"]["id"]
+                if not self.imgstore.has(rid):
+                    continue
+                frames = thumb.get("frames") or []
+                if frames:
+                    for (path, _ar), fw in zip(frames, frame_widths(thumb["w"], frames)):
+                        queue.append(("file", path, rid, fw, thumb["h"], current))
+                    if thumb.get("aim"):
+                        # Лупа «куда целиться» берёт полный кадр: декодируем его
+                        # фоном, а не в момент отрисовки страницы.
+                        queue.append(("full", frames[0][0], rid, 0.0, 0.0, current))
+                else:
+                    queue.append(("single", "", rid, thumb.get("w", THUMB_W),
+                                  thumb.get("h", THUMB_H), current))
+        if queue:
+            # Радары 2D-схемы — первыми: они нужны уже на первом кадре, а
+            # декодирование 1024×1024 занимает десятки миллисекунд.
+            radar_queue: list = []
+            if self.pages and 0 <= self.page < len(self.pages):
+                self._queue_radars(self.pages[self.page], radar_queue)
+            if radar_queue:
+                queue = radar_queue + queue
+            self._prefetch_pending = True
+            GLib.idle_add(self._prefetch_images, token, queue)
+
+    def _queue_radars(self, parts, queue: list) -> None:
+        """Поставить в очередь радары карточек страницы (2D-схемы)."""
+        if not getattr(self, "minimap", True):
+            return
+        for part in parts:
+            r = part.get("entry") or {}
+            if not r:
+                continue
+            sizes = []
+            for item in ((part.get("col") or {}).get("items") or []):
+                if item.get("kind") == "minimap" and item.get("size"):
+                    sizes.append(float(item["size"]))
+            mm = part.get("minimap")
+            if isinstance(mm, dict) and mm.get("size"):
+                sizes.append(float(mm["size"]))
+            if not sizes:
+                continue
+            pts = mmap.points(r)
+            if pts is None:
+                continue
+            info = mmap.radar_for(str(r.get("map") or ""), pts["level"])
+            if info is None:
+                continue
+            for size in sizes:
+                _bx, _by, bw, bh = mmap.fit_box(int(info["width"]), int(info["height"]), size)
+                queue.append(("radar", str(info["path"]), "", bw, bh, True))
 
     def _place_page_cards(self) -> bool:
         """Разложить карточки текущей страницы: y карточки, звезда и «крупно».
@@ -3139,31 +3373,31 @@ class NadeOverlay:
             y_card += part["height"] + CARD_GAP
         return prev_page != self.page
 
-    def _prefetch_images(self, token: int, parts: list[dict]) -> bool:
-        # Грузим по 2 картинки за проход, чтобы первая отрисовка страницы не
-        # подвисала на чтении всех превью текущей и следующей страниц.
+    def _prefetch_images(self, token: int, queue: list) -> bool:
+        # По одному кадру за проход: декодирование JPEG — самая долгая операция
+        # в приложении, и нажатие клавиши не должно ждать пачку картинок.
         if token != self._prefetch_token or not self.images:
             return False
-        done = 0
-        while parts and done < 2:
-            part = parts.pop(0)
-            if token != self._prefetch_token or not self.images:
-                return False
-            thumb = part.get("thumb") or {}
-            rid = thumb.get("rid") or part["entry"]["id"]
-            if not self.imgstore.has(rid):
-                continue
-            frames = thumb.get("frames") or []
-            if frames:
-                for (path, _ar), fw in zip(frames, frame_widths(thumb["w"], frames)):
-                    self.imgstore.get_file(path, fw, thumb["h"])
+        if queue:
+            kind, path, rid, w, h, current = queue.pop(0)
+            if kind == "radar":
+                self._radar_surface(path, w, h)
+            elif kind == "full":
+                self.imgstore.get_full(path)
+            elif kind == "single":
+                self.imgstore.get(rid, w, h)
             else:
-                self.imgstore.get(rid, thumb.get("w", THUMB_W), thumb.get("h", THUMB_H))
-            done += 1
-        if parts:
-            GLib.idle_add(self._prefetch_images, token, parts)
-        elif self.visible:
-            self.win.queue_draw()
+                self.imgstore.get_file(path, w, h)
+            if current and self.visible:
+                # Кадр текущей страницы — сразу на экран: фото проявляются по
+                # мере декодирования, а не все разом через пару сотен мс.
+                self.win.queue_draw()
+        if queue:
+            GLib.idle_add(self._prefetch_images, token, queue)
+        else:
+            self._prefetch_pending = False
+            if self.visible:
+                self.win.queue_draw()
         return False
 
     def invalidate(self) -> None:
@@ -3344,7 +3578,10 @@ class NadeOverlay:
         rounded_rect(cr, x0, 18.0, 4.0, 42.0, 2.0)
         set_color(cr, ACCENT, 1.0)
         cr.fill()
-        pg_txt = f"{self.page + 1} / {npages}" if npages else "0 / 0"
+        # Пока страницы досчитываются в простое, вместо общего числа — «…»:
+        # счётчик не должен «прыгать» и врать о страницах.
+        total_txt = str(npages) if self.pagination_done() else "…"
+        pg_txt = f"{self.page + 1} / {total_txt}" if npages else "0 / 0"
         pg_lay = self._layout(pg_txt, FONT_PAGE)
         pw, _ph = self._pixel_size(pg_lay)
         # Кнопки шапки живут в полосе [inner-118 … inner]. Счётчик страниц и
@@ -3733,16 +3970,25 @@ class NadeOverlay:
             for i, (path, ar, label) in enumerate(zip(
                     files, ars, (FRAME_CAPTION_FROM, FRAME_CAPTION_TO))):
                 fw = fh * ar
-                surf = self.imgstore.get_file(path, fw, fh)
+                # Полный кадр уже в кэше после фоновой подгрузки — из него же
+                # берёт лупа; иначе декодируем под размер кадра.
+                # Крупный кадр открывают нажатием: здесь можно и декодировать
+                # сразу (полный кадр обычно уже в кэше после фоновой загрузки).
+                surf = self.imgstore.get_full(path) or self.imgstore.get_file(path, fw, fh)
                 rounded_rect(cr, fx, top, fw, fh, 8.0)
                 cr.save()
                 cr.clip()
                 if surf is not None:
+                    # Внутренний save/restore: подпись кадра рисуется уже в
+                    # координатах панели, а не в масштабе картинки (иначе на
+                    # не-16:9 кадрах она уезжала за край и пропадала).
+                    cr.save()
                     cr.translate(fx, top)
                     cr.scale(fw / float(surf.get_width() or 1), fh / float(surf.get_height() or 1))
                     cr.set_source_surface(surf, 0.0, 0.0)
                     cr.get_source().set_filter(cairo.FILTER_GOOD)
                     cr.paint()
+                    cr.restore()
                 self._draw_frame_caption(cr, label, fx, top, fw, FONT_BIG_CAPTION)
                 cr.restore()
                 rounded_rect(cr, fx + 0.5, top + 0.5, fw - 1.0, fh - 1.0, 8.0)
@@ -3750,7 +3996,10 @@ class NadeOverlay:
                 cr.set_line_width(1.0)
                 cr.stroke()
                 if i == 0:
-                    self._draw_aim_zoom(cr, path, fx, top, fw, fh)
+                    # В крупном кадре полный кадр уже загружен выше, поэтому
+                    # лупа берётся из кэша, а не рисуется пустой.
+                    self._draw_aim_zoom(cr, path, fx, top, fw, fh,
+                                        ncfg.lineup_aim_point(r), blocking=True)
                 fx += fw
             # текст под кадрами: куда кидать и setpos
             ty = top + fh + 14.0
@@ -3795,11 +4044,13 @@ class NadeOverlay:
                 cr.save()
                 rounded_rect(cr, x0, top, inner, fh, 8.0)
                 cr.clip()
+                cr.save()
                 cr.translate(x0, top)
                 cr.scale(inner / float(surf.get_width() or 1), fh / float(surf.get_height() or 1))
                 cr.set_source_surface(surf, 0.0, 0.0)
                 cr.get_source().set_filter(cairo.FILTER_GOOD)
                 cr.paint()
+                cr.restore()
                 if r.get("community"):
                     cap = FRAME_CAPTION_VIDEO
                 elif r.get("photoKind") == "aim":
@@ -4074,6 +4325,10 @@ class NadeOverlay:
         tw, th = self._pixel_size(lay)
         color = WARN if active else (TEXT if hovered else MUTED)
         self._draw_layout(cr, lay, x + (w - tw) / 2.0, y + (h - th) / 2.0, color)
+        # В обычном состоянии рамка не заливается — путь кнопки всё равно надо
+        # убрать из контекста: иначе следующий fill() закрасит им область звезды
+        # (на карточках без фото звезда становилась тёмной).
+        cr.new_path()
 
     def _draw_big_button(self, cr, rid: str, rect) -> None:
         """Кнопка «крупно» (↗) на карточке: оба кадра на всю панель."""
@@ -4218,6 +4473,17 @@ class NadeOverlay:
         cr.get_source().set_filter(cairo.FILTER_GOOD)
         cr.paint()
 
+    def _thumb_surface(self, path: str, w: float, h: float):
+        """Кадр карточки: во время фоновой подгрузки диск не ждём."""
+        if getattr(self, "_prefetch_pending", False):
+            return self.imgstore.peek_file(path, w, h)
+        return self.imgstore.get_file(path, w, h)
+
+    def _single_surface(self, rid: str, w: float, h: float):
+        if getattr(self, "_prefetch_pending", False):
+            return self.imgstore.peek(rid, w, h)
+        return self.imgstore.get(rid, w, h)
+
     def _draw_thumb(self, cr, thumb: dict, x: float, y: float) -> None:
         w, h = thumb["w"], thumb["h"]
         frames = thumb.get("frames") or []
@@ -4225,7 +4491,7 @@ class NadeOverlay:
             widths = frame_widths(w, frames)
             fx = x
             for i, ((path, _ar), fw) in enumerate(zip(frames, widths)):
-                surf = self.imgstore.get_file(path, fw, h)
+                surf = self._thumb_surface(path, fw, h)
                 rounded_rect(cr, fx, y, fw, h, 7.0)
                 cr.save()
                 cr.clip()
@@ -4250,7 +4516,7 @@ class NadeOverlay:
                                         thumb.get("aim_point"))
                 fx += fw
             return
-        surf = self.imgstore.get(thumb["rid"], w, h)
+        surf = self._single_surface(thumb["rid"], w, h)
         rounded_rect(cr, x, y, w, h, 7.0)
         cr.save()
         cr.clip()
@@ -4277,17 +4543,27 @@ class NadeOverlay:
         cr.stroke()
 
     def _draw_aim_zoom(self, cr, path: str, fx: float, fy: float,
-                       fw: float, fh: float, point=None) -> None:
+                       fw: float, fh: float, point=None,
+                       blocking: bool = False) -> None:
         """Лупа «2 · куда целиться»: прицел кадра крупным планом в его углу.
 
         Сайты-справочники показывают прицел отдельным шагом; здесь он врезан
         в кадр «откуда кидать» — видно и откуда стоишь, и во что целишься.
+
+        Полный кадр для лупы весит в разы больше превью, поэтому в карточке он
+        не декодируется в момент отрисовки: пока фон его не загрузил, врезка
+        просто не рисуется (появится на следующем кадре). blocking=True — для
+        крупного кадра, который открыли явным нажатием.
         """
         size = min(fw, fh) * 0.46
         if size < 44.0:
             # Меньшая врезка только мешает: на узкой карточке лупу не рисуем.
             return
-        surf = self.imgstore.get_full(path)
+        surf = self.imgstore.peek_full(path)
+        if surf is None:
+            if not blocking:
+                return
+            surf = self.imgstore.get_full(path)
         if surf is None:
             return
         nat = self.imgstore.natural_size(path) or (
@@ -4328,13 +4604,19 @@ class NadeOverlay:
         self._draw_frame_caption(cr, FRAME_CAPTION_AIM, zx, zy, size)
         cr.restore()
 
-    def _radar_surface(self, path: str, w: float, h: float):
-        """Радар, уменьшенный до размера схемы: не держим в памяти 1024×1024."""
+    def _radar_surface(self, path: str, w: float, h: float, blocking: bool = True):
+        """Радар, уменьшенный до размера схемы: не держим в памяти 1024×1024.
+
+        blocking=False — только кэш: пока фон декодирует схему, первый кадр
+        рисуется без неё (появится через десятки миллисекунд).
+        """
         key = f"{path}:{int(w)}x{int(h)}"
         surf = self._radar_cache.get(key)
         if surf is not None:
             self._radar_cache.move_to_end(key)
             return surf
+        if not blocking:
+            return None
         try:
             tw, th = max(1, int(round(w))), max(1, int(round(h)))
             pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), tw, th, False)
@@ -4356,7 +4638,8 @@ class NadeOverlay:
             return
         bx, by, bw, bh = mmap.fit_box(int(info["width"]), int(info["height"]), size)
         box = (x + bx, y + by, bw, bh)
-        surf = self._radar_surface(str(info["path"]), bw, bh)
+        surf = self._radar_surface(str(info["path"]), bw, bh,
+                                   blocking=not getattr(self, "_prefetch_pending", False))
         if surf is None:
             return
 

@@ -73,6 +73,7 @@ WS_EX_TRANSPARENT = 0x00000020
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_NOACTIVATE = 0x08000000
 HWND_TOPMOST = -1
+GW_HWNDPREV = 3
 SWP_NOSIZE = 0x0001
 SWP_NOMOVE = 0x0002
 SWP_NOACTIVATE = 0x0010
@@ -81,6 +82,8 @@ SW_HIDE = 0
 SW_SHOWNOACTIVATE = 4
 LWA_ALPHA = 0x0002
 _WIN_VKS = (0x5B, 0x5C)  # VK_LWIN, VK_RWIN
+# Ограничение кэша метрик карточек (id × размер панели × настройки).
+CARD_CACHE_MAX = 2200
 
 if IS_WIN:
     _GetParent = user32.GetParent
@@ -119,6 +122,10 @@ if IS_WIN:
     _SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
                               ctypes.c_int, ctypes.c_int, wintypes.UINT]
     _SetWindowPos.restype = wintypes.BOOL
+
+    _GetWindow = user32.GetWindow
+    _GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+    _GetWindow.restype = wintypes.HWND
 
     _GetAsyncKeyState = user32.GetAsyncKeyState
     _GetAsyncKeyState.argtypes = [ctypes.c_int]
@@ -848,11 +855,18 @@ class WinOverlay:
         if not IS_WIN or not self.visible:
             return
         hwnd = self._hwnd()
-        if hwnd:
-            try:
-                _SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
-            except Exception:  # noqa: BLE001
-                pass
+        if not hwnd:
+            return
+        try:
+            # Если над панелью нет ни одного окна, панель уже сверху и трогать
+            # Z-порядок незачем: SetWindowPos на каждый такт заставляет DWM
+            # перекомпоновывать экран поверх игры — это и давало микро-фризы.
+            get_win = globals().get("_GetWindow")
+            if get_win is not None and not get_win(hwnd, GW_HWNDPREV):
+                return
+            _SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _window_visible(self) -> bool:
         if not IS_WIN:
@@ -979,7 +993,9 @@ class WinOverlay:
                     self._set_hover(rec["key"] if rec else None)
                 else:
                     self._cursor_on_overlay = True
-                if self._ticks % 40 == 0:
+                if self._ticks % 150 == 0:
+                    # Раз в ~3 с проверяем Z-порядок: лишние SetWindowPos
+                    # поверх игры не нужны, если панель и так сверху.
                     self._raise_topmost()
         except Exception:  # noqa: BLE001
             pass
@@ -2430,6 +2446,12 @@ class WinOverlay:
              "use_mm": use_mm, "mm_size": mm_size, "frames": frames}
         if cache is not None:
             cache[ckey] = m
+            # Кэш метрик ограничен: за сессию по всем картам набегает 3000+
+            # записей, и старые (другие карты, прошлые размеры) только зря
+            # держат память. Сначала уходят самые давние.
+            if len(cache) > CARD_CACHE_MAX:
+                for old in list(cache)[:len(cache) - CARD_CACHE_MAX]:
+                    cache.pop(old, None)
         return m
 
     def _layout_for_width(self, filtered):
