@@ -53,6 +53,9 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 IS_WIN = os.name == "nt"
+# Шаг квантования раскладки при перетаскивании угла размера: геометрия окна
+# едет плавно каждый кадр, а сотни карточек пересчитываются раз в 8 px.
+RESIZE_LAYOUT_STEP = 8
 if IS_WIN:
     from ctypes import wintypes
     # Приватные экземпляры WinDLL: argtypes/restype не пересекаются с другими модулями.
@@ -374,6 +377,8 @@ class WinOverlay:
         # Угол «тянуть размер»: None — не тянем.
         self._resize = None
         self._resize_render_job = None
+        self._resize_geo_job = None
+        self._resize_target = None
         self.query = ""
         self.page = 0
         self.hover = None
@@ -397,6 +402,8 @@ class WinOverlay:
         # Перетаскивание панели кнопкой «гребёнка» в шапке: None — не тащим.
         self._drag: dict | None = None
         self._drag_pos: tuple[int, int] | None = None
+        self._drag_geo_job = None
+        self._drag_target: tuple[int, int] | None = None
         self._quit_armed = False
         self._quit_timer = None
         self._hotkeys_q: "queue.Queue[str]" = queue.Queue()
@@ -2625,7 +2632,7 @@ class WinOverlay:
         if self.focus_mode:
             # «Только карточки»: без шапки и подвала — подсказки на всю панель.
             cards_top = 40.0
-            # Уголок «⤡» живёт внизу справа — оставляем под него полосу.
+            # Кнопка размера «↙↗» живёт внизу справа — оставляем под него полосу.
             footer_top = self.panel_h - 34.0
             self._footer_buttons = []
             self._labels = []
@@ -2720,7 +2727,7 @@ class WinOverlay:
         return pages
 
     def _resize_btn_rect(self):
-        """Кнопка-угол «⤡»: тянется мышью, меняя ширину и высоту панели."""
+        """Кнопка размера «↙↗»: тянется мышью, меняя ширину и высоту панели."""
         inner = self.panel_w - 2 * 22.0
         if self.focus_mode:
             # В «только карточки» шапки нет — угол живёт в низу панели.
@@ -2752,21 +2759,36 @@ class WinOverlay:
         self.render()
         return self.status()
 
+    def _cancel_resize_jobs(self):
+        """Снимает отложенные перерисовку и перенос геометрии при ресайзе."""
+        for attr in ("_resize_render_job", "_resize_geo_job"):
+            job = getattr(self, attr, None)
+            if job is not None:
+                try:
+                    self.root.after_cancel(job)
+                except Exception:  # noqa: BLE001
+                    pass
+                setattr(self, attr, None)
+        self._resize_target = None
+
     def _resize_press(self, event):
-        """ЛКМ по кнопке-углу «⤡»: тянем размер (наискосок). Двойной — сброс."""
+        """ЛКМ по кнопке-углу: тянем размер (наискосок). Двойной — сброс."""
         import time as _time
         now = _time.monotonic()
         if now - getattr(self, "_resize_click_ts", 0.0) < 0.45:
             self._resize_click_ts = 0.0
+            self._cancel_resize_jobs()
             self._resize = None
             self._persist_layout(panel_width=720, panel_height=0)
             self._apply_geometry()
             self.render()
             return
         self._resize_click_ts = now
+        self._cancel_resize_jobs()
         self._resize = {"sx": int(event.x_root), "sy": int(event.y_root),
                         "w": float(self.panel_w), "h": float(self.panel_h),
-                        "wx": int(self.root.winfo_x())}
+                        "wx": int(self.root.winfo_x()),
+                        "lw": int(self.panel_w), "lh": int(self.panel_h)}
         try:
             self.canvas.configure(cursor="bottom_right_corner")
         except Exception:  # noqa: BLE001
@@ -2799,35 +2821,83 @@ class WinOverlay:
         else:
             x = ox + sw - pw - int(round(int(self.cfg["layout"]["margin"]) * self.dpi))
         x = max(ox, min(x, ox + max(0, sw - pw)))
-        self.root.geometry(f"{pw}x{ph}+{x}+{oy}")
-        self.canvas.configure(width=pw, height=ph)
-        self._resize_rect = self._resize_btn_rect()
-        # Перерисовываем не на каждое движение мыши, а не чаще раза за кадр:
-        # полный render() с декодированием фото на каждый пиксель — это и
-        # было «лагает, когда размер меняешь».
-        if getattr(self, "_resize_render_job", None) is None:
-            try:
-                self._resize_render_job = self.root.after(16, self._resize_render)
-            except Exception:  # noqa: BLE001
-                self._resize_render_job = None
-                self.render()
+        # Геометрию окна двигаем на простое цикла событий одним пакетом:
+        # на Windows каждый root.geometry() — отдельный WM-обмен, десятки
+        # вызовов в секунду и давали рывки при перетаскивании.
+        self._resize_target = (pw, ph, x, oy)
+        if getattr(self, "_resize_geo_job", None) is None:
+            self._resize_geo_job = self._after_idle(self._resize_apply_geometry)
+        # Раскладку (500+ карточек, переносы текста, фото) пересобираем
+        # ступенями по 8 px: между ступенями окно уже сменило размер, а
+        # содержимое отстаёт максимум на 7 px и не дёргает кадр.
+        step = RESIZE_LAYOUT_STEP
+        lw = min(self.panel_w, max(420, self.panel_w - (self.panel_w % step)))
+        lh = min(self.panel_h, max(280, self.panel_h - (self.panel_h % step)))
+        if (lw, lh) != (d.get("lw"), d.get("lh")):
+            d["lw"], d["lh"] = lw, lh
+            if getattr(self, "_resize_render_job", None) is None:
+                try:
+                    self._resize_render_job = self.root.after(16, self._resize_render)
+                except Exception:  # noqa: BLE001
+                    self._resize_render_job = None
+                    self._resize_render()
+
+    def _after_idle(self, fn):
+        """after_idle с запасным вариантом для тестовых заглушек root."""
+        try:
+            return self.root.after_idle(fn)
+        except Exception:  # noqa: BLE001
+            fn()
+            return None
+
+    def _resize_apply_geometry(self):
+        self._resize_geo_job = None
+        if self._resize is None:
+            return
+        target = getattr(self, "_resize_target", None)
+        if not target:
+            return
+        pw, ph, x, y = target
+        try:
+            self.root.geometry(f"{pw}x{ph}+{x}+{y}")
+            self.canvas.configure(width=pw, height=ph)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _resize_render(self):
         self._resize_render_job = None
-        if self._resize is None:
+        d = self._resize
+        if d is None:
             return
-        self.render()
+        # Сначала применяем последнюю геометрию окна, потом рисуем ступень.
+        job = getattr(self, "_resize_geo_job", None)
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except Exception:  # noqa: BLE001
+                pass
+            self._resize_apply_geometry()
+        lw = int(d.get("lw", self.panel_w))
+        lh = int(d.get("lh", self.panel_h))
+        aw, ah = self.panel_w, self.panel_h
+        # Кэш метрик карточек ключуется размером панели: на каждую ступень
+        # ресайза старые записи уже не нужны, чистим, чтобы не копить память.
+        cache = getattr(self, "_card_cache", None)
+        if cache is not None:
+            cache.clear()
+        # render() рисует по self.panel_w/h: временно подставляем ступень
+        # раскладки, окно при этом уже реального размера.
+        self.panel_w, self.panel_h = lw, lh
+        try:
+            self.render()
+        finally:
+            self.panel_w, self.panel_h = aw, ah
 
     def _resize_end(self):
         if self._resize is None:
             return
         self._resize = None
-        if getattr(self, "_resize_render_job", None) is not None:
-            try:
-                self.root.after_cancel(self._resize_render_job)
-            except Exception:  # noqa: BLE001
-                pass
-            self._resize_render_job = None
+        self._cancel_resize_jobs()
         try:
             self.canvas.configure(cursor="")
         except Exception:  # noqa: BLE001
@@ -2856,12 +2926,7 @@ class WinOverlay:
         self.panel_h = h_cfg or max(280, int((sh - 2 * int(self.cfg["layout"].get("margin", 16))) / d))
         h = h_cfg
         self._resize = None
-        if getattr(self, "_resize_render_job", None) is not None:
-            try:
-                self.root.after_cancel(self._resize_render_job)
-            except Exception:  # noqa: BLE001
-                pass
-            self._resize_render_job = None
+        self._cancel_resize_jobs()
         self._persist_layout(panel_width=w, panel_height=h)
         if getattr(self, "root", None) is not None:
             self._apply_geometry()
@@ -3767,7 +3832,7 @@ class WinOverlay:
                                 cx + 1.5, cy + 3.0, fill=fg, width=1)
 
     def _draw_resize_button(self, th):
-        """«⤡»: угол, за который панель тянется по размеру (наискосок)."""
+        """Кнопка размера: диагональная стрелка ↙↗ (тянуть наискосок)."""
         if not getattr(self, "_resize_rect", None):
             return
         rx, ry, rw, rh = self._resize_rect
@@ -3777,10 +3842,16 @@ class WinOverlay:
                          fill=(th["accent"] if dragging else ("#3a2838" if hov else th["chip_bg"])),
                          outline=(th["accent"] if (hov or dragging) else th["chip_border"]), width=1)
         fg = "#1c111a" if dragging else (th["text"] if hov else th["accent"])
-        ix, iy = rx + rw - 6.5, ry + rh - 6.5
-        for k in (0.0, 3.5, 7.0):
-            self.canvas.create_line(ix - 8.0 + k, iy, ix, iy - 8.0 + k,
-                                    fill=fg, width=1.4)
+        cx, cy = rx + rw / 2.0, ry + rh / 2.0
+        r = 4.4
+        arm = 3.0
+        # линия из нижнего левого угла в верхний правый + два наконечника
+        self.canvas.create_line(cx - r, cy + r, cx + r, cy - r,
+                                fill=fg, width=1.5)
+        self.canvas.create_line(cx + r - arm, cy - r, cx + r, cy - r,
+                                cx + r, cy - r + arm, fill=fg, width=1.5)
+        self.canvas.create_line(cx - r + arm, cy + r, cx - r, cy + r,
+                                cx - r, cy + r - arm, fill=fg, width=1.5)
 
     def _draw_move_button(self, th):
         """Кнопка-«гребёнка»: тянется мышью, панель едет за курсором."""
@@ -3829,11 +3900,30 @@ class WinOverlay:
         self._drag = {"sx": int(event.x_root), "sy": int(event.y_root),
                       "wx": int(self.root.winfo_x()), "wy": int(self.root.winfo_y())}
         self._drag_pos = (self._drag["wx"], self._drag["wy"])
+        self._drag_target = None
+        if getattr(self, "_drag_geo_job", None) is not None:
+            try:
+                self.root.after_cancel(self._drag_geo_job)
+            except Exception:  # noqa: BLE001
+                pass
+            self._drag_geo_job = None
         try:
             self.canvas.configure(cursor="fleur")
         except Exception:  # noqa: BLE001
             pass
         self._update_click_through()
+
+    def _drag_apply_geometry(self):
+        self._drag_geo_job = None
+        if self._drag is None:
+            return
+        target = getattr(self, "_drag_target", None)
+        if not target:
+            return
+        try:
+            self.root.geometry(f"+{target[0]}+{target[1]}")
+        except Exception:  # noqa: BLE001
+            pass
 
     def _on_drag_move(self, event):
         if getattr(self, "_resize", None) is not None:
@@ -3850,7 +3940,10 @@ class WinOverlay:
         x = max(ox, min(x, ox + max(0, sw - pw)))
         y = max(oy, min(y, oy + max(0, sh - ph)))
         self._drag_pos = (x, y)
-        self.root.geometry(f"+{x}+{y}")
+        # Пачку motion-событий применяем одним root.geometry() на простое.
+        self._drag_target = (x, y)
+        if getattr(self, "_drag_geo_job", None) is None:
+            self._drag_geo_job = self._after_idle(self._drag_apply_geometry)
 
     def _on_drag_end(self, _event):
         if getattr(self, "_resize", None) is not None:
@@ -3858,12 +3951,24 @@ class WinOverlay:
             return
         if self._drag is None:
             return
+        job = getattr(self, "_drag_geo_job", None)
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except Exception:  # noqa: BLE001
+                pass
+            self._drag_geo_job = None
+        pos = self._drag_pos or (self.root.winfo_x(), self.root.winfo_y())
+        self._drag_target = None
         self._drag = None
+        try:
+            self.root.geometry(f"+{pos[0]}+{pos[1]}")
+        except Exception:  # noqa: BLE001
+            pass
         try:
             self.canvas.configure(cursor="")
         except Exception:  # noqa: BLE001
             pass
-        pos = self._drag_pos or (self.root.winfo_x(), self.root.winfo_y())
         ox, oy, _sw, _sh = self._monitor_rect()
         self._persist_pos(round((pos[0] - ox) / self.dpi), round((pos[1] - oy) / self.dpi))
         self._update_click_through()
@@ -3878,6 +3983,13 @@ class WinOverlay:
             return
         if rec and rec.get("cmd") == "move_panel":
             self._drag = None
+            self._drag_target = None
+            if getattr(self, "_drag_geo_job", None) is not None:
+                try:
+                    self.root.after_cancel(self._drag_geo_job)
+                except Exception:  # noqa: BLE001
+                    pass
+                self._drag_geo_job = None
             try:
                 self.canvas.configure(cursor="")
             except Exception:  # noqa: BLE001

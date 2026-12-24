@@ -485,6 +485,165 @@ ov.cfg["layout"]["panel_height"] = 0
 ov._apply_geometry()
 check("win: panel_height 0 — на весь экран", ov.panel_h > 900, ov.panel_h)
 
+# ---- иконка размера: диагональная двунаправленная стрелка ----
+
+
+class _IconCanvas:
+    def __init__(self):
+        self.lines = []
+        self.poly = 0
+
+    def create_polygon(self, *a, **kw):
+        self.poly += 1
+        return self.poly
+
+    def create_line(self, *a, **kw):
+        self.lines.append((a, kw))
+        return len(self.lines)
+
+
+ovi = make_ov(width=720)
+ovi.canvas = _IconCanvas()
+ovi._resize_rect = (100.0, 100.0, 25.0, 22.0)
+ovi._resize = None
+ovi.hover = None
+ovi._draw_resize_button(ovi._theme())
+_lines = ovi.canvas.lines
+check("иконка размера: диагональ + два наконечника", len(_lines) == 3
+      and len(_lines[0][0]) == 4 and len(_lines[1][0]) == 6 and len(_lines[2][0]) == 6,
+      _lines)
+if len(_lines) == 3:
+    _x1, _y1, _x2, _y2 = _lines[0][0]
+    _l2 = _lines[1][0]
+    _l3 = _lines[2][0]
+    check("иконка размера: диагональ ровно наискосок",
+          abs((_x2 - _x1) + (_y2 - _y1)) < 0.01 and abs(_x2 - _x1) > 5.0,
+          (_x1, _y1, _x2, _y2))
+    check("иконка размера: наконечники на обоих концах диагонали",
+          abs(_l2[2] - _x2) < 0.01 and abs(_l2[3] - _y2) < 0.01
+          and abs(_l3[2] - _x1) < 0.01 and abs(_l3[3] - _y1) < 0.01,
+          (_l2, _l3))
+
+
+# ---- плавные перемещение и размер: коалесинг геометрии и ступени раскладки ----
+class _TkRoot:
+    def __init__(self):
+        self.geos = []
+        self.jobs = {}
+        self.seq = 0
+
+    def after(self, ms, fn):
+        self.seq += 1
+        self.jobs[self.seq] = (ms, fn)
+        return self.seq
+
+    def after_idle(self, fn):
+        self.seq += 1
+        self.jobs[self.seq] = ("idle", fn)
+        return self.seq
+
+    def after_cancel(self, jid):
+        self.jobs.pop(jid, None)
+
+    def run_idle(self):
+        for jid, (kind, fn) in list(self.jobs.items()):
+            if kind == "idle":
+                self.jobs.pop(jid, None)
+                fn()
+
+    def run_after(self, ms):
+        for jid, (kind, fn) in list(self.jobs.items()):
+            if kind == ms:
+                self.jobs.pop(jid, None)
+                fn()
+
+    def winfo_x(self):
+        return 100
+
+    def winfo_y(self):
+        return 50
+
+    def geometry(self, g):
+        self.geos.append(g)
+
+
+class _TkCanvas:
+    def __init__(self):
+        self.cfg = []
+
+    def configure(self, **kw):
+        self.cfg.append(kw)
+
+
+def _tk_ov(w=720, h=900):
+    o = ow.WinOverlay.__new__(ow.WinOverlay)
+    o.cfg = ncfg.normalize_config({"layout": {"panel_width": w, "panel_height": h}})
+    o.dpi = 1.0
+    o.panel_w, o.panel_h = w, h
+    o.root = _TkRoot()
+    o.canvas = _TkCanvas()
+    o._resize = None
+    o._resize_click_ts = 0.0
+    o._resize_render_job = None
+    o._resize_geo_job = None
+    o._resize_target = None
+    o._drag = None
+    o._drag_pos = None
+    o._drag_geo_job = None
+    o._drag_target = None
+    o._monitor_rect = lambda: (0, 0, 1920, 1080)
+    o._update_click_through = lambda: None
+    o.renders = []
+    o._persist_layout = lambda **kw: o.cfg["layout"].update(kw)
+    o._persist_pos = lambda px, py: o.cfg["layout"].update({"pos_x": px, "pos_y": py})
+    o._apply_geometry = lambda: None
+    o.render = lambda: o.renders.append((o.panel_w, o.panel_h))
+    return o
+
+
+_ev = lambda x, y: type("E", (), {"x_root": int(x), "y_root": int(y)})()
+ovr = _tk_ov(720, 900)
+ovr._resize_press(_ev(100, 100))
+for i in range(1, 11):
+    ovr._resize_move(_ev(100 + i, 100 + i))
+check("win resize: окно тянется каждый пиксель, но render — раз в ступень 8 px",
+      (ovr.panel_w, ovr.panel_h) == (730, 910) and ovr.root.geos == []
+      and ovr.renders == [] and ovr._resize_geo_job is not None
+      and ovr._resize_render_job is not None,
+      (ovr.panel_w, ovr.panel_h, ovr.root.geos, ovr.renders))
+ovr.root.run_idle()
+check("win resize: пачка движений — один root.geometry с актуальным размером",
+      ovr.root.geos == ["730x910+1174+0"], ovr.root.geos)
+ovr.root.run_after(16)
+check("win resize: render на квантованной раскладке, окно — актуального размера",
+      ovr.renders == [(728, 904)] and (ovr.panel_w, ovr.panel_h) == (730, 910),
+      (ovr.renders, ovr.panel_w, ovr.panel_h))
+ovr._on_drag_end(_ev(0, 0))
+check("win resize end: точный render под итоговый размер и размер сохранён",
+      ovr.renders[-1] == (730, 910) and ovr._resize is None
+      and ovr._resize_render_job is None and ovr._resize_geo_job is None
+      and ovr.cfg["layout"]["panel_width"] == 730
+      and ovr.cfg["layout"]["panel_height"] == 910,
+      (ovr.renders[-1], ovr._resize, ovr.cfg["layout"]))
+
+# Перетаскивание: несколько motion — один root.geometry на простое, финал точен.
+ovd = _tk_ov(720, 900)
+ovd._move_press(_ev(300, 100))
+for i in range(1, 6):
+    ovd._on_drag_move(_ev(300 + i * 4, 100 + i * 2))
+check("win drag: движения копятся до простоя", ovd.root.geos == []
+      and ovd._drag_pos == (120, 60), (ovd.root.geos, ovd._drag_pos))
+ovd.root.run_idle()
+check("win drag: один перенос окна на пачку событий", ovd.root.geos == ["+120+60"],
+      ovd.root.geos)
+ovd._on_drag_end(_ev(120, 60))
+check("win drag end: позиция сохранена в конфиг, курсор сброшен",
+      ovd._drag is None and ovd._drag_geo_job is None
+      and (ovd.cfg["layout"]["pos_x"], ovd.cfg["layout"]["pos_y"]) == (120, 60)
+      and ovd.root.geos[-1] == "+120+60",
+      (ovd.cfg["layout"], ovd.root.geos))
+
+
 print()
 print("RESULT:", "ALL PASS" if not fails else f"FAILED: {fails}")
 sys.exit(1 if fails else 0)

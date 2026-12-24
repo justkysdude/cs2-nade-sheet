@@ -494,8 +494,9 @@ class NadeOverlay:
         self.focus_mode = False
         # Угол «тянуть размер»: None — не тянем.
         self._resize: dict | None = None
-        # Пересборка раскладки на перетаскивании уже запланирована.
-        self._resize_pending = False
+        # Снимок кадра на время перетаскивания угла (рисуется масштабом,
+        # чтобы не пересобирать сотни карточек на каждый пиксель).
+        self._resize_surface = None
         self._resize_click_ts = 0.0
         self.mouse_mode = False
         self.fav_only = False
@@ -679,6 +680,7 @@ class NadeOverlay:
         h = h_cfg
         self.inner_w = w - 2 * PAD_X
         self._resize = None
+        self._resize_surface = None
         self._persist_layout(panel_width=w, panel_height=h, panel_manual=True)
         self.cfg.setdefault("layout", {})["panel_width"] = w
         self.cfg["layout"]["panel_height"] = h
@@ -722,18 +724,37 @@ class NadeOverlay:
         return max(0, x), MARGIN
 
     def _place_panel(self, pos: tuple[int, int]) -> None:
-        """Ставит панель в точку (логические px от угла монитора) через anchors+margins."""
+        """Ставит панель в точку (логические px от угла монитора) через margins.
+
+        Якоря и правый/нижний отступы выставляются один раз: раньше на каждое
+        движение мыши отправлялось 6 set_anchor и 4 set_margin, композитор
+        пересобирал слой и панель при перетаскивании дёргалась. Теперь меняем
+        только изменившийся отступ.
+        """
         try:
-            edges = (GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT,
-                     GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.BOTTOM)
-            for edge in edges:
-                GtkLayerShell.set_anchor(self.win, edge, False)
-            GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.TOP, True)
-            GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.LEFT, True)
-            GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.TOP, int(pos[1]))
-            GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.LEFT, int(pos[0]))
-            GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.RIGHT, 0)
-            GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.BOTTOM, 0)
+            x, y = int(pos[0]), int(pos[1])
+            if not getattr(self, "_place_ready", False):
+                edges = (GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT,
+                         GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.BOTTOM)
+                for edge in edges:
+                    GtkLayerShell.set_anchor(self.win, edge, False)
+                GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.TOP, True)
+                GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.LEFT, True)
+                GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.RIGHT, 0)
+                GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.BOTTOM, 0)
+                GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.TOP, y)
+                GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.LEFT, x)
+                self._place_ready = True
+                self._placed_xy = (x, y)
+                return
+            old = getattr(self, "_placed_xy", None)
+            if old == (x, y):
+                return
+            if old is None or old[0] != x:
+                GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.LEFT, x)
+            if old is None or old[1] != y:
+                GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.TOP, y)
+            self._placed_xy = (x, y)
         except Exception as e:  # noqa: BLE001
             log(f"place panel error: {e!r}")
 
@@ -1329,7 +1350,9 @@ class NadeOverlay:
         self._move_click_ts = now
         x, y = self._current_panel_pos()
         self._drag = {"px": float(event.x_root), "py": float(event.y_root),
-                      "x": float(x), "y": float(y), "cur": (int(x), int(y))}
+                      "x": float(x), "y": float(y), "cur": (int(x), int(y)),
+                      "want": (int(x), int(y)), "applied": (int(x), int(y)),
+                      "sched": False}
         # Пока тащим, вся панель ловит мышь: иначе движение за пределами кнопки
         # не дойдёт до оверлея.
         self._set_input_region(self._input_rects(), commit=True)
@@ -1355,8 +1378,25 @@ class NadeOverlay:
             x = max(0, min(x, max(0, geom.width - self.panel_w)))
             y = max(0, min(y, max(0, geom.height - self.panel_h)))
         d["cur"] = (x, y)
-        self._place_panel((x, y))
+        # Несколько событий движения, пришедших до следующего простоя цикла
+        # событий, применяем одним переносом: без лишних configure-кадров.
+        if d.get("want") != (x, y):
+            d["want"] = (x, y)
+            if not d.get("sched"):
+                d["sched"] = True
+                GLib.idle_add(self._drag_apply)
         return True
+
+    def _drag_apply(self) -> bool:
+        d = self._drag
+        if not d:
+            return False
+        d["sched"] = False
+        want = d.get("want")
+        if want is not None and want != d.get("applied"):
+            d["applied"] = want
+            self._place_panel(want)
+        return False
 
     def _on_button_release(self, _widget, event) -> bool:
         if self._resize is not None:
@@ -1364,6 +1404,10 @@ class NadeOverlay:
         d = self._drag
         if d is None:
             return False
+        want = d.get("want")
+        if want is not None and want != d.get("applied"):
+            d["applied"] = want
+            self._place_panel(want)
         self._drag = None
         self._set_cursor(False)
         x, y = d.get("cur") or self._current_panel_pos()
@@ -1421,12 +1465,13 @@ class NadeOverlay:
         return self.status()
 
     def _resize_press(self, event) -> None:
-        """ЛКМ по кнопке-углу «⤡»: тянем размер (наискосок). Двойной — сброс."""
+        """ЛКМ по кнопке-углу: тянем размер (наискосок). Двойной — сброс."""
         import time as _time
         now = _time.monotonic()
         if now - self._resize_click_ts < 0.45:
             # Двойной клик — вернуть размер по умолчанию (ширина 720, высота авто).
             self._resize_click_ts = 0.0
+            self._resize_surface = None
             global PANEL_WIDTH, PANEL_H_CFG
             self._persist_layout(panel_width=720, panel_height=0, panel_manual=False)
             self.cfg.setdefault("layout", {})["panel_width"] = 720
@@ -1441,10 +1486,16 @@ class NadeOverlay:
                 self.win.queue_draw()
             return
         self._resize_click_ts = now
+        # Снимок текущего кадра (векторная запись Cairo): пока тянем угол,
+        # рисуем его масштабом под новый размер — это доли миллисекунды на
+        # кадр вместо пересборки всех карточек и текстов.
+        self._resize_surface = self._capture_resize_surface()
         px, py = self._current_panel_pos()
         self._resize = {"px": float(event.x_root), "py": float(event.y_root),
                         "w": float(self.panel_w), "h": float(self.panel_h),
-                        "pos": (int(px), int(py))}
+                        "pos": (int(px), int(py)),
+                        "lw": float(self.panel_w), "lh": float(self.panel_h),
+                        "sched": False}
         if self.monitor is not None:
             self._set_input_region(
                 [{"rect": (0.0, 0.0, float(self.panel_w), float(self.panel_h))}],
@@ -1459,6 +1510,24 @@ class NadeOverlay:
         except Exception:  # noqa: BLE001
             pass
 
+    def _capture_resize_surface(self):
+        """Записывает текущий кадр панели в Cairo RecordingSurface."""
+        try:
+            if self.chrome is None:
+                self.ensure_rebuilt()
+            if self.chrome is None:
+                return None
+            lw, lh = float(self.panel_w), float(self.panel_h)
+            if lw <= 0.0 or lh <= 0.0:
+                return None
+            surf = cairo.RecordingSurface(cairo.CONTENT_COLOR_ALPHA,
+                                          cairo.Rectangle(0.0, 0.0, lw, lh))
+            self._draw_panel(cairo.Context(surf))
+            return surf
+        except Exception as e:  # noqa: BLE001
+            log(f"resize snapshot error: {e!r}")
+            return None
+
     def _resize_motion(self, event) -> bool:
         d = self._resize
         if not d:
@@ -1470,31 +1539,29 @@ class NadeOverlay:
         h = d["h"] + (float(event.y_root) - d["py"])
         w = max(420.0, min(w, max(420.0, geom.width - 2.0 * MARGIN)))
         h = max(280.0, min(h, max(280.0, geom.height - 2.0 * MARGIN)))
-        self.panel_w = int(round(w))
-        self.panel_h = int(round(h))
+        new_w, new_h = int(round(w)), int(round(h))
+        if (new_w, new_h) == (self.panel_w, self.panel_h):
+            return True
+        self.panel_w = new_w
+        self.panel_h = new_h
         self.inner_w = self.panel_w - 2 * PAD_X
-        self._place_panel(self._current_panel_pos())
-        self.win.set_size_request(self.panel_w, self.panel_h)
-        # Пересобираем раскладку не на каждое движение мыши, а один раз за
-        # цикл отрисовки: иначе на каждый пиксель заново считались карточки,
-        # тексты и картинки — отсюда лаги при перетаскивании угла.
-        self._schedule_resize_rebuild()
+        # Геометрию окна и перерисовку применяем одним пакетом на цикл
+        # событий: поток motion-событий не плодит лишние configure-кадры.
+        if not d.get("sched"):
+            d["sched"] = True
+            GLib.idle_add(self._resize_apply)
         return True
 
-    def _schedule_resize_rebuild(self) -> None:
-        if getattr(self, "_resize_pending", False):
-            return
-        self._resize_pending = True
-        GLib.idle_add(self._resize_rebuild)
-
-    def _resize_rebuild(self) -> bool:
-        self._resize_pending = False
-        if self._resize is None or not self.visible:
+    def _resize_apply(self) -> bool:
+        d = self._resize
+        if not d:
             return False
-        self.chrome = None
-        self.invalidate()
-        self.ensure_rebuilt()
-        self.win.queue_draw()
+        d["sched"] = False
+        if getattr(self, "win", None) is not None:
+            self.win.set_size_request(self.panel_w, self.panel_h)
+            self._place_panel(self._current_panel_pos())
+            if self.visible:
+                self.win.queue_draw()
         return False
 
     def _resize_end(self) -> bool:
@@ -1502,13 +1569,17 @@ class NadeOverlay:
             return False
         global PANEL_WIDTH, PANEL_H_CFG
         self._resize = None
+        self._resize_surface = None
         self._set_cursor(False)
         self._persist_layout(panel_width=int(self.panel_w), panel_height=int(self.panel_h))
         self.cfg.setdefault("layout", {})["panel_width"] = int(self.panel_w)
         self.cfg["layout"]["panel_height"] = int(self.panel_h)
         PANEL_WIDTH, PANEL_H_CFG = int(self.panel_w), int(self.panel_h)
-        # Финальная раскладка под итоговый размер (пока тянули, пересборка
-        # шла не чаще раза за кадр и могла не случиться после последнего движения).
+        # Финальная точная раскладка под итоговый размер (один раз, а не
+        # на каждый пиксель перетаскивания).
+        if getattr(self, "win", None) is not None:
+            self.win.set_size_request(self.panel_w, self.panel_h)
+            self._place_panel(self._current_panel_pos())
         self.chrome = None
         self.invalidate()
         self.ensure_rebuilt()
@@ -2530,7 +2601,7 @@ class NadeOverlay:
             self._apply_focus_chrome()
 
     def _resize_btn_rect(self) -> tuple[float, float, float, float]:
-        """Кнопка-угол «⤡»: тянется мышью, меняя ширину и высоту панели."""
+        """Кнопка размера «↙↗»: тянется мышью, меняя ширину и высоту панели."""
         inner = float(self.inner_w)
         if self.focus_mode:
             # В «только карточки» шапки нет — угол живёт в низу панели.
@@ -2557,7 +2628,7 @@ class NadeOverlay:
                            "rect": (x0 + inner - 25.0, 9.0, 25.0, 22.0)}
         ch["resize_btn"] = {"key": "resize_btn", "rect": self._resize_btn_rect()}
         ch["cards_top"] = 40.0
-        # Уголок «⤡» живёт внизу справа: карточки не заезжают под него.
+        # Кнопка размера «↙↗» живёт внизу справа: карточки не заезжают под него.
         ch["cards_bottom"] = self.panel_h - 40.0
 
     def _rebuild_hit_rects(self) -> None:
@@ -3120,7 +3191,36 @@ class NadeOverlay:
             # Подтверждение копирования (ЛКМ по строке setpos) видно и здесь.
             self._draw_toast(cr, float(PAD_X), float(self.inner_w), 6.0)
             return
+        surf = self._resize_surface if self._resize is not None else None
+        if surf is not None and self.chrome is not None:
+            # Пока тянут угол — масштабируем записанный кадр: ни карточек,
+            # ни Pango-раскладок, ни картинок на каждый пиксель.
+            d = self._resize
+            lw = max(1.0, float(d.get("lw", self.panel_w)))
+            lh = max(1.0, float(d.get("lh", self.panel_h)))
+            sx = max(0.01, float(self.panel_w) / lw)
+            sy = max(0.01, float(self.panel_h) / lh)
+            cr.save()
+            cr.scale(sx, sy)
+            cr.set_source_surface(surf, 0.0, 0.0)
+            cr.get_source().set_filter(cairo.FILTER_GOOD)
+            cr.paint()
+            cr.restore()
+            # Кнопка-уголок остаётся подсвеченной, чтобы было видно, что тянем.
+            cr.save()
+            cr.scale(sx, sy)
+            self._draw_resize_button(cr)
+            cr.restore()
+            self._set_input_region(self._input_rects(), commit=False)
+            return True
+        self._draw_panel(cr)
+        # Input region: только кнопки (или вся панель в режиме мыши);
+        # попадает в тот же коммит wl_surface, что и кадр.
+        self._set_input_region(self._input_rects(), commit=False)
+        return True
 
+    def _draw_panel(self, cr):
+        """Рисует панель целиком (шапка/подвал, карточки или подсказки)."""
         w, h = float(self.panel_w), float(self.panel_h)
         rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 16.0)
         set_color(cr, BG, self.opacity)
@@ -3193,8 +3293,7 @@ class NadeOverlay:
             # и короткое подтверждение действий.
             self._draw_toast(cr, x0, inner, chrome["cards_top"])
             self._draw_tooltip(cr)
-            self._set_input_region(self._input_rects(), commit=False)
-            return True
+            return
         hint_col = DIM
         if self.search_active:
             hint = "Enter — ок · Esc — выйти"
@@ -3237,10 +3336,6 @@ class NadeOverlay:
             self._draw_layout(cr, hlay, x0, h - 27.0, hint_col)
         # Всплывающая подсказка по наведённой кнопке/чипу.
         self._draw_tooltip(cr)
-        # Input region: только кнопки (или вся панель в режиме мыши);
-        # попадает в тот же коммит wl_surface, что и кадр.
-        self._set_input_region(self._input_rects(), commit=False)
-        return True
 
     def _draw_header(self, cr, chrome: dict, x0: float, inner: float,
                      npages: int) -> None:
@@ -3480,7 +3575,7 @@ class NadeOverlay:
         cr.stroke()
 
     def _draw_resize_button(self, cr) -> None:
-        """«⤡»: угол, за который панель тянется по размеру (наискосок)."""
+        """Кнопка размера: диагональная стрелка ↙↗ (тянуть наискосок)."""
         rb = self.chrome.get("resize_btn") if self.chrome else None
         if rb is None:
             return
@@ -3499,13 +3594,30 @@ class NadeOverlay:
             cr.set_line_width(1.1)
             cr.stroke()
             fg = TEXT if hovered else ACCENT
-        # три диагональные линии — «тянуть наискосок»
+        # Понятная двунаправленная диагональная стрелка: линия из нижнего
+        # левого угла в верхний правый и два наконечника.
+        cx, cy = x + w / 2.0, y + h / 2.0
+        r = 4.4
+        arm = 3.0
+        cr.save()
         set_color(cr, fg, 0.95)
-        cr.set_line_width(1.4)
-        for k in (0.0, 4.0, 8.0):
-            cr.move_to(x + w - 7.0 - 2.0 + k * 0.55, y + h - 7.0 - k)
-            cr.line_to(x + w - 7.0 + k, y + h - 7.0 - k * 0.55)
+        cr.set_line_width(1.45)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.set_line_join(cairo.LINE_JOIN_ROUND)
+        cr.move_to(cx - r, cy + r)
+        cr.line_to(cx + r, cy - r)
         cr.stroke()
+        # наконечник вверху справа
+        cr.move_to(cx + r - arm, cy - r)
+        cr.line_to(cx + r, cy - r)
+        cr.line_to(cx + r, cy - r + arm)
+        cr.stroke()
+        # наконечник внизу слева
+        cr.move_to(cx - r + arm, cy + r)
+        cr.line_to(cx - r, cy + r)
+        cr.line_to(cx - r, cy + r - arm)
+        cr.stroke()
+        cr.restore()
 
     def _draw_move_button(self, cr) -> None:
         mb = self.chrome.get("move_btn") if self.chrome else None

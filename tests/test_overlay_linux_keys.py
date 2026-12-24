@@ -415,6 +415,115 @@ check("ручной размер 0 по высоте пишется как ав�
       ov.saved[-1] == {"panel_width": ov.panel_w, "panel_height": 0,
                        "panel_manual": True}, ov.saved[-1])
 
+# ---- плавные перемещение и размер: без пересборки на каждый пиксель ----
+class _FakeLayerShell:
+    class Edge:
+        LEFT = 1
+        RIGHT = 2
+        TOP = 3
+        BOTTOM = 4
+
+    calls = []
+
+    @classmethod
+    def set_anchor(cls, win, edge, on):
+        cls.calls.append(("anchor", edge, bool(on)))
+
+    @classmethod
+    def set_margin(cls, win, edge, val):
+        cls.calls.append(("margin", edge, int(val)))
+
+
+_orig_ls = ol.GtkLayerShell
+ol.GtkLayerShell = _FakeLayerShell
+try:
+    ovp = ol.NadeOverlay.__new__(ol.NadeOverlay)
+    ovp.win = object()
+    _FakeLayerShell.calls = []
+    ovp._place_panel((100, 50))
+    first_calls = list(_FakeLayerShell.calls)
+    _FakeLayerShell.calls = []
+    ovp._place_panel((100, 50))
+    same_calls = list(_FakeLayerShell.calls)
+    _FakeLayerShell.calls = []
+    ovp._place_panel((120, 50))
+    moved_calls = list(_FakeLayerShell.calls)
+    _FakeLayerShell.calls = []
+    ovp._place_panel((120, 70))
+    moved2_calls = list(_FakeLayerShell.calls)
+finally:
+    ol.GtkLayerShell = _orig_ls
+check("place panel: якоря и правый/нижний отступ ставятся один раз",
+      sum(1 for c in first_calls if c[0] == "anchor") == 6
+      and sum(1 for c in first_calls if c[0] == "margin") == 4, first_calls)
+check("place panel: повторная та же позиция — ни одного запроса", same_calls == [])
+check("place panel: сдвиг по X — только левый margin",
+      moved_calls == [("margin", _FakeLayerShell.Edge.LEFT, 120)], moved_calls)
+check("place panel: сдвиг по Y — только верхний margin",
+      moved2_calls == [("margin", _FakeLayerShell.Edge.TOP, 70)], moved2_calls)
+
+# Перетаскивание размера: размер меняется сразу, тяжёлая пересборка — нет.
+ov = make_ov()
+ov.panel_w, ov.panel_h, ov.inner_w = 720, 600, 720 - 44
+ov._monitor_geom = _Geom(1920, 1080)
+ov._resize = {"px": 100.0, "py": 100.0, "w": 720.0, "h": 600.0,
+              "lw": 720.0, "lh": 600.0, "sched": False}
+ov._current_panel_pos = lambda: (0, 0)
+placed = []
+ov._place_panel = lambda pos: placed.append(pos)
+rebuilt = []
+ov.ensure_rebuilt = lambda: rebuilt.append(1)
+ov.invalidate = lambda: rebuilt.append("invalidate")
+win_calls = []
+ov.win = type("W", (), {
+    "set_size_request": lambda self, w, h: win_calls.append((w, h)),
+    "queue_draw": lambda self: win_calls.append("draw"),
+})()
+ev = type("E", (), {"x_root": 150.0, "y_root": 80.0})()
+check("resize motion: размер обновляется сразу",
+      ov._resize_motion(ev) is True and (ov.panel_w, ov.panel_h) == (770, 580),
+      (ov.panel_w, ov.panel_h))
+check("resize motion: без пересборки карточек на каждый пиксель", rebuilt == [], rebuilt)
+check("resize motion: геометрия окна применяется пакетом в простое",
+      win_calls == [] and placed == [], (win_calls, placed))
+call_ok = ov._resize_apply()
+check("resize apply: размер окна и позиция одним пакетом",
+      call_ok is False and win_calls == [(770, 580), "draw"] and placed == [(0, 0)],
+      (win_calls, placed))
+
+# Снимок кадра для плавного ресайза (RecordingSurface) рисуется масштабом.
+import cairo as _cairo
+ovs = make_ov()
+ovs.panel_w, ovs.panel_h, ovs.inner_w = 720, 600, 720 - 44
+ovs.chrome = {}
+
+
+def _draw_rec(cr):
+    cr.set_source_rgba(1.0, 0.0, 0.0, 1.0)
+    cr.rectangle(0.0, 0.0, 720.0, 600.0)
+    cr.fill()
+
+
+ovs._draw_panel = _draw_rec
+snap = ovs._capture_resize_surface()
+check("resize snapshot: RecordingSurface записан", snap is not None)
+ovs._resize = {"lw": 720.0, "lh": 600.0}
+ovs._resize_surface = snap
+ovs.panel_w, ovs.panel_h = 800, 500
+ovs.big_open = False
+ovs.ensure_rebuilt = lambda: None
+ovs._input_rects = lambda: []
+ovs._set_input_region = lambda *a, **k: None
+_img = _cairo.ImageSurface(_cairo.FORMAT_ARGB32, 800, 500)
+_cr = _cairo.Context(_img)
+_ok = ovs._on_draw(None, _cr)
+_img.flush()
+_off = 250 * _img.get_stride() + 400 * 4
+_b, _g, _r, _a = bytes(_img.get_data())[_off:_off + 4]
+check("resize preview: кадр рисуется масштабированным снимком без draw_panel",
+      _ok is True and _r > 200 and _g < 30 and _b < 30, (_r, _g, _b, _a))
+
+
 print()
 print("RESULT:", "ALL PASS" if not fails else f"FAILED: {fails}")
 sys.exit(1 if fails else 0)
